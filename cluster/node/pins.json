@@ -19,6 +19,7 @@
     "restoresWithPagesCacheSince": "20261102.0-eaucoin.11",
     "restoresByUrlSince": "20261102.0-eaucoin.11",
     "recordsWorkingSetAfterSaveSince": "20261102.0-eaucoin.11",
+    "evictsAndReopensFilesSince": "20261102.0-eaucoin.11",
     "releases": [
       {
         "release": "20261102.0-eaucoin.10",
