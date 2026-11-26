@@ -36,6 +36,7 @@ import {
   DELTA_AFTER_COLD_RESTORE_VARIABLE,
   GVISOR_RELEASE_VARIABLE,
   GVISOR_RELEASES,
+  HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
@@ -165,6 +166,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesWithLoadWaitSince },
               { name: SAVES_SUMMARY_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesSummarySince },
               { name: RESTORES_WITH_ETAGS_SINCE_VARIABLE, value: NODE_PINS.gvisor.restoresWithETagsSince },
+              { name: HOOKS_OVER_SOCKET_SINCE_VARIABLE, value: NODE_PINS.gvisor.hooksOverSocketSince },
               // None unless the operator's config says so (sessions.snapshots.restoreWritesCache).
               { name: RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE, value: sessions.snapshots.restoreWritesCache ? NODE_PINS.gvisor.restoresWithPagesCacheSince : "" },
               // None unless the operator's config says so (sessions.snapshots.restoreReads), each restore read through the agent.

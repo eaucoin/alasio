@@ -216,6 +216,7 @@ import {
   STORE_FROM_NODES_POLICY_VARIABLE,
   RESTORES_WITH_ETAGS_SINCE_VARIABLE,
   RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE,
+  HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
   SNAPSHOT_CACHE_BYTES_VARIABLE,
   SNAPSHOT_CACHE_DIR,
@@ -633,7 +634,8 @@ const CONDITIONS_TRIES = Schedule.min([Schedule.exponential("1 second"), Schedul
  * restores straight from the bucket (RESTORES_FROM_BUCKET_SINCE_VARIABLE; none unless given,
  * every snapshot then fetched into the cache first), the first that bounds a save's wait for
  * pages still loading (SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE; none unless given), the first that writes a checkpoint's
- * summary (SAVES_SUMMARY_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
+ * summary (SAVES_SUMMARY_SINCE_VARIABLE; none unless given), the first that asks bayma's hook over
+ * its socket (HOOKS_OVER_SOCKET_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
  * bucket itself (RESTORES_WITH_ETAGS_SINCE_VARIABLE; none unless given, each file then looked at as the restore is
  * prepared), the first that writes a restore's pages files through to the node's cache
  * (RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE; none unless given, each image then downloaded whole after its restore),
@@ -669,6 +671,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const restoresWithETagsSince = yield* Config.String(RESTORES_WITH_ETAGS_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const restoresWithPagesCacheSince = yield* Config.String(RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const restoresByUrlSince = yield* Config.String(RESTORES_BY_URL_SINCE_VARIABLE).pipe(Config.withDefault(""));
+  const hooksOverSocketSince = yield* Config.String(HOOKS_OVER_SOCKET_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const current = yield* Config.String(GVISOR_RELEASE_VARIABLE);
   const backgroundReadSeconds = yield* Config.Int(BACKGROUND_READ_SECONDS_VARIABLE);
   const loadingStallSeconds = yield* Config.Int(LOADING_STALL_SECONDS_VARIABLE);
@@ -725,6 +728,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
     savesSummarySince,
     restoresWithETagsSince,
     restoresWithPagesCacheSince,
+    hooksOverSocketSince,
     backgroundReadMs: backgroundReadSeconds * 1000,
     loadingSave: { stallMs: loadingStallSeconds * 1000, ...loadingTimings },
     ...(loadWaitSeconds === undefined ? {} : { loadWait: { waitSeconds: loadWaitSeconds } }),
