@@ -36,6 +36,7 @@ import {
   DELTA_AFTER_COLD_RESTORE_VARIABLE,
   GVISOR_RELEASE_VARIABLE,
   GVISOR_RELEASES,
+  HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
@@ -160,6 +161,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: RESTORES_FROM_BUCKET_SINCE_VARIABLE, value: NODE_PINS.gvisor.restoresFromBucketSince },
               { name: SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesWithLoadWaitSince },
               { name: SAVES_SUMMARY_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesSummarySince },
+              { name: HOOKS_OVER_SOCKET_SINCE_VARIABLE, value: NODE_PINS.gvisor.hooksOverSocketSince },
               { name: BACKGROUND_READ_SECONDS_VARIABLE, value: String(backgroundReadSeconds(sandboxBytes)) },
               // How long a release's save of a sandbox its restore from the bucket still reads may see no byte of it served (src/node-agent/agent.ts).
               { name: LOADING_STALL_SECONDS_VARIABLE, value: String(durationSeconds(sessions.snapshots.loadingStallWait) ?? 0) },
