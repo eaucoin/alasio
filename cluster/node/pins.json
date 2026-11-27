@@ -20,6 +20,7 @@
     "restoresByUrlSince": "20261102.0-eaucoin.11",
     "recordsWorkingSetAfterSaveSince": "20261102.0-eaucoin.11",
     "evictsAndReopensFilesSince": "20261102.0-eaucoin.11",
+    "excludesFromRestoreValidationSince": "20261102.0-eaucoin.11",
     "releases": [
       {
         "release": "20261102.0-eaucoin.10",

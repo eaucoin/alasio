@@ -127,7 +127,7 @@ test("runsc records a working set after a live checkpoint, where it holds none, 
   const flags = (release: string) => runscFlags([...containerdFiles([release], { systemd: false })].find(([path]) => path.endsWith(".toml"))?.[1] ?? "");
   const past = since.replace(/\d+$/u, (number) => `${Number(number) + 1}`);
   const before = since.replace(/\d+$/u, (number) => `${Number(number) - 1}`);
-  for (const release of [since, past]) assert.deepEqual(flags(release), ["--restore-validate-files=all", "--dirty-tracking=wp", "--working-set-window=3s", "--working-set-after-save=if-none", "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false", "--app-huge-pages=false"], release);
+  for (const release of [since, past]) assert.deepEqual(flags(release), ["--restore-validate-files=all", "--restore-validate-files-exclude=/attach/token,/attach/env,/attach/binding.json,/attach/served", "--dirty-tracking=wp", "--working-set-window=3s", "--working-set-after-save=if-none", "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false", "--app-huge-pages=false"], release);
   for (const release of [before, "20990101.0"]) assert.ok(!flags(release).some((flag) => flag.startsWith("--working-set-after-save")), release);
 });
 
@@ -142,6 +142,21 @@ test("a release at or past the first that evicts and reopens files outside the p
   }
   // As pinned: the first release that does is past the releases alasio keeps until it is pinned.
   assert.equal(pins.gvisor.evictsAndReopensFilesSince, since);
+});
+
+test("a release at or past the first that spares chosen files from a restore's checks has runsc check none of the files an attach writes, and one before it, which knows no such flag, checks every file", () => {
+  const since = "20261102.0-eaucoin.11";
+  const options = (release: string) => containerdFiles([release], { systemd: false, excludesFromRestoreValidationSince: since }).get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "";
+  for (const release of [since, "20261102.0-eaucoin.12", "20261109.0-eaucoin.1"]) {
+    assert.match(options(release), /\n {2}restore-validate-files = "all"\n(?: {2}# [^\n]*\n)+ {2}restore-validate-files-exclude = "\/attach\/token,\/attach\/env,\/attach\/binding\.json,\/attach\/served"\n/u, release);
+    // As the node agent reads them: the workspace attached under /attach is checked still.
+    assert.ok(runscFlags(options(release)).includes("--restore-validate-files-exclude=/attach/token,/attach/env,/attach/binding.json,/attach/served"), release);
+  }
+  for (const release of ["20261102.0-eaucoin.10", "20260921.0-eaucoin.16", "20990101.0"]) {
+    assert.doesNotMatch(options(release), /restore-validate-files-exclude/u, release);
+  }
+  // As pinned: the first release that does is past the releases alasio keeps until it is pinned.
+  assert.equal(pins.gvisor.excludesFromRestoreValidationSince, since);
 });
 
 test("the gvisor RuntimeClass runs the current release, and each release kept has one of its own, labelled as alasio's", () => {
