@@ -22,6 +22,7 @@
     "evictsAndReopensFilesSince": "20261102.0-eaucoin.11",
     "excludesFromRestoreValidationSince": "20261102.0-eaucoin.11",
     "hooksOverSocketSince": "20261102.0-eaucoin.11",
+    "savesSyncSince": "20261102.0-eaucoin.12",
     "releases": [
       {
         "release": "20261102.0-eaucoin.11",

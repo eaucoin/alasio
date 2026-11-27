@@ -37,6 +37,7 @@ import {
   GVISOR_RELEASE_VARIABLE,
   GVISOR_RELEASES,
   HOOKS_OVER_SOCKET_SINCE_VARIABLE,
+  SAVES_SYNC_SINCE_VARIABLE,
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
@@ -173,6 +174,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: RESTORES_BY_URL_SINCE_VARIABLE, value: sessions.snapshots.restoreReads === "presigned" ? NODE_PINS.gvisor.restoresByUrlSince : "" },
               // The policy that admits its node to the bundled store, its restores reading it from the node's network, which it waits for.
               ...(nodesAdmittedToStore(config) ? [{ name: STORE_FROM_NODES_POLICY_VARIABLE, value: `${NAMESPACE}/${STORE_FROM_NODES_POLICY}` }] : []),
+              { name: SAVES_SYNC_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesSyncSince },
               { name: BACKGROUND_READ_SECONDS_VARIABLE, value: String(backgroundReadSeconds(sandboxBytes)) },
               // How long a release's save of a sandbox its restore from the bucket still reads may see no byte of it served (src/node-agent/agent.ts).
               { name: LOADING_STALL_SECONDS_VARIABLE, value: String(durationSeconds(sessions.snapshots.loadingStallWait) ?? 0) },
