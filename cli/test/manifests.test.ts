@@ -2716,6 +2716,8 @@ describe("node agents", () => {
       ALASIO_GVISOR_SAVES_WITH_LOAD_WAIT_SINCE: "20261102.0-eaucoin.10",
       ALASIO_GVISOR_SAVES_SUMMARY_SINCE: "20261102.0-eaucoin.11",
       ALASIO_GVISOR_HOOKS_OVER_SOCKET_SINCE: "20261102.0-eaucoin.11",
+      // None names the first that syncs the sandbox itself after the hook's save yet.
+      ALASIO_GVISOR_SAVES_SYNC_SINCE: "",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",
