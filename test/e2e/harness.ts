@@ -731,7 +731,7 @@ export function alasioScaleOf(of: "previous" | "release", shard: Shard | undefin
  * previous release, its own images, which its package pins, but for alasio's, the stand-in
  * built on it, and the settings it has, as its alasio init writes them. A setting the
  * previous release does not have is given to this checkout's alone, as that release refuses
- * a configuration with a setting it does not know: 10.0.27 has every setting this checkout
+ * a configuration with a setting it does not know: 10.0.28 has every setting this checkout
  * has, so far.
  */
 function installation(of: "previous" | "release"): Record<string, unknown> {
@@ -1056,12 +1056,6 @@ function cutOverRecord(): string {
 /** sh `script`, as root, in the record the upgrade shard's cut-over keeps, as its operator would change it: what it printed. */
 export async function inCutOverRecord(script: string): Promise<string> {
   return (await sudo("sh", "-c", `cd ${shellWord(cutOverRecord())} && ${script}`)).stdout;
-}
-
-/** `inCutOverRecord`, kubectl reaching the cluster as the cut-over's does: what `script` printed, on stdout and stderr both. */
-export async function inCutOverRecordOnCluster(script: string): Promise<string> {
-  const { kubeconfig } = current();
-  return (await sudo("env", `PATH=${process.env["PATH"] ?? ""}`, `KUBECONFIG=${kubeconfig}`, "sh", "-c", `cd ${shellWord(cutOverRecord())} && { ${script}; } 2>&1`)).stdout;
 }
 
 /** A line k3s, containerd, stargz-snapshotter's daemon or kubelet logs as an error: logrus's level, as text or JSON, or klog's E or F. */
