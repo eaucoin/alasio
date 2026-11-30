@@ -156,7 +156,7 @@ export function describeStoreSnapshot(snapshot: StoreSnapshot, holds: number | {
   const restarted = vacuumPausedAt === null ? [] : masters.filter(({ startedAt }) => startedAt === null || Date.parse(startedAt) > Date.parse(vacuumPausedAt));
   const pauseAgain = `pause it again with sudo ${path}/pause.sh, which tells this status so`;
   const vacuum = vacuumPausedAt === null
-    ? `its compaction not said paused on SeaweedFS 4.54, so the snapshot may grow as the store compacts the volumes it shares: ${pauseAgain}`
+    ? `its compaction not said paused on the SeaweedFS it was upgraded to, so the snapshot may grow as the store compacts the volumes it shares: ${pauseAgain}`
     : restarted.length > 0
     ? `its compaction running again, paused at ${vacuumPausedAt} and forgotten by ${restarted.map(({ name, startedAt }) => (startedAt === null ? `${name}, which does not run` : `${name}, started at ${startedAt}`)).join(", ")}: the snapshot grows as the store compacts the volumes it shares; ${pauseAgain}`
     : `its compaction paused since ${vacuumPausedAt}, so the snapshot grows only as the store deletes what it shares`;
@@ -164,7 +164,7 @@ export function describeStoreSnapshot(snapshot: StoreSnapshot, holds: number | {
     ? `it may be deleted from ${keepUntil}, by sudo ${path}/delete.sh, run by hand; before, by sudo ${path}/delete.sh --under-floor, only while its disk has less than ${memoryText(floorBytes)} free and every part of the store is ready`
     : `it may be deleted, since ${keepUntil}: sudo ${path}/delete.sh, run by hand, deletes it`;
   return [
-    `its snapshot, taken ${taken} before its upgrade to SeaweedFS 4.54, at ${path}: ${held}`,
+    `its snapshot, taken ${taken} before its upgrade, at ${path}: ${held}`,
     `  ${vacuum}`,
     `  ${deletion}, which resumes the compaction`,
     `  sudo ${path}/restore.sh --disaster-recovery puts back the object store alone, as it was before its upgrade, its parts stopped: Neon's safekeepers and pageservers, and workspace storage's metadata, are ahead of it then, so it stops Neon's, whose databases are recovered from their newest dump, and workspace storage's metadata from its newest JuiceFS dump, before either runs again`,

@@ -605,8 +605,8 @@ if (inShard("upgrade")) {
           const after = await stackSecrets();
           const changed = (before: Readonly<Record<string, string>>, now: Readonly<Record<string, string>>) => Object.keys(before).filter((key) => before[key] !== now[key]);
           assert.deepEqual({ root: changed(secretsBefore.root, after.root), log: changed(secretsBefore.log, after.log) }, { root: [], log: [] });
-          // And the S3 identity the gateways' lifecycle rules are set as, which this release adds to the stack's.
-          assert.deepEqual(Object.keys(after.root).filter((key) => !(key in secretsBefore.root)).sort(), ["s3.rules"]);
+          // And none this release adds to the stack's.
+          assert.deepEqual(Object.keys(after.root).filter((key) => !(key in secretsBefore.root)).sort(), []);
         },
       },
       {
@@ -784,17 +784,17 @@ if (inShard("upgrade")) {
           for (const { bucket, said } of probes) assert.match(said, /^[0-9a-f]{64}$/u, bucket);
           assert.equal(new Set(probes.map(({ said }) => said)).size, probes.length, "two buckets were put the same object");
         },
-        keeps: "each bucket's object, read back whole as its writer reads it, through the store upgraded to SeaweedFS 4.54; and the store's volumes, snapshotted before it, as SeaweedFS 4.48 left them, each said snapshotted, the store started again on 4.48 before the upgrade, and the snapshot said by status",
+        keeps: "each bucket's object, read back whole as its writer reads it, through the store upgraded; and the store's volumes, snapshotted before it, as the SeaweedFS it ran left them, as the cut-over is told to always, each said snapshotted, the store started again before the upgrade, and the snapshot said by status",
         check: async () => {
           assert.deepEqual(await inEveryBucket(PROBE_GET), probes);
           const listed = (await inCutOverRecord("ls -1 object-store")).split("\n").filter(Boolean).sort();
           assert.deepEqual(listed, [...STORE_CLAIMS, "claims", "counts", "delete.sh", "floor", "image", "pause.sh", "restore.sh", "taken", "volumes"].sort());
           const events = await inCutOverRecord("cat events.log");
           for (const claim of STORE_CLAIMS) assert.match(events, new RegExp(`snapshotted the object store's ${claim}, \\d+ volumes' data linked and \\d+ bytes copied, in \\d+ s`, "u"), claim);
-          assert.match(events, /the object store snapshotted, to \S+: restore\.sh --disaster-recovery there puts it back, its parts stopped; delete\.sh may delete it from \S+\n[^\n]* the object store started again, each part ready, on chrislusf\/seaweedfs:4\.48@sha256:[0-9a-f]{64}\n[^\n]* the object store's compaction paused, so its snapshot holds no more of the disk\n[^\n]* upgrading, from the cut-over[^\n]*\n(?:[\s\S]*\n)?[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+          assert.match(events, /the object store snapshotted, to \S+: restore\.sh --disaster-recovery there puts it back, its parts stopped; delete\.sh may delete it from \S+\n[^\n]* the object store started again, each part ready, on chrislusf\/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}\n[^\n]* the object store's compaction paused, so its snapshot holds no more of the disk\n[^\n]* upgrading, from the cut-over[^\n]*\n(?:[\s\S]*\n)?[^\n]* the object store's compaction paused on SeaweedFS [0-9.]+, until its snapshot is deleted\n/u);
           // Status says it, and what of the disk it holds, read by the owner.
           const status = await alasioOk("status");
-          assert.match(status, /^ {2}its snapshot, taken \S+ before its upgrade to SeaweedFS 4\.54, at \S+\/cut-over\/object-store: holding \d+(\.\d)? [MG]iB of the disk of its own$/mu);
+          assert.match(status, /^ {2}its snapshot, taken \S+ before its upgrade, at \S+\/cut-over\/object-store: holding \d+(\.\d)? [MG]iB of the disk of its own$/mu);
           assert.match(status, /^ {4}its compaction paused since \S+, so the snapshot grows only as the store deletes what it shares$/mu);
           assert.match(status, /^ {4}it may be deleted from \S+, by sudo \S+\/delete\.sh, run by hand; before, by sudo \S+\/delete\.sh --under-floor, /mu);
         },
@@ -858,7 +858,7 @@ if (inShard("upgrade")) {
       const [secrets, stack] = [await namespaceSecrets(), await stackSecrets()];
       const failed = await cutOver({ failAt: "before-the-point-of-no-return" });
       assert.notEqual(failed.code, 0, failed.stdout);
-      assert.match(failed.stderr, /checking that the upgrade can run [^\n]*\n[^\n]* checking that the object store can be snapshotted[^\n]*\n[^\n]* the object store's snapshot links \d+ volumes' data and copies \d+ bytes[^\n]*\n[^\n]* pulling SeaweedFS 4\.54 onto this machine[^\n]*\n[^\n]* FAILED: a failure injected before the point of no return\n$/u);
+      assert.match(failed.stderr, /checking that the upgrade can run [^\n]*\n[^\n]* checking that the object store can be snapshotted[^\n]*\n[^\n]* the object store's snapshot links \d+ volumes' data and copies \d+ bytes[^\n]*\n[^\n]* pulling SeaweedFS [0-9.]+ onto this machine[^\n]*\n[^\n]* FAILED: a failure injected before the point of no return\n$/u);
       assert.deepEqual([await namespaceSecrets(), await stackSecrets()], [secrets, stack]);
       assert.ok(!(await recorded()).includes("point-of-no-return"));
       assert.deepEqual(await alasioApplied(), applied);
@@ -894,7 +894,7 @@ if (inShard("upgrade")) {
       assert.equal(again.code, 0, `${again.stdout}${again.stderr}`);
       assert.doesNotMatch(again.stderr, /checking that|upgrading, from the cut-over begun at /u);
       // The store's compaction paused again, which a master started anew since forgets.
-      assert.match(again.stderr, /^[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+      assert.match(again.stderr, /^[^\n]* the object store's compaction paused on SeaweedFS [0-9.]+, until its snapshot is deleted\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
       assert.deepEqual(await alasioApplied(), applied);
       upgraded = Date.now();
     });
@@ -5552,7 +5552,7 @@ if (inShard("wake")) {
 if (inShard("upgrade")) {
   // Last before alasio is removed, as the store put back as it was before the upgrade has lost what the stack wrote to it
   // since, Neon's uploads among it, which nothing after reads.
-  describe("the object store put back by the snapshot the cut-over took, and run on SeaweedFS 4.48 again", () => {
+  describe("the object store put back by the snapshot the cut-over took, and run on the SeaweedFS it ran again", () => {
     /** The store's parts, by their StatefulSets, in the order the cut-over stops them; and its gateways' Deployment. */
     const PARTS = ["filer", "volume", "master", "filer-store"].map((part) => componentName(`seaweedfs-${part}`));
     const GATEWAYS = ref("Deployment", componentName("seaweedfs"), NAMESPACE);
@@ -5590,7 +5590,7 @@ if (inShard("upgrade")) {
     const stopped = async (part: string) =>
       (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: `app.kubernetes.io/component=${part.slice(`${RELEASE}-`.length)}` })).length === 0 ? true : undefined;
 
-    test("what the store held before the upgrade, read back whole, and nothing written since, once the store, written to and compacted on SeaweedFS 4.54, is stopped, put back by the snapshot's restore, and started on 4.48", { timeout: 60 * 60_000 }, async (t) => {
+    test("what the store held before the upgrade, read back whole, and nothing written since, once the store, written to and compacted upgraded, is stopped, put back by the snapshot's restore, and started on the SeaweedFS it ran", { timeout: 60 * 60_000 }, async (t) => {
       // Written after the upgrade: appended to the volumes the snapshot links.
       for (const { bucket, said } of await inEveryBucket(WRITE_AFTER)) assert.equal(said, "written", bucket);
       const appended = await volumesNow();
@@ -5610,8 +5610,8 @@ if (inShard("upgrade")) {
       assert.match(await inCutOverRecordOnCluster("bash object-store/restore.sh || true"), /FAILED: this puts back the object store alone/u);
       const restored = await inCutOverRecordOnCluster("bash object-store/restore.sh --disaster-recovery");
       t.diagnostic(restored);
-      assert.match(restored, /the object store restored as it was snapshotted, \S+, and it alone: start it on chrislusf\/seaweedfs:4\.48@sha256:[0-9a-f]{64}, as 10\.0\.27 ran it/u);
-      // Each container of its parts and its gateways that runs SeaweedFS on the image 10.0.27 ran, each part at its count again,
+      assert.match(restored, /the object store restored as it was snapshotted, \S+, and it alone: start it on chrislusf\/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}, as \S+ ran it/u);
+      // Each container of its parts and its gateways that runs SeaweedFS on the image the release before ran, each part at its count again,
       // those its peers need first, as the restore says.
       const image = (await inCutOverRecord("cat object-store/image")).trim();
       const counts = new Map((await inCutOverRecord("cat object-store/counts")).split("\n").filter(Boolean).map((line) => line.split("\t") as [string, string]));

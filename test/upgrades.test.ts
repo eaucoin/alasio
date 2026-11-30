@@ -1,5 +1,5 @@
 /**
- * The cut-over of an installation of the release before (upgrades/from-10.0.27.sh), in how it
+ * The cut-over of an installation of the release before (upgrades/from-10.0.28.sh), in how it
  * runs, without a cluster: its checks and refusals, its point of no return, and how a run
  * again goes on from where one before stopped. The end-to-end run's upgrade shard runs it on
  * an installation of that release (test/e2e/alasio.test.ts).
@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ import { imageReference } from "../cli/src/images.ts";
 import { componentName, neonName } from "../cli/src/manifests/common.ts";
 import { STORE_SNAPSHOT_CONFIGMAP } from "../cli/src/object-store.ts";
 
-const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.27.sh", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.28.sh", import.meta.url));
 
 /** The PATH the cut-over runs with: `bin`'s, and the system's. */
 const pathOf = (bin: string) => [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -55,6 +55,14 @@ function tree(directory: string): Record<string, Buffer | null> {
   }));
 }
 
+/** The mode, owner and group of every file and directory under `directory`, by its path under it. */
+function modes(directory: string): Record<string, string> {
+  return Object.fromEntries(readdirSync(directory, { recursive: true, encoding: "utf8" }).sort().map((path) => {
+    const { mode, uid, gid } = statSync(join(directory, path));
+    return [path, `${(mode & 0o7777).toString(8)} ${uid}:${gid}`];
+  }));
+}
+
 /** A df that says every path is on the filesystem mounted at /, but the claims' volumes on `claimsOn`, with `avail` bytes free. */
 const df = (avail: number, claimsOn = "/") =>
   `#!/bin/sh\ncase "$*" in\n  *--output=target*/volumes/*) printf 'Mounted on\\n${claimsOn}\\n' ;;\n  *--output=target*) printf 'Mounted on\\n/\\n' ;;\n  *) printf 'Avail\\n${avail}\\n' ;;\nesac\n`;
@@ -86,6 +94,9 @@ function machine() {
   const named = join(root, "named");
   const configMapsFail = join(root, "config-maps-fail");
   const changes = join(root, "changes");
+  const masterImage = join(root, "master-image");
+  const scaleFails = join(root, "scale-fails");
+  const sharedGroup = join(root, "shared-group");
   const unreadable = join(root, "unreadable");
   const active = join(root, "active");
   const shell = join(root, "shell");
@@ -108,7 +119,8 @@ case "$*" in
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}") ! grep -qx "$5" '${unreadable}' 2>/dev/null && { cat '${counts}'/"$5" 2>/dev/null || echo 1; } ;;
   "-n alasio patch cronjob "*" --type merge -p "*|"-n alasio delete job "*" --cascade=foreground --wait") echo "$*" >>'${changes}' ;;
   "-n alasio get cronjob "*" -o jsonpath={range .status.active"*) cat '${active}'/"$5" 2>/dev/null || true ;;
-  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.template.spec.containers[?(@.name==\\"master\\")].image}") printf '%s' '${IMAGE}' ;;
+  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.template.spec.containers[?(@.name==\\"master\\")].image}") cat '${masterImage}' 2>/dev/null || printf '%s' '${IMAGE}' ;;
+  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}") echo 1/1/1 ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.replicas}")
     count=$(cat '${counts}'/"$5" 2>/dev/null || echo 1); echo "$count/$count" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.readyReplicas}"|"-n alasio get deployment alasio-seaweedfs -o jsonpath={.spec.replicas}/{.status.readyReplicas}")
@@ -121,6 +133,7 @@ case "$*" in
   "-n alasio get configmap ${STORE_SNAPSHOT_CONFIGMAP} -o jsonpath={.data.path} --ignore-not-found") cat '${named}' 2>/dev/null || true ;;
   "-n alasio patch configmap ${STORE_SNAPSHOT_CONFIGMAP} --type merge -p "*) echo "$*" >>'${configMaps}' ;;
   "-n alasio scale statefulset "*" --replicas="*)
+    ! grep -qx "$5" '${scaleFails}' 2>/dev/null || exit 1
     count=\${6#--replicas=}
     echo "$count" >'${counts}'/"$5"
     echo "$*" >>'${changes}'
@@ -131,6 +144,14 @@ case "$*" in
   "-n alasio delete configmap "*" --ignore-not-found") [ ! -e '${configMapsFail}' ] && echo "$*" >>'${configMaps}' ;;
   "-n alasio create configmap "*) echo "$*" >>'${configMaps}' ;;
   *) echo "kubectl $* is not the cut-over's" >&2; exit 2 ;;
+esac
+`, { mode: 0o755 });
+  // The accounts and groups of the machine: the configuration's owner's own group, of no other account unless `sharedGroup` is there.
+  const [uid, gid, user] = [process.getuid?.() ?? 0, process.getgid?.() ?? 0, userInfo().username];
+  writeFileSync(join(bin, "getent"), `#!/bin/sh
+case "$1" in
+  group) echo "${user}:x:${gid}:" ;;
+  passwd) echo "${user}:x:${uid}:${gid}::/home/${user}:/bin/sh"; [ ! -e '${sharedGroup}' ] || echo "other:x:${uid + 1}:${gid}::/home/other:/bin/sh" ;;
 esac
 `, { mode: 0o755 });
   writeFileSync(join(bin, "k3s"), `#!/bin/sh
@@ -215,6 +236,14 @@ esac
     restore: (...args: string[]) => carried("restore.sh", ...args),
     deleteSnapshot: (...args: string[]) => carried("delete.sh", ...args),
     pause: () => carried("pause.sh"),
+    /** Makes the store's masters run `image`, as their StatefulSet says. */
+    masterImage: (image: string) => writeFileSync(masterImage, image),
+    masterImageFile: masterImage,
+    /** Makes the scale of the StatefulSet `part` fail, or, given none, every one's succeed. */
+    scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
+    /** Makes the owner's group another account's too. */
+    sharedGroup: () => writeFileSync(sharedGroup, ""),
+    shellFile: shell,
     /** What kubectl was asked to change of the store's and Neon's StatefulSets, the CronJobs and their Jobs, in order, since the last time it was asked. */
     changes: since(changes),
     /** Makes the count of the StatefulSet `part` unreadable, or, given none, every one readable. */
@@ -246,7 +275,7 @@ test("the cut-over checks, upgrades past its point of no return, and says it is 
     assert.deepEqual(at.ran(), ["check", "upgrade"]);
     assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
     // Of an installation whose object store is not the bundled one: none of it stopped, nor snapshotted.
-    assert.match(run.said, /cutting over from 10\.0\.27[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* the object store is not the bundled one: none of it to snapshot\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+    assert.match(run.said, /cutting over from 10\.0\.28[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* the object store is not the bundled one: none of it to snapshot\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
     assert.deepEqual([at.stopped(), at.configMaps()], [[], []]);
   } finally {
     at.remove();
@@ -445,6 +474,7 @@ test("the snapshot's restore refuses unless told it is a disaster's recovery, wh
   try {
     at.store();
     const before = Object.fromEntries(CLAIMS.map((claim) => [claim, tree(at.volume(claim))]));
+    const modesBefore = Object.fromEntries(CLAIMS.map((claim) => [claim, modes(at.volume(claim))]));
     assert.equal(at.cutOver().code, 0);
     at.stopped();
     const volume = at.volume(VOLUME);
@@ -504,13 +534,15 @@ test("the snapshot's restore refuses unless told it is a disaster's recovery, wh
     const restored = at.restore("--disaster-recovery");
     assert.equal(restored.code, 0, restored.said);
     for (const claim of CLAIMS) assert.deepEqual(tree(at.volume(claim)), before[claim], claim);
+    // Each file and directory with the mode, owner and group it had, not the snapshot's own, which kept them from other accounts.
+    for (const claim of CLAIMS) assert.deepEqual(modes(at.volume(claim)), modesBefore[claim], claim);
     // Each volume's data the snapshot's file again, as linked.
     for (const id of [1, 2, 3]) assert.equal(statSync(join(volume, `neon_${id}.dat`)).ino, statSync(join(at.snapshot, VOLUME, "files", `neon_${id}.dat`)).ino, `neon_${id}.dat`);
     // Neon's writers stopped first, their counts kept.
     assert.deepEqual(at.stopped(), NEON_WRITERS);
     assert.equal(readFileSync(join(at.snapshot, "neon-counts"), "utf8"), NEON_WRITERS.map((part) => `${part}\t1\n`).join(""));
     const said = restored.said;
-    assert.ok(said.includes(`the object store restored as it was snapshotted, ${readFileSync(join(at.snapshot, "taken"), "utf8").trim()}, and it alone: start it on ${IMAGE}, as 10.0.27 ran it`), said);
+    assert.ok(said.includes(`the object store restored as it was snapshotted, ${readFileSync(join(at.snapshot, "taken"), "utf8").trim()}, and it alone: start it on ${IMAGE}, as 10.0.28 ran it`), said);
     assert.ok(said.includes("its masters, started anew, compact it again"), said);
     assert.ok(said.includes("Neon's safekeepers and pageservers are stopped (alasio-neon-safekeeper=1 alasio-neon-pageserver=1 ): what they hold is ahead of the store, so recover Neon's databases from their newest dump"), said);
     assert.ok(said.includes("workspace storage's metadata, in its Valkey, is ahead of the store too: load its newest JuiceFS dump"), said);
@@ -639,7 +671,7 @@ test("the snapshot's restore suspends the CronJobs that make the dumps its recov
     at.unreadable("alasio-neon-pageserver");
     const unread = at.restore("--disaster-recovery");
     assert.notEqual(unread.code, 0);
-    assert.match(unread.said, /FAILED: Neon's alasio-neon-pageserver could not be read: nothing of the store is changed\n$/u);
+    assert.match(unread.said, /FAILED: Neon's alasio-neon-pageserver could not be read: nothing of the store is changed\nthe CronJobs that make the dumps the recovery reads are suspended still \(alasio-neon-backup alasio-juicefs-dump\)/u);
     assert.equal(existsSync(join(at.snapshot, "neon-counts")), false);
     assert.deepEqual(at.stopped(), []);
     at.changes();
@@ -661,13 +693,94 @@ test("the snapshot's restore suspends the CronJobs that make the dumps its recov
   }
 });
 
+test("the cut-over snapshots the store only where the upgrade changes the SeaweedFS its masters run, unless told always or never", () => {
+  for (const [when, image, snapshotted] of [["", STORE_IMAGE, false], ["always", STORE_IMAGE, true], ["never", IMAGE, false], ["", IMAGE, true]] as const) {
+    const at = machine();
+    try {
+      at.store();
+      at.masterImage(image);
+      const run = at.cutOver(undefined, when === "" ? {} : { STORE_SNAPSHOT_WHEN: when });
+      assert.equal(run.code, 0, run.said);
+      assert.equal(existsSync(join(at.snapshot, VOLUME)), snapshotted, `${when} ${image}`);
+      assert.deepEqual(at.stopped(), snapshotted ? STORE_PARTS : [], `${when} ${image}`);
+      assert.deepEqual(at.pulled(), snapshotted ? [STORE_IMAGE] : [], `${when} ${image}`);
+      if (!snapshotted) {
+        assert.match(run.said, when === "never" ? /the object store is told not to be snapshotted \(STORE_SNAPSHOT_WHEN=never\)\n/u : /the object store runs SeaweedFS 4\.54 already, as this release does: none of it to snapshot \(STORE_SNAPSHOT_WHEN=always snapshots it all the same\)\n/u);
+        assert.deepEqual([at.shell(), at.configMaps()], [[], []]);
+      }
+    } finally {
+      at.remove();
+    }
+  }
+  const refused = machine();
+  try {
+    refused.store();
+    const run = refused.cutOver(undefined, { STORE_SNAPSHOT_WHEN: "sometimes" });
+    assert.match(run.said, /FAILED: STORE_SNAPSHOT_WHEN is 'sometimes', none of changed, always and never\n$/u);
+  } finally {
+    refused.remove();
+  }
+});
+
+test("the cut-over pauses the store's compaction as soon as its masters run the SeaweedFS of the upgrade, ready, while the upgrade runs on", () => {
+  const at = machine();
+  try {
+    at.store();
+    // An upgrade that starts the masters on this release's SeaweedFS, and waits, ten seconds at most, for the compaction's pause.
+    const upgrade = `printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; for i in $(seq 100); do [ "$(grep -c vacuum.disable '${at.shellFile}')" -ge 2 ] && echo paused-as-it-runs >>'${join(at.snapshot, "..", "..", "ran")}' && exit 0; sleep 0.1; done`;
+    const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1" });
+    assert.equal(run.code, 0, run.said);
+    assert.deepEqual(at.ran(), ["check", "paused-as-it-runs"]);
+    assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as its masters started on it, while the upgrade runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over keeps the snapshot searchable by the owner's group only where it is the owner's alone; root's alone where another account is of it", () => {
+  const at = machine();
+  try {
+    at.store();
+    at.sharedGroup();
+    const run = at.cutOver();
+    assert.equal(run.code, 0, run.said);
+    assert.match(run.said, /the group of \S+'s owner is another account's too, so the snapshot is root's alone: alasio status cannot read what of the disk it holds\n/u);
+    for (const [path, held] of Object.entries({ "..": null, ...tree(at.snapshot) })) {
+      const { mode } = statSync(join(at.snapshot, path));
+      if (held === null) assert.equal(mode & 0o077, 0, path);
+      else if (!/(^|\/)files\/[^/]*\.dat$/u.test(path)) assert.equal(mode & 0o077, 0, path);
+    }
+  } finally {
+    at.remove();
+  }
+});
+
+test("the snapshot's restore that fails once it has suspended the dumps' CronJobs says they are suspended still, and how to resume them", () => {
+  const at = machine();
+  try {
+    at.store();
+    assert.equal(at.cutOver().code, 0);
+    at.stop(STORE_PARTS);
+    at.scaleFails("alasio-neon-pageserver");
+    const failed = at.restore("--disaster-recovery");
+    assert.notEqual(failed.code, 0);
+    assert.match(failed.said, /FAILED: Neon's alasio-neon-pageserver could not be stopped: nothing of the store is changed\nthe CronJobs that make the dumps the recovery reads are suspended still \(alasio-neon-backup alasio-juicefs-dump\): once the store is restored and Neon and workspace storage recovered, resume each \(kubectl -n alasio patch cronjob <name> --type merge -p '\{"spec":\{"suspend":false\}\}'\)\n$/u);
+    // One refused before it suspends any says nothing of them.
+    at.scaleFails();
+    const untold = at.restore();
+    assert.doesNotMatch(untold.said, /suspended still/u);
+  } finally {
+    at.remove();
+  }
+});
+
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
   const at = machine();
   try {
     at.namespaces("alasio-branch-one\tone\nalasio-branch-two\ttwo\nalasio-sessions\tone\nother\t\n");
     const refused = at.cutOver();
     assert.notEqual(refused.code, 0);
-    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.27 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
+    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.28 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
     assert.deepEqual([at.ran(), at.marks()], [[], []]);
     // A namespace labelled for a branch that is not that branch's own is no branch environment.
     at.namespaces("alasio-sessions\tone\n");
