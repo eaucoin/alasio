@@ -46,6 +46,8 @@ import {
   standbyArm, standbyFor,
 } from "./alasio.ts";
 import { mixedLoad } from "./mixed.ts";
+import { NAMESPACE } from "../../cli/src/manifests/common.ts";
+import { GATEWAY } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, podCpuUsec, probeStore, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, storeBytes, vacuum } from "./node.ts";
 import { emit, emitSpans, type Phase, type Result, store } from "./results.ts";
 import { probeExecMs, type Probed, restore, restoreBefore, restoreOutcome, restoreSpanMetrics } from "./restore.ts";
@@ -273,6 +275,10 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       const pods = await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: `${BINDING_LABEL}=${keyHash(sessionKey(workspace))}` }).catch(() => [] as V1Pod[]);
       const states = pods.map((pod) => `${pod.metadata?.name}: ${pod.status?.phase} ${JSON.stringify(pod.status?.containerStatuses?.map(({ name, state, lastState, restartCount }) => ({ name, state, lastState, restartCount })))}`);
       writeFileSync(join(BENCH_DIR, "logs", `failure-${fixture}-${sizeMib}-${run}-alasio.txt`), `# the node agent of ${workspace}\n${logs.agent.join("\n")}\n\n# the gateway of ${workspace}\n${logs.gateway.join("\n")}\n\n# its pods\n${states.join("\n")}\n`);
+      // Spike: the gateway's and the node agent's logs whole, their last 2000 lines, warnings of no workspace's among them.
+      const whole = async (pod: string, container: string) => (await kube.logs(NAMESPACE, pod, container, { timestamps: true }).catch((failed: unknown) => errorText(failed))).split("\n").slice(-2000).join("\n");
+      writeFileSync(join(BENCH_DIR, "logs", `failure-${fixture}-${sizeMib}-${run}-gateway.txt`), await whole(await kube.runningPod(NAMESPACE, GATEWAY), "sandbox-gateway"));
+      writeFileSync(join(BENCH_DIR, "logs", `failure-${fixture}-${sizeMib}-${run}-node-agent.txt`), await whole((await nodeAgents()).get(node) ?? "", "node-agent"));
     }
     for (const each of phases.filter((name) => !held.some(({ result }) => result.phase === name))) {
       hold({ fixture, sizeMib, run, phase: each, ok: false, failure: each === phase ? why : `not run: ${why}`, metrics: {} }, Date.now(), Date.now());
