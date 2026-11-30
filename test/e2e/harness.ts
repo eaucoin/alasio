@@ -731,7 +731,7 @@ export function alasioScaleOf(of: "previous" | "release", shard: Shard | undefin
  * previous release, its own images, which its package pins, but for alasio's, the stand-in
  * built on it, and the settings it has, as its alasio init writes them. A setting the
  * previous release does not have is given to this checkout's alone, as that release refuses
- * a configuration with a setting it does not know: 10.0.27 has every setting this checkout
+ * a configuration with a setting it does not know: 10.0.28 has every setting this checkout
  * has, so far.
  */
 function installation(of: "previous" | "release"): Record<string, unknown> {
@@ -1036,7 +1036,7 @@ export async function cutOver({ failAt }: { readonly failAt?: string } = {}): Pr
   ].join(" && ");
   const out = cutOverRecord();
   console.error(`# the cut-over from ${PREVIOUS}: upgrades/from-${PREVIOUS}.sh, recording in ${out}`);
-  const ran = await capture(spawn("sudo", ["-n", "env", `PATH=${process.env["PATH"] ?? ""}`, `KUBECONFIG=${kubeconfig}`, `OUT=${out}`, `CONFIG=${join(configHome, "alasio", "config.json")}`, `UPGRADE=${upgrade}`, `UPGRADE_CHECK=${check}`, ...(failAt === undefined ? [] : [`FAIL_AT=${failAt}`]), "bash", script], {
+  const ran = await capture(spawn("sudo", ["-n", "env", `PATH=${process.env["PATH"] ?? ""}`, `KUBECONFIG=${kubeconfig}`, `OUT=${out}`, `CONFIG=${join(configHome, "alasio", "config.json")}`, `UPGRADE=${upgrade}`, `UPGRADE_CHECK=${check}`, "STORE_SNAPSHOT_WHEN=always", ...(failAt === undefined ? [] : [`FAIL_AT=${failAt}`]), "bash", script], {
     stdio: ["ignore", "pipe", "pipe"],
   }));
   if (ran.code === 0) current().bin = release;

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# An installation of alasio 10.0.27 upgraded to this release, with what the release needs done
+# An installation of alasio 10.0.28 upgraded to this release, with what the release needs done
 # by hand around its upgrade: what the box's cut-over runs, and what the end-to-end run's
-# upgrade shard proves, on an installation of 10.0.27 it put data in (test/e2e/alasio.test.ts).
+# upgrade shard proves, on an installation of 10.0.28 it put data in (test/e2e/alasio.test.ts).
 # Run as root on the host, kubectl reaching the cluster (KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 # for k3s on this machine). Everything is recorded in OUT, which is to be on a disk that
 # outlives a restart of the machine, as /tmp may not.
 #
-#   UPGRADE=<command> UPGRADE_CHECK=<command> CONFIG=<file> OUT=<dir> [FAIL_AT=<point>] upgrades/from-10.0.27.sh
+#   UPGRADE=<command> UPGRADE_CHECK=<command> CONFIG=<file> OUT=<dir> [FAIL_AT=<point>] upgrades/from-10.0.28.sh
 #
 # CONFIG is the configuration's file, the owner's alasio/config.json, which UPGRADE upgrades
 # by and the steps below read, and change where they say.
@@ -28,7 +28,7 @@
 # as the upgrade shard rehearses a failure at each.
 #
 # It upgrades main alone, as alasio upgrade does, which refuses while a branch environment
-# 10.0.27 made exists: it refuses then too, before it changes anything. Delete each first
+# 10.0.28 made exists: it refuses then too, before it changes anything. Delete each first
 # (alasio branch delete <name>), and make it again once upgraded.
 #
 # The changes this release is made of add their steps to it, with what those steps need:
@@ -37,7 +37,7 @@
 # and END lines, which the flow at the end of the script calls. None changes, before the
 # point of no return, what a run that fails there would have to make again: a step that does
 # brings what makes it again, for the flow to run as such a run ends. One has steps before the
-# point of no return and past it: the object store snapshotted before SeaweedFS 4.54.
+# point of no return and past it: the object store snapshotted before the upgrade.
 #
 # Run again, it goes on from where it stopped: a run that failed before the point of no
 # return starts over. Once past it (OUT/point-of-no-return), a run again goes on from there,
@@ -54,43 +54,49 @@ fail() {
 # Whether UPGRADE_CHECK passes now, what it said in OUT/upgrade-check.log.
 accepted() { bash -c "$UPGRADE_CHECK" >"$OUT/upgrade-check.log" 2>&1; }
 
-# BEGIN the object store snapshotted before SeaweedFS 4.54.
+# BEGIN the object store snapshotted before the upgrade.
 #
-# This release runs the bundled object store on SeaweedFS 4.54, where 10.0.27 ran 4.48, and its
-# upgrade starts every part of the store again on 4.54, which writes what 4.48 did not (its filer
-# configuration's second version, its masters' topology id). The store holds Neon's, the lake's,
-# the backups', workspace storage's and the session snapshots' data, of which nothing else keeps
-# all. So, past the point of no return, before the upgrade, the store is stopped and snapshotted,
-# as 4.48 left it, under STORE_SNAPSHOT (OUT/object-store unless given), from which the restore
-# the snapshot carries (restore.sh) puts every part's volume back as it was, for SeaweedFS 4.48 to
-# serve every bucket as it did.
+# The bundled object store holds Neon's, the lake's, the backups', workspace storage's and the
+# session snapshots' data, of which nothing else keeps all. An upgrade that starts its parts on
+# another SeaweedFS than the one they run, as this release's STORE_IMAGE may be, lets the new one
+# write what the old did not (as 4.54 wrote its filer configuration's second version and its
+# masters' topology id over 4.48's). So, where it does (STORE_SNAPSHOT_WHEN=changed, unless told
+# always or never), past the point of no return, before the upgrade, the store is stopped and
+# snapshotted as the SeaweedFS it ran left it, under STORE_SNAPSHOT (OUT/object-store unless
+# given), from which the restore the snapshot carries (restore.sh) puts every part's volume back
+# as it was, for that SeaweedFS to serve every bucket as it did.
 #
 # A copy of the volume servers' volumes would take as much again of the disk as they do; the
-# snapshot takes next to nothing as it is taken, as SeaweedFS 4.54 changes none of a volume's
-# data file (<volume>.dat) but by appending to it, and by writing its first bytes, its superblock,
-# as its replication is configured; a compaction writes the volume anew and renames it over the
-# old one, and a volume deleted is unlinked. So each data file is hard-linked, which holds it
-# whole through a rename or an unlink, and its size and its first HEAD_BYTES are kept beside;
-# every other file, each volume's index and its info among them, and the masters' and the filers'
-# store's volumes whole, is copied. The restore cuts each data file back to its size and writes
-# its head back. The snapshot would hold more of the disk as the store compacted or deleted the
-# volumes it shares, each then its own, up to what they held: so the store's compaction, which
-# its masters ask of the volume servers, deleting what is empty with it, is paused from as the
-# snapshot is taken (volume.vacuum.disable), on 4.48 and again once the upgrade has started the
-# masters on 4.54, until the snapshot is deleted or restored. A master that restarts meanwhile
-# forgets it, its pause held in its memory alone: `alasio status` says so, and that pause.sh,
-# beside the snapshot, pauses it again and tells the ConfigMap so.
+# snapshot takes next to nothing as it is taken, as SeaweedFS changes none of a volume's data file
+# (<volume>.dat) but by appending to it, and by writing its first bytes, its superblock, as its
+# replication is configured; a compaction writes the volume anew and renames it over the old one,
+# and a volume deleted is unlinked. So each data file is hard-linked, which holds it whole through
+# a rename or an unlink, and its size and its first HEAD_BYTES are kept beside; every other file,
+# each volume's index and its info among them, and the masters' and the filers' store's volumes
+# whole, is copied, and the mode and owner of every file and directory of each claim kept beside
+# (modes), which the restore gives back what it puts back. The restore cuts each data file back to
+# its size and writes its head back. The snapshot would hold more of the disk as the store
+# compacted or deleted the volumes it shares, each then its own, up to what they held: so the
+# store's compaction, which its masters ask of the volume servers, deleting what is empty with it,
+# is paused from as the snapshot is taken (volume.vacuum.disable), on the SeaweedFS it ran, and
+# again as soon as the upgrade has started the masters on STORE_IMAGE, watched for while the
+# upgrade runs, as a master does its first compaction some 14 minutes after it starts, and once
+# more once the upgrade is through, until the snapshot is deleted or restored. A master that
+# restarts meanwhile forgets it, its pause held in its memory alone: `alasio status` says so, and
+# that pause.sh, beside the snapshot, pauses it again and tells the ConfigMap so. The compaction
+# paused, the store keeps what is deleted of it until the snapshot is deleted: some 9 GiB a day on
+# the box, which the 48 hours it is kept for come to.
 #
-# Before the point of no return, changing nothing but making STORE_SNAPSHOT and pulling SeaweedFS
-# 4.54 (STORE_IMAGE) onto this machine, as the upgrade would, so that none of the store's parts
-# waits on the pull once it is stopped, nor an image that cannot be pulled fails it there: each
-# claim of the parts that keep a volume, the masters', the volume servers' and the filers'
-# store's, a directory of this machine, as local-path keeps a volume, on the filesystem
-# STORE_SNAPSHOT is on, as a hard link is made on its own; and that filesystem's room for what the
-# snapshot copies and a tenth more, leaving STORE_FLOOR_BYTES (60 GiB, the floor this machine's
-# owner keeps free) free. A claim kept otherwise, or elsewhere, too little room, or an image not
-# pulled, fails the run there, saying which. A store not bundled is neither stopped nor
-# snapshotted.
+# Before the point of no return, changing nothing but making STORE_SNAPSHOT and pulling
+# STORE_IMAGE onto this machine, as the upgrade would, so that none of the store's parts waits on
+# the pull once it is stopped, nor an image that cannot be pulled fails it there: each claim of the
+# parts that keep a volume, the masters', the volume servers' and the filers' store's, a directory
+# of this machine, as local-path keeps a volume, on the filesystem STORE_SNAPSHOT is on, as a hard
+# link is made on its own; and that filesystem's room for what the snapshot copies and a tenth
+# more, leaving STORE_FLOOR_BYTES (60 GiB, the floor this machine's owner keeps free) free. A
+# claim kept otherwise, or elsewhere, too little room, or an image not pulled, fails the run
+# there, saying which. A store not bundled, or not to be snapshotted, is neither stopped nor
+# snapshotted, as OUT/object-store-unsnapshotted says.
 #
 # Past it: the filers stopped first, which write to the other parts, then the volume servers, the
 # masters and the filers' store, each its pods gone, so that each volume is snapshotted as its
@@ -99,19 +105,21 @@ accepted() { bash -c "$UPGRADE_CHECK" >"$OUT/upgrade-check.log" 2>&1; }
 # into STORE_SNAPSHOT/<claim>.partial while it is, each step of it failing it, and checked whole
 # against the claim before it is renamed: every file there, of its size, each volume's data the
 # very file and every other a copy, each data file's size and head kept. How much it linked and
-# copied and how long it took said: its files (files/), the size of each data file (sizes) and its
-# head (heads/). Then the restore, the deletion and the pause written beside (restore.sh,
-# delete.sh, pause.sh), every directory of the snapshot written by root alone, and the ConfigMap
-# STORE_SNAPSHOT_CONFIGMAP made, of where the snapshot is, when it was taken, from when it may be deleted, the floor, what
-# it copied and the data files it links, by which `alasio status` says it and how much of the disk
-# it holds of its own, as the owner, for which OUT and every directory of the snapshot are made
-# searchable by the owner's group alone, none listable, and no file it copied readable by any
-# other account; OUT/object-store-snapshotted says it all was. Then
-# each part started again, at its count, in the order its peers need: the filers' store, the
-# masters, the volume servers, the filers, each ready, at the image its StatefulSet says, before
-# the next starts, and the compaction paused. So the upgrade finds the store answering, as it
-# reads what it does of it before it changes it, the snapshots the sandbox gateway names among
-# them, and then starts each part again on 4.54, as its StatefulSet says; once it is through, the
+# copied and how long it took said: its files (files/), the size of each data file (sizes), its
+# head (heads/), and the modes and owners (modes). Then the restore, the deletion and the pause
+# written beside (restore.sh, delete.sh, pause.sh), every directory of the snapshot written by root
+# alone, and the ConfigMap STORE_SNAPSHOT_CONFIGMAP made, of where the snapshot is, when it was
+# taken, from when it may be deleted, the floor, what it copied and the data files it links, by
+# which `alasio status` says it and how much of the disk it holds of its own, as the owner. For
+# that, OUT and every directory of the snapshot are made searchable by the owner's group alone,
+# none listable, where that group is the owner's own, of no other account; root's alone where it
+# is not, `alasio status` then saying it cannot read them; and no file it copied is readable by
+# any other account. OUT/object-store-snapshotted says it all was. Then each part started again,
+# at its count, in the order its peers need: the filers' store, the masters, the volume servers,
+# the filers, each ready, at the image its StatefulSet says, before the next starts, and the
+# compaction paused. So the upgrade finds the store answering, as it reads what it does of it
+# before it changes it, the snapshots the sandbox gateway names among them, and then starts each
+# part again on STORE_IMAGE, as its StatefulSet says; meanwhile, and once it is through, the
 # compaction paused again, and the ConfigMap says from when. The gateways run on, failing each
 # request while the parts behind them are stopped. Meanwhile Neon's safekeepers and pageservers
 # keep on their own volumes what they would upload, and upload it once the store answers; what
@@ -121,8 +129,9 @@ accepted() { bash -c "$UPGRADE_CHECK" >"$OUT/upgrade-check.log" 2>&1; }
 # the store as it was stopped: what is written once it started again is in none, and a restore
 # drops it, Neon's uploads among it. A run again snapshots again what was not snapshotted whole,
 # and once OUT/object-store-snapshotted says it was, nothing, but starts each part again as above,
-# which a part running at its count already is, at the image it runs then, 4.54's where an upgrade
-# that failed got so far; should the upgrade fail, the store runs on what it ran when it did.
+# which a part running at its count already is, at the image it runs then, STORE_IMAGE where an
+# upgrade that failed got so far; should the upgrade fail, the store runs on what it ran when it
+# did.
 #
 # The restore (restore.sh --disaster-recovery) puts back the object store alone: Neon's
 # safekeepers and pageservers, and workspace storage's metadata, in its Valkey, are ahead of it
@@ -132,15 +141,15 @@ accepted() { bash -c "$UPGRADE_CHECK" >"$OUT/upgrade-check.log" 2>&1; }
 # suspends the CronJobs that make the dumps the recovery reads (DUMP_WRITERS), ending any of their
 # Jobs that runs, and stops Neon's safekeepers and pageservers, before it changes anything,
 # keeping their counts beside (neon-counts), for their recovery, which its last words say, with
-# how to resume the CronJobs once it is through.
+# how to resume the CronJobs once it is through, as its failure past their suspension says too.
 #
 # It takes as long as the stop, the parts' grace, 30 s, at most; the snapshot, seconds and the
 # copy of what is not a volume's data, the filers' store's the most; and the parts' start, a minute
-# or so. The snapshot is kept STORE_KEEP_SECONDS (48 h), for the store to be seen well on 4.54:
-# delete.sh deletes it then, and its ConfigMap, resuming the compaction, and refuses to before,
-# but where told (--under-floor) as its filesystem has less free than the floor and every part of
-# the store is ready. Its pods' end, and each part's being ready, is waited for STOP_WAIT_SECONDS
-# (10 min) at most, the end looked for every POLL_SECONDS (5).
+# or so. The snapshot is kept STORE_KEEP_SECONDS (48 h), for the store to be seen well on
+# STORE_IMAGE: delete.sh deletes it then, and its ConfigMap, resuming the compaction, and refuses
+# to before, but where told (--under-floor) as its filesystem has less free than the floor and
+# every part of the store is ready. Its pods' end, and each part's being ready, is waited for
+# STOP_WAIT_SECONDS (10 min) at most, the end looked for every POLL_SECONDS (5).
 
 NS=alasio
 STORE_SNAPSHOT=${STORE_SNAPSHOT:-$OUT/object-store}
@@ -149,6 +158,12 @@ STORE_KEEP_SECONDS=$((48 * 60 * 60))
 STORE_SNAPSHOT_CONFIGMAP=alasio-object-store-snapshot
 # The image of SeaweedFS this release runs the store on, as its configuration pins it (cli/src/manifests/config.ts).
 STORE_IMAGE=chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+# When the store is snapshotted: where the upgrade changes the image its masters run (changed), always, or never.
+STORE_SNAPSHOT_WHEN=${STORE_SNAPSHOT_WHEN:-changed}
+# How long the compaction's pause is watched for while the upgrade runs, at most: its timeout's.
+PAUSE_WATCH_SECONDS=${PAUSE_WATCH_SECONDS:-1800}
+# The release this one is upgraded from, as the restore says it ran the store.
+RELEASE_BEFORE=10.0.28
 # What pulls an image onto this machine, as the node's container runtime keeps it: k3s's crictl.
 CRICTL=${CRICTL:-k3s crictl}
 HEAD_BYTES=8192
@@ -168,6 +183,13 @@ DUMP_WRITERS="alasio-neon-backup alasio-juicefs-dump"
 k() { kubectl -n "$NS" "$@"; }
 # What the restore and the deletion say, and how they fail: on stderr, as they run on their own.
 say() { printf '%s\n' "$*" >&2; }
+# The SeaweedFS of the image '$1', as said: SeaweedFS <version>.
+seaweedfs_of() {
+  local version=${1#*:}
+  printf 'SeaweedFS %s' "${version%%@*}"
+}
+# The image the store's masters run, as their StatefulSet says.
+store_image() { kubectl -n "$NS" get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.template.spec.containers[?(@.name=="master")].image}'; }
 refuse() {
   say "FAILED: $*"
   exit 1
@@ -211,13 +233,34 @@ store_claims() {
     printf '%s\t%s\n' "$claim" "$directory"
   done <<<"$named"
 }
+# The store said not to be snapshotted, as '$1' says, and recorded so, for the steps past the point of no return to leave it be.
+store_unsnapshotted() {
+  log "$1"
+  date -u +%FT%TZ >"$OUT/object-store-unsnapshotted"
+}
+# The claims store_claims says, where the store is to be snapshotted; none where the cut-over found it is not.
+store_wanted() { [ -e "$OUT/object-store-unsnapshotted" ] || store_claims; }
 store_snapshot_checked() {
-  local listed copied=0 volumes=0 copies needed room at claim directory
+  local listed copied=0 volumes=0 copies needed room at claim directory running
   listed=$(store_claims)
   if [ -z "$listed" ]; then
     log "the object store is not the bundled one: none of it to snapshot"
     return 0
   fi
+  # Whether it is to be: where the upgrade changes the SeaweedFS its masters run, unless told otherwise.
+  rm -f "$OUT/object-store-unsnapshotted"
+  running=$(store_image) || fail "the image of the object store's masters could not be read"
+  case "$STORE_SNAPSHOT_WHEN" in
+    always) ;;
+    never) store_unsnapshotted "the object store is told not to be snapshotted (STORE_SNAPSHOT_WHEN=never)"; return 0 ;;
+    changed)
+      if [ "$running" = "$STORE_IMAGE" ]; then
+        store_unsnapshotted "the object store runs $(seaweedfs_of "$STORE_IMAGE") already, as this release does: none of it to snapshot (STORE_SNAPSHOT_WHEN=always snapshots it all the same)"
+        return 0
+      fi
+      ;;
+    *) fail "STORE_SNAPSHOT_WHEN is '$STORE_SNAPSHOT_WHEN', none of changed, always and never" ;;
+  esac
   log "checking that the object store can be snapshotted, to $STORE_SNAPSHOT"
   mkdir -p "$STORE_SNAPSHOT"
   at=$(mounted_at "$STORE_SNAPSHOT")
@@ -235,18 +278,21 @@ store_snapshot_checked() {
   [ $((room - needed)) -ge "$STORE_FLOOR_BYTES" ] ||
     fail "the snapshot of the object store copies $needed bytes with a tenth more, which would leave $((room - needed)) of the $room free on $at, under the $STORE_FLOOR_BYTES kept free (STORE_FLOOR_BYTES): make room there"
   log "the object store's snapshot links $volumes volumes' data and copies $copies bytes, leaving $((room - needed)) free on $at, of $room"
-  log "pulling SeaweedFS 4.54 onto this machine ($STORE_IMAGE), for the store's parts to start on it at once"
+  log "pulling $(seaweedfs_of "$STORE_IMAGE") onto this machine ($STORE_IMAGE), for the store's parts to start on it at once"
   $CRICTL pull "$STORE_IMAGE" >/dev/null ||
-    fail "SeaweedFS 4.54 ($STORE_IMAGE) could not be pulled onto this machine ($CRICTL pull), which the upgrade starts the object store's parts on: nothing is changed, and the cut-over run again pulls it again"
+    fail "$(seaweedfs_of "$STORE_IMAGE") ($STORE_IMAGE) could not be pulled onto this machine ($CRICTL pull), which the upgrade starts the object store's parts on: nothing is changed, and the cut-over run again pulls it again"
 }
 # The claim's directory '$1' snapshotted into '$2': its files (files/), each volume's data linked, every other file copied; the
-# size of each volume's data (sizes, '<path>\t<bytes>' a line, its path under the directory) and its first HEAD_BYTES (heads/);
-# each step failing it, and checked whole once done (store_snapshot_whole).
+# mode, owner and group of each file and directory under it (modes, '<path>\t<mode>\t<uid>\t<gid>' a line, its path under the
+# directory), which the snapshot's own are not, as they are kept from other accounts; the size of each volume's data (sizes,
+# '<path>\t<bytes>' a line) and its first HEAD_BYTES (heads/); each step failing it, and checked whole once done
+# (store_snapshot_whole).
 store_snapshot_claim() {
   local directory=$1 into=$2 path size
   mkdir -p "$into/heads" || return 1
   # Every file linked, each directory made as it is; then every file but a volume's data copied over its link.
   cp -al "$directory" "$into/files" || return 1
+  (cd "$directory" && find . -mindepth 1 -printf '%P\t%m\t%U\t%G\n') >"$into/modes" || return 1
   : >"$into/sizes" || return 1
   while IFS= read -r -d '' path; do
     case "$path" in
@@ -285,16 +331,29 @@ store_snapshot_whole() {
 }
 store_snapshotted_past() {
   local listed
-  listed=$(store_claims)
+  listed=$(store_wanted)
   [ -n "$listed" ] || return 0
   [ -e "$OUT/object-store-snapshotted" ] || store_snapshotted "$listed"
   store_started
   store_shell volume.vacuum.disable || fail "the object store's compaction could not be paused (volume.vacuum.disable, in weed shell): the cut-over run again pauses it"
   log "the object store's compaction paused, so its snapshot holds no more of the disk"
 }
+# The group of the configuration's owner, where it is theirs alone: of no other account, as its member or as its primary group; none
+# where it is another's too, so that no other account searches the snapshot through it.
+store_owner_group() {
+  local owner gid members
+  owner=$(stat -c %U "$CONFIG") || return 1
+  gid=$(id -g "$owner") || return 1
+  members=$(getent group "$gid" | cut -d: -f4) || return 1
+  if printf '%s\n' "$members" | tr ',' '\n' | grep -v -x -e '' -e "$owner" | grep -q . ||
+    getent passwd | awk -F: -v gid="$gid" -v owner="$owner" '$4 == gid && $1 != owner { found = 1 } END { exit !found }'; then
+    return 0
+  fi
+  getent group "$gid" | cut -d: -f1
+}
 store_snapshotted() {
   local listed=$1 part count claim directory started linked copied taken group
-  log "stopping the object store, to snapshot it as SeaweedFS 4.48 left it: every request of it fails until it is started again"
+  log "stopping the object store, to snapshot it as $(seaweedfs_of "$(store_image)") left it: every request of it fails until it is started again"
   # Each part's count before the cut-over stopped it, kept as first read: a run again after a stop reads none.
   if [ ! -e "$OUT/object-store-replicas" ]; then
     : >"$OUT/object-store-replicas.read"
@@ -305,7 +364,7 @@ store_snapshotted() {
     mv "$OUT/object-store-replicas.read" "$OUT/object-store-replicas"
   fi
   mkdir -p "$STORE_SNAPSHOT"
-  [ -s "$STORE_SNAPSHOT/image" ] || k get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.template.spec.containers[?(@.name=="master")].image}' >"$STORE_SNAPSHOT/image" ||
+  [ -s "$STORE_SNAPSHOT/image" ] || store_image >"$STORE_SNAPSHOT/image" ||
     fail "the image of the object store's masters could not be read"
   for part in $STORE_PARTS; do
     k scale statefulset "$part" --replicas=0 >/dev/null || fail "the object store's $part could not be stopped"
@@ -338,11 +397,17 @@ store_snapshotted() {
   # Every directory of it, and OUT, written by root alone and searchable by the owner's group alone, as `alasio status` stats the
   # data files it links as the owner; none of it read by any other account: every file it copied of its own, but the data files
   # it shares with the store, which no other account reaches through it.
-  group=$(id -gn "$(stat -c %U "$CONFIG")") || fail "the group of $CONFIG's owner could not be read"
-  find "$STORE_SNAPSHOT" -type d -exec chgrp "$group" {} + -exec chmod go-w,g-r,g+x,o-rwx {} +
-  find "$STORE_SNAPSHOT" -type f ! -path '*/files/*.dat' -exec chmod o-rwx {} +
-  chgrp "$group" "$OUT"
-  chmod g-rw,g+x,o-rwx "$OUT"
+  group=$(store_owner_group) || fail "the group of $CONFIG's owner could not be read"
+  find "$STORE_SNAPSHOT" -type f ! -path '*/files/*.dat' -exec chmod go-rwx {} +
+  if [ -n "$group" ]; then
+    find "$STORE_SNAPSHOT" -type d -exec chgrp "$group" {} + -exec chmod go-w,g-r,g+x,o-rwx {} +
+    chgrp "$group" "$OUT"
+    chmod g-rw,g+x,o-rwx "$OUT"
+  else
+    find "$STORE_SNAPSHOT" -type d -exec chmod go-rwx {} +
+    chmod go-rwx "$OUT"
+    log "the group of $CONFIG's owner is another account's too, so the snapshot is root's alone: alasio status cannot read what of the disk it holds"
+  fi
   k delete configmap "$STORE_SNAPSHOT_CONFIGMAP" --ignore-not-found >/dev/null || fail "the ConfigMap $STORE_SNAPSHOT_CONFIGMAP could not be deleted to be made anew"
   k create configmap "$STORE_SNAPSHOT_CONFIGMAP" --from-literal=path="$STORE_SNAPSHOT" --from-literal=taken="$taken" \
     --from-literal=keepUntil="$(date -u -d "@$(($(date -d "$taken" +%s) + STORE_KEEP_SECONDS))" +%FT%TZ)" \
@@ -351,12 +416,36 @@ store_snapshotted() {
   date -u +%FT%TZ >"$OUT/object-store-snapshotted"
   log "the object store snapshotted, to $STORE_SNAPSHOT: restore.sh --disaster-recovery there puts it back, its parts stopped; delete.sh may delete it from $(date -u -d "@$(($(date -d "$taken" +%s) + STORE_KEEP_SECONDS))" +%FT%TZ)"
 }
-# Once the upgrade is through: the compaction, which the masters it started on 4.54 do not know is paused, paused again, and the
-# ConfigMap told from when, which `alasio status` reads it by.
+# Once the upgrade is through: the compaction, which the masters it started on STORE_IMAGE may not know is paused, paused again,
+# and the ConfigMap told from when, which `alasio status` reads it by.
 store_vacuum_paused_after() {
-  [ -n "$(store_claims)" ] || return 0
-  store_vacuum_pause || fail "the object store's compaction could not be paused on SeaweedFS 4.54: the cut-over run again pauses it"
-  log "the object store's compaction paused on SeaweedFS 4.54, until its snapshot is deleted"
+  [ -n "$(store_wanted)" ] || return 0
+  store_vacuum_pause || fail "the object store's compaction could not be paused on $(seaweedfs_of "$STORE_IMAGE"): the cut-over run again pauses it"
+  log "the object store's compaction paused on $(seaweedfs_of "$STORE_IMAGE"), until its snapshot is deleted"
+}
+# While the upgrade runs: the compaction paused as soon as every master runs STORE_IMAGE, ready, before its first compaction, some
+# 14 minutes after it starts, which an upgrade that goes on longer would let through; looked for every POLL_SECONDS, for
+# PAUSE_WATCH_SECONDS at most, beside the upgrade, which ends it once it is through.
+store_vacuum_watched() {
+  local waited=0 counts
+  while [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
+    if [ "$(store_image 2>/dev/null)" = "$STORE_IMAGE" ]; then
+      counts=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true)
+      if [ -n "${counts%%/*}" ] && [ "$counts" = "${counts%%/*}/${counts%%/*}/${counts%%/*}" ] && store_vacuum_pause 2>/dev/null; then
+        log "the object store's compaction paused on $(seaweedfs_of "$STORE_IMAGE") as its masters started on it, while the upgrade runs on"
+        return 0
+      fi
+    fi
+    sleep "$POLL_SECONDS"
+    waited=$((waited + POLL_SECONDS))
+  done
+}
+# The watch of the compaction's pause beside the upgrade, where it was started, ended.
+store_vacuum_unwatched() {
+  [ -n "${watcher:-}" ] || return 0
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  watcher=
 }
 # The store's compaction paused (volume.vacuum.disable), and the ConfigMap told from when, which `alasio status` reads it by;
 # saying which failed. As the cut-over pauses it, and pause.sh again, where a master started anew has forgotten it.
@@ -383,10 +472,10 @@ store_snapshot_scripts() {
     esac
     {
       printf '#!/usr/bin/env bash\n'
-      printf '# %s\n' "Written by the cut-over from 10.0.27 (upgrades/from-10.0.27.sh), which says what it does: run as root on the host, kubectl reaching the cluster."
+      printf '# %s\n' "Written by the cut-over from 10.0.28 (upgrades/from-10.0.28.sh), which says what it does: run as root on the host, kubectl reaching the cluster."
       printf 'set -euo pipefail\n'
-      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS
-      declare -f say refuse store_shell store_vacuum_pause store_vacuum_paused_again store_stopped_parts store_ready store_restore store_snapshot_delete
+      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP STORE_IMAGE RELEASE_BEFORE GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS
+      declare -f say refuse seaweedfs_of store_restore_ended store_shell store_vacuum_pause store_vacuum_paused_again store_stopped_parts store_ready store_restore store_snapshot_delete
       printf '%s "$(dirname "$(readlink -f "$0")")" "$@"\n' "$run"
     } >"$STORE_SNAPSHOT/$name.sh"
     chmod 0700 "$STORE_SNAPSHOT/$name.sh"
@@ -416,11 +505,11 @@ store_ready() {
   [ "${counts%/*}" -gt 0 ] && [ "${counts%/*}" = "${counts#*/}" ] || { say "$GATEWAYS has $counts of its replicas ready"; return 1; }
 }
 # The store's volumes put back as the snapshot '$1' holds them, told '$2' --disaster-recovery, its parts stopped: Neon's writers
-# stopped first, their counts kept; what the store made since, in no snapshot, removed, the volumes 4.54 made among them, of which
+# stopped first, their counts kept; what the store made since, in no snapshot, removed, the volumes the store upgraded made among them, of which
 # the masters as they were know nothing; every file but a volume's data copied back; and each volume's data, its file linked back
 # where a compaction replaced it or a deletion removed it, cut to its size, past which the store appended, and its head written back.
 store_restore() {
-  local snapshot=$1 told=${2:-} part replicas running claim directory files path size count job active
+  local snapshot=$1 told=${2:-} part replicas running claim directory files path size count job active mode uid gid
   [ -r "$snapshot/claims" ] || refuse "$snapshot holds no snapshot of the object store"
   [ "$told" = --disaster-recovery ] ||
     refuse "this puts back the object store alone, as it was before its upgrade ($(cat "$snapshot/taken")), dropping all it took since: Neon's safekeepers and pageservers, and workspace storage's metadata, would be ahead of it, holding what it no longer does, so it stops Neon's for their recovery from their backups, and workspace storage's must be recovered too, before either runs again; run it as $0 --disaster-recovery where that is what the store's loss calls for"
@@ -434,14 +523,18 @@ store_restore() {
   [ -z "$running" ] || refuse "the object store runs ($(printf '%s ' $running)): wait until none of its parts' pods is left"
   while IFS=$'\t' read -r claim directory; do
     files=$snapshot/$claim/files
-    [ -d "$files" ] && [ -d "$directory" ] || refuse "the claim $claim's snapshot ($files) or its directory ($directory) is missing"
+    [ -d "$files" ] && [ -r "$snapshot/$claim/modes" ] && [ -d "$directory" ] || refuse "the claim $claim's snapshot ($files, and its modes) or its directory ($directory) is missing"
     [ ! -L "$directory" ] && [ -z "$(find "$snapshot/$claim" "$directory" -type l -print -quit)" ] ||
       refuse "the claim $claim's snapshot ($snapshot/$claim) or its directory ($directory) holds a symbolic link, which the restore would write through: nothing is changed"
   done <"$snapshot/claims"
   # The dumps the recovery reads made no more, each CronJob that makes one suspended, and any of its Jobs that runs ended: a dump
   # of a Neon whose pageservers are stopped, or of a metadata engine ahead of the store, would replace the one it needs.
+  # Should it fail from here on, as one of them is suspended, it says which, and how to resume them.
+  SUSPENDED=
+  trap 'store_restore_ended $?' EXIT
   for job in $DUMP_WRITERS; do
     kubectl -n "$NS" patch cronjob "$job" --type merge -p '{"spec":{"suspend":true}}' >/dev/null || refuse "the CronJob $job could not be suspended: nothing of the store is changed"
+    SUSPENDED="${SUSPENDED:+$SUSPENDED }$job"
     active=$(kubectl -n "$NS" get cronjob "$job" -o jsonpath='{range .status.active[*]}{.name}{"\n"}{end}') || refuse "the CronJob $job's Jobs could not be read: nothing of the store is changed"
     for running in $active; do
       kubectl -n "$NS" delete job "$running" --cascade=foreground --wait >/dev/null || refuse "the Job $running of the CronJob $job could not be ended: nothing of the store is changed"
@@ -464,11 +557,17 @@ store_restore() {
       [ -e "$files/$path" ] || rm -rf -- "${directory:?}/$path"
     done < <(cd "$directory" && find . -mindepth 1 -depth -printf '%P\0')
     while IFS= read -r -d '' path; do
-      [ -d "$directory/$path" ] || { mkdir "$directory/$path" && chown --reference="$files/$path" "$directory/$path" && chmod --reference="$files/$path" "$directory/$path"; }
+      [ -d "$directory/$path" ] || mkdir "$directory/$path"
     done < <(cd "$files" && find . -mindepth 1 -type d -printf '%P\0')
     while IFS= read -r -d '' path; do
       cp -a --remove-destination "$files/$path" "$directory/$path"
     done < <(cd "$files" && find . ! -type d ! -name '*.dat' -printf '%P\0')
+    # Each file and directory put back given the mode, owner and group it had, which the snapshot's copies were kept from: but each
+    # volume's data, the very file it was, linked back below.
+    while IFS=$'\t' read -r path mode uid gid; do
+      case "$path" in *.dat) [ ! "$files/$path" -ef "$directory/$path" ] || continue ;; esac
+      [ ! -e "$directory/$path" ] || { chown "$uid:$gid" "$directory/$path" && chmod "$mode" "$directory/$path"; }
+    done <"$snapshot/$claim/modes"
     while IFS=$'\t' read -r path size; do
       [ "$files/$path" -ef "$directory/$path" ] || ln -f "$files/$path" "$directory/$path"
       truncate -s "$size" "$directory/$path"
@@ -476,7 +575,12 @@ store_restore() {
     done <"$snapshot/$claim/sizes"
     say "restored the object store's $claim, in $directory"
   done <"$snapshot/claims"
-  say "the object store restored as it was snapshotted, $(cat "$snapshot/taken"), and it alone: start it on $(cat "$snapshot/image"), as 10.0.27 ran it, each container of its StatefulSets and of its gateways' Deployment ($GATEWAYS) that runs SeaweedFS set to that image (kubectl -n $NS set image), then each part scaled back to its count ($(tr '\t\n' '= ' <"$snapshot/counts")), the filers' store, the masters, the volume servers, the filers in that order; its masters, started anew, compact it again. Neon's safekeepers and pageservers are stopped ($(tr '\t\n' '= ' <"$snapshot/neon-counts")): what they hold is ahead of the store, so recover Neon's databases from their newest dump, the backups claim's alasio.dump, newer than any the store holds, before they run again; and workspace storage's metadata, in its Valkey, is ahead of the store too: load its newest JuiceFS dump that the store holds (the backups bucket's) before workspaces are mounted again. The CronJobs that make those dumps ($DUMP_WRITERS) are suspended, so none replaces what the recovery reads: once it is through, resume each (kubectl -n $NS patch cronjob <name> --type merge -p '{\"spec\":{\"suspend\":false}}')"
+  say "the object store restored as it was snapshotted, $(cat "$snapshot/taken"), and it alone: start it on $(cat "$snapshot/image"), as $RELEASE_BEFORE ran it, each container of its StatefulSets and of its gateways' Deployment ($GATEWAYS) that runs SeaweedFS set to that image (kubectl -n $NS set image), then each part scaled back to its count ($(tr '\t\n' '= ' <"$snapshot/counts")), the filers' store, the masters, the volume servers, the filers in that order; its masters, started anew, compact it again. Neon's safekeepers and pageservers are stopped ($(tr '\t\n' '= ' <"$snapshot/neon-counts")): what they hold is ahead of the store, so recover Neon's databases from their newest dump, the backups claim's alasio.dump, newer than any the store holds, before they run again; and workspace storage's metadata, in its Valkey, is ahead of the store too: load its newest JuiceFS dump that the store holds (the backups bucket's) before workspaces are mounted again. The CronJobs that make those dumps ($DUMP_WRITERS) are suspended, so none replaces what the recovery reads: once it is through, resume each (kubectl -n $NS patch cronjob <name> --type merge -p '{\"spec\":{\"suspend\":false}}')"
+}
+# The restore ended with '$1': where it failed with CronJobs it suspended (SUSPENDED), which they are, and how to resume them.
+store_restore_ended() {
+  [ "$1" != 0 ] && [ -n "${SUSPENDED:-}" ] || return 0
+  say "the CronJobs that make the dumps the recovery reads are suspended still ($SUSPENDED): once the store is restored and Neon and workspace storage recovered, resume each (kubectl -n $NS patch cronjob <name> --type merge -p '{\"spec\":{\"suspend\":false}}')"
 }
 # The snapshot '$1' deleted, and its ConfigMap, the store's compaction resumed, once it has been kept STORE_KEEP_SECONDS; before,
 # only told '$2' --under-floor, as its filesystem has less free than the floor and every part of the store is ready.
@@ -491,7 +595,7 @@ store_snapshot_delete() {
   if [ "$(date +%s)" -lt "$kept" ]; then
     floor=$(cat "$snapshot/floor")
     [ "$told" = --under-floor ] ||
-      refuse "the snapshot $snapshot is kept until $(date -u -d "@$kept" +%FT%TZ), for the store to be seen well on SeaweedFS 4.54 first: run this again then, or sooner as $0 --under-floor, which deletes it only while its disk has less than $floor free and every part of the store is ready"
+      refuse "the snapshot $snapshot is kept until $(date -u -d "@$kept" +%FT%TZ), for the store to be seen well on $(seaweedfs_of "$STORE_IMAGE") first: run this again then, or sooner as $0 --under-floor, which deletes it only while its disk has less than $floor free and every part of the store is ready"
     free=$(df --output=avail -B1 "$snapshot" | tail -n 1)
     [ "$free" -lt "$floor" ] || refuse "--under-floor, but its disk has $free free, not under the floor of $floor: it is kept until $(date -u -d "@$kept" +%FT%TZ)"
     store_ready || refuse "--under-floor, but the object store is not ready, which its snapshot may yet be needed for: it is kept"
@@ -503,7 +607,7 @@ store_snapshot_delete() {
   say "deleted the object store's snapshot $snapshot, taken $(date -u -d "@$taken" +%FT%TZ), its compaction resumed"
 }
 # Each part started again at the count kept of it, those its peers need first: the reverse of the order they are stopped in; each
-# waited on as its StatefulSet says it runs, at the image it says, 4.54's where an upgrade that failed got so far.
+# waited on as its StatefulSet says it runs, at the image it says, STORE_IMAGE where an upgrade that failed got so far.
 store_started() {
   local part count image
   for part in $(printf '%s\n' $STORE_PARTS | tac); do
@@ -513,31 +617,31 @@ store_started() {
     k rollout status statefulset "$part" --timeout="${STOP_WAIT_SECONDS}s" >/dev/null ||
       fail "the object store's $part was not ready within ${STOP_WAIT_SECONDS} s of its start (kubectl -n $NS describe statefulset $part): the cut-over run again starts it"
   done
-  image=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.template.spec.containers[?(@.name=="master")].image}') ||
+  image=$(store_image) ||
     fail "the image of the object store's masters could not be read"
   log "the object store started again, each part ready, on $image"
 }
 # What an upgrade that failed leaves of the bundled store: the image its masters run, as their StatefulSet says, and its snapshot.
 store_said() {
   [ -e "$OUT/object-store-snapshotted" ] || return 0
-  printf ', the object store running as its StatefulSets say, its masters on %s, its snapshot kept in %s' "$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.template.spec.containers[?(@.name=="master")].image}' 2>/dev/null || echo 'what could not be read')" "$STORE_SNAPSHOT"
+  printf ', the object store running as its StatefulSets say, its masters on %s, its snapshot kept in %s' "$(store_image 2>/dev/null || echo 'what could not be read')" "$STORE_SNAPSHOT"
 }
-# END the object store snapshotted before SeaweedFS 4.54.
+# END the object store snapshotted before the upgrade.
 
 command -v kubectl >/dev/null || fail "kubectl is not on root's PATH"
 [ -r "$CONFIG" ] || fail "CONFIG $CONFIG cannot be read"
 kubectl get --raw=/readyz >/dev/null 2>&1 || fail "kubectl does not reach the cluster: give it k3s's kubeconfig (KUBECONFIG=/etc/rancher/k3s/k3s.yaml)"
 
 if [ ! -e "$OUT/point-of-no-return" ]; then
-  log "cutting over from 10.0.27, recording in $OUT"
+  log "cutting over from 10.0.28, recording in $OUT"
   # What UPGRADE_CHECK refuses that needs no release to read, read before anything changes.
-  log "checking that no branch environment exists, as the upgrade refuses one 10.0.27 made"
+  log "checking that no branch environment exists, as the upgrade refuses one 10.0.28 made"
   # Each by its own namespace, alasio-branch-<name>, which its sessions' is labelled as too.
   namespaces=$(kubectl get namespace -l alasio.dev/branch -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.alasio\.dev/branch}{"\n"}{end}') ||
     fail "the cluster's namespaces could not be listed, so whether a branch environment exists cannot be told"
   branches=$(printf '%s\n' "$namespaces" | awk -F '\t' 'NF == 2 && $1 == "alasio-branch-" $2 { print $2 }')
   [ -z "$branches" ] ||
-    fail "alasio upgrades main alone, and the branch environments 10.0.27 made would not run on what upgrading changes: delete each first ($(printf '%s\n' "$branches" | awk 'NR > 1 { printf ", " } { printf "alasio branch delete %s", $0 }')), and make them again once alasio is upgraded"
+    fail "alasio upgrades main alone, and the branch environments 10.0.28 made would not run on what upgrading changes: delete each first ($(printf '%s\n' "$branches" | awk 'NR > 1 { printf ", " } { printf "alasio branch delete %s", $0 }')), and make them again once alasio is upgraded"
   log "checking that the upgrade can run (upgrade-check.log)"
   accepted || fail "UPGRADE_CHECK failed, so UPGRADE could not run (upgrade-check.log): $(tail -n 3 "$OUT/upgrade-check.log")"
   store_snapshot_checked
@@ -551,7 +655,16 @@ if [ ! -e "$OUT/upgraded" ]; then
   store_snapshotted_past
   log "upgrading, from the cut-over begun at $(cat "$OUT/point-of-no-return"): alasio restarts"
   printf '%s\n' "$UPGRADE" >"$OUT/upgrade"
-  bash -c "$UPGRADE" 2>&1 | tee -a "$OUT/upgrade.log" || fail "the upgrade failed (upgrade.log)$(store_said): the cut-over run again goes on with it"
+  watcher=
+  if [ -n "$(store_wanted)" ]; then
+    store_vacuum_watched &
+    watcher=$!
+  fi
+  if ! bash -c "$UPGRADE" 2>&1 | tee -a "$OUT/upgrade.log"; then
+    store_vacuum_unwatched
+    fail "the upgrade failed (upgrade.log)$(store_said): the cut-over run again goes on with it"
+  fi
+  store_vacuum_unwatched
   date -u +%FT%TZ >"$OUT/upgraded"
 fi
 [ "${FAIL_AT:-}" != after-the-upgrade ] || fail "a failure injected once the upgrade was through"
