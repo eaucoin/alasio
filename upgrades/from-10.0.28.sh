@@ -423,18 +423,20 @@ store_vacuum_paused_after() {
   store_vacuum_pause || fail "the object store's compaction could not be paused on $(seaweedfs_of "$STORE_IMAGE"): the cut-over run again pauses it"
   log "the object store's compaction paused on $(seaweedfs_of "$STORE_IMAGE"), until its snapshot is deleted"
 }
-# While the upgrade runs: the compaction paused as soon as every master runs STORE_IMAGE, ready, before its first compaction, some
-# 14 minutes after it starts, which an upgrade that goes on longer would let through; looked for every POLL_SECONDS, for
-# PAUSE_WATCH_SECONDS at most, beside the upgrade, which ends it once it is through.
+# While the upgrade runs: the compaction paused as soon as the upgrade has rolled the masters, each ready at the revision it rolled
+# them to, which forget the pause as they start, before their first compaction, some 14 minutes after they start, which an
+# upgrade that goes on longer would let through; looked for every POLL_SECONDS, for PAUSE_WATCH_SECONDS at most, beside the
+# upgrade, which ends it once it is through. Masters it does not roll keep the pause they have.
 store_vacuum_watched() {
-  local waited=0 counts
+  local waited=0 before rolled current count updated ready
+  before=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}' 2>/dev/null || true)
   while [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
-    if [ "$(store_image 2>/dev/null)" = "$STORE_IMAGE" ]; then
-      counts=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true)
-      if [ -n "${counts%%/*}" ] && [ "$counts" = "${counts%%/*}/${counts%%/*}/${counts%%/*}" ] && store_vacuum_pause 2>/dev/null; then
-        log "the object store's compaction paused on $(seaweedfs_of "$STORE_IMAGE") as its masters started on it, while the upgrade runs on"
-        return 0
-      fi
+    # Its revision to roll to, the one it runs, its count, and those updated and ready.
+    IFS=/ read -r rolled current count updated ready < <(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true)
+    if [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ] &&
+      store_vacuum_pause 2>/dev/null; then
+      log "the object store's compaction paused on $(seaweedfs_of "$(store_image)") as the upgrade rolled its masters, while it runs on"
+      return 0
     fi
     sleep "$POLL_SECONDS"
     waited=$((waited + POLL_SECONDS))

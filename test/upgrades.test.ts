@@ -95,6 +95,7 @@ function machine() {
   const configMapsFail = join(root, "config-maps-fail");
   const changes = join(root, "changes");
   const masterImage = join(root, "master-image");
+  const masterRevision = join(root, "master-revision");
   const scaleFails = join(root, "scale-fails");
   const sharedGroup = join(root, "shared-group");
   const unreadable = join(root, "unreadable");
@@ -120,7 +121,9 @@ case "$*" in
   "-n alasio patch cronjob "*" --type merge -p "*|"-n alasio delete job "*" --cascade=foreground --wait") echo "$*" >>'${changes}' ;;
   "-n alasio get cronjob "*" -o jsonpath={range .status.active"*) cat '${active}'/"$5" 2>/dev/null || true ;;
   "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.template.spec.containers[?(@.name==\\"master\\")].image}") cat '${masterImage}' 2>/dev/null || printf '%s' '${IMAGE}' ;;
-  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}") echo 1/1/1 ;;
+  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.status.updateRevision}") cat '${masterRevision}' 2>/dev/null || echo first ;;
+  "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}")
+    revision=$(cat '${masterRevision}' 2>/dev/null || echo first); echo "$revision/$revision/1/1/1" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.replicas}")
     count=$(cat '${counts}'/"$5" 2>/dev/null || echo 1); echo "$count/$count" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.readyReplicas}"|"-n alasio get deployment alasio-seaweedfs -o jsonpath={.spec.replicas}/{.status.readyReplicas}")
@@ -239,6 +242,7 @@ esac
     /** Makes the store's masters run `image`, as their StatefulSet says. */
     masterImage: (image: string) => writeFileSync(masterImage, image),
     masterImageFile: masterImage,
+    masterRevisionFile: masterRevision,
     /** Makes the scale of the StatefulSet `part` fail, or, given none, every one's succeed. */
     scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
     /** Makes the owner's group another account's too. */
@@ -722,16 +726,16 @@ test("the cut-over snapshots the store only where the upgrade changes the Seawee
   }
 });
 
-test("the cut-over pauses the store's compaction as soon as its masters run the SeaweedFS of the upgrade, ready, while the upgrade runs on", () => {
+test("the cut-over pauses the store's compaction as soon as the upgrade has rolled its masters, ready, while the upgrade runs on", () => {
   const at = machine();
   try {
     at.store();
-    // An upgrade that starts the masters on this release's SeaweedFS, and waits, ten seconds at most, for the compaction's pause.
-    const upgrade = `printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; for i in $(seq 100); do [ "$(grep -c vacuum.disable '${at.shellFile}')" -ge 2 ] && echo paused-as-it-runs >>'${join(at.snapshot, "..", "..", "ran")}' && exit 0; sleep 0.1; done`;
+    // An upgrade that rolls the masters onto this release's SeaweedFS, and waits, ten seconds at most, for the compaction's pause.
+    const upgrade = `sleep 1.5; printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; echo second >'${at.masterRevisionFile}'; for i in $(seq 100); do [ "$(grep -c vacuum.disable '${at.shellFile}')" -ge 2 ] && echo paused-as-it-runs >>'${join(at.snapshot, "..", "..", "ran")}' && exit 0; sleep 0.1; done`;
     const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1" });
     assert.equal(run.code, 0, run.said);
     assert.deepEqual(at.ran(), ["check", "paused-as-it-runs"]);
-    assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as its masters started on it, while the upgrade runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as the upgrade rolled its masters, while it runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
   } finally {
     at.remove();
   }
