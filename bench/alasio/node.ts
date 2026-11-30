@@ -183,7 +183,9 @@ export async function bootLogs(node: string): Promise<void> {
   for (const { release } of NODE_PINS.gvisor.releases) {
     const options = `${CONTAINERD}/${gvisorHandler(release)}.toml`;
     // [runsc_config] is the options' last table (cli/src/cluster/k3s.ts).
-    await onNode(node, `grep -q '^  debug-log' ${options} || printf '  debug-log = "${RUNSC_LOGS}/%%ID%%/"\\n  debug-command = "boot"\\n' >> ${options}; tail -n 4 ${options}`);
+    // Spike: the commands whose logs are kept (BENCH_DEBUG_COMMANDS, as runsc's --debug-command says them), the boot's alone by default.
+    const commands = process.env["BENCH_DEBUG_COMMANDS"] ?? "boot";
+    await onNode(node, `grep -q '^  debug-log' ${options} || printf '  debug-log = "${RUNSC_LOGS}/%%ID%%/"\\n  debug-command = "${commands}"\\n' >> ${options}; tail -n 4 ${options}`);
     // Spike: more runsc options, as name:value words separated by ',' (BENCH_RUNSC_OPTIONS).
     for (const word of (process.env["BENCH_RUNSC_OPTIONS"] ?? "").split(",").filter(Boolean)) {
       const [name, value] = word.split(":");
