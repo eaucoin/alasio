@@ -20,8 +20,9 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
+import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1Container, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V1StatefulSet, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
 import pg from "pg";
 
 import { memoryBytes } from "../../cli/src/capacity.ts";
@@ -30,6 +31,7 @@ import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE, selectorLabels } from "../../cli/src/manifests/common.ts";
 import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, WORKSPACE_MOUNT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { pageserverName } from "../../cli/src/manifests/neon.ts";
+import { FILER, MASTER, masterAddresses } from "../../cli/src/manifests/object-store.ts";
 import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
@@ -84,6 +86,7 @@ import {
   cutOver,
   gatewayCall,
   inCutOverRecord,
+  inCutOverRecordOnCluster,
   dumpClusterState,
   ESTARGZ,
   type Forward,
@@ -229,6 +232,14 @@ const inEveryBucket = async (script: string) => {
     return { bucket: probed, said: said.trim() };
   }));
 };
+/** The claims of the store's parts that keep a volume, the masters', the volume servers' and the filers' store's, as the cut-over snapshots them. */
+const STORE_CLAIMS = ["data-alasio-seaweedfs-filer-store-0", "data-alasio-seaweedfs-master-0", "data-alasio-seaweedfs-volume-0"];
+/** The cut-over from the release before, as the upgrade shard runs it. */
+const CUT_OVER = fileURLToPath(new URL(`../../upgrades/from-${PREVIOUS}.sh`, import.meta.url));
+/** Whether the cut-over snapshots the object store before the upgrade: where it names the SeaweedFS the upgrade starts the store on. */
+const STORE_SNAPSHOTTED = existsSync(CUT_OVER) && /^STORE_IMAGE=/mu.test(readFileSync(CUT_OVER, "utf8"));
+/** Why the proofs of the object store's snapshot are skipped, where they are. */
+const NO_STORE_SNAPSHOT = `the cut-over from ${PREVIOUS} snapshots no object store`;
 /** The object put in each bucket on the release before, by the upgrade shard. */
 let probes: Awaited<ReturnType<typeof inEveryBucket>>;
 
@@ -397,6 +408,8 @@ if (inShard("upgrade")) {
     let boundBefore: { readonly pod: string; readonly repl: string } | null = null;
     /** The file whose writing ends the exec that keeps the bound session busy. */
     const BOUND_HELD_UNTIL = "/workspace/upgrade/bound-released";
+    /** A file of the bound session's workspace, written on the release before, which it is to come back with. */
+    const BOUND_MARKER = "/workspace/upgrade/bound-marker";
     /** Why the scenarios of the session image's layers are skipped, where they are. */
     const NOT_LAZY = "the session image is pulled lazily through stargz-snapshotter's daemon on the host target alone, of the images a run pushed";
     /** Whether the session image's layers are on the cluster's node as this run's are on the host target: through stargz-snapshotter's daemon. */
@@ -720,7 +733,7 @@ if (inShard("upgrade")) {
         },
       },
       {
-        seeds: "a session bound and busy through the cut-over, its REPL holding a value, on the session image's layers",
+        seeds: "a session bound and busy through the cut-over, its REPL holding a value and its workspace a file, on the session image's layers",
         seed: async (t) => {
           if (!LAZY) return void t.skip(NOT_LAZY);
           // fusectl's mount, made where the machine has none, before the cut-over, so that each FUSE connection made after it is
@@ -731,11 +744,12 @@ if (inShard("upgrade")) {
           const { name } = await bindSession(BOUND_SESSION);
           assert.ok(await onRemoteSnapshot(SESSIONS, name), `${SESSIONS}/${name} runs on no layer of the session image's`);
           const { sessionId } = await repl.set(BOUND_SESSION, `bound on ${PREVIOUS}`);
+          await inSession(BOUND_SESSION, `const f=require("fs");f.mkdirSync(require("path").dirname(${JSON.stringify(BOUND_MARKER)}),{recursive:true});f.writeFileSync(${JSON.stringify(BOUND_MARKER)},${JSON.stringify(`bound on ${PREVIOUS}`)})`);
           // Busy, so that its gateway releases it no sooner than the cut-over.
           await repl.hold(BOUND_SESSION, BOUND_HELD_UNTIL);
           boundBefore = { pod: name, repl: sessionId };
         },
-        keeps: "the session bound through the cut-over, its pod deleted from the layers the cut-over mounted anew, saved and released, and restored whole at its next bind onto those layers; and a new session bound on them",
+        keeps: "the session bound through the cut-over, its pod deleted from the layers the cut-over mounted anew, saved and released, and restored whole at its next bind onto those layers, its REPL's value and its file as they were; and a new session bound on them",
         check: async (t) => {
           if (boundBefore === null) return void t.skip(NOT_LAZY);
           const { pod, repl: held } = boundBefore;
@@ -749,6 +763,7 @@ if (inShard("upgrade")) {
           const seen = await repl.read(BOUND_SESSION, held);
           assert.deepEqual([seen.live, seen.checkpointed], [`bound on ${PREVIOUS}`, `bound on ${PREVIOUS}`]);
           assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
+          assert.equal(await inSession(BOUND_SESSION, `process.stdout.write(require("fs").readFileSync(${JSON.stringify(BOUND_MARKER)}, "utf8"))`), `bound on ${PREVIOUS}`);
           // Its exec held since the seed let go, so that it is released as idle.
           await inSession(BOUND_SESSION, `const f=require("fs");f.mkdirSync(require("path").dirname(${JSON.stringify(BOUND_HELD_UNTIL)}),{recursive:true});f.writeFileSync(${JSON.stringify(BOUND_HELD_UNTIL)},"")`);
           // A session new since, bound on the layers mounted anew, started there once.
@@ -831,9 +846,22 @@ if (inShard("upgrade")) {
           for (const { bucket, said } of probes) assert.match(said, /^[0-9a-f]{64}$/u, bucket);
           assert.equal(new Set(probes.map(({ said }) => said)).size, probes.length, "two buckets were put the same object");
         },
-        keeps: "each bucket's object, read back whole as its writer reads it, through the upgrade",
+        keeps: STORE_SNAPSHOTTED
+          ? "each bucket's object, read back whole as its writer reads it, through the store upgraded to SeaweedFS 4.54; and the store's volumes, snapshotted before it, as SeaweedFS 4.48 left them, each said snapshotted, the store started again on 4.48 before the upgrade, and the snapshot said by status"
+          : "each bucket's object, read back whole as its writer reads it, through the upgrade",
         check: async () => {
           assert.deepEqual(await inEveryBucket(PROBE_GET), probes);
+          if (!STORE_SNAPSHOTTED) return;
+          const listed = (await inCutOverRecord("ls -1 object-store")).split("\n").filter(Boolean).sort();
+          assert.deepEqual(listed, [...STORE_CLAIMS, "claims", "counts", "delete.sh", "floor", "image", "pause.sh", "restore.sh", "taken", "volumes"].sort());
+          const events = await inCutOverRecord("cat events.log");
+          for (const claim of STORE_CLAIMS) assert.match(events, new RegExp(`snapshotted the object store's ${claim}, \\d+ volumes' data linked and \\d+ bytes copied, in \\d+ s`, "u"), claim);
+          assert.match(events, /the object store snapshotted, to \S+: restore\.sh --disaster-recovery there puts it back, its parts stopped; delete\.sh may delete it from \S+\n[^\n]* the object store started again, each part ready, on chrislusf\/seaweedfs:4\.48@sha256:[0-9a-f]{64}\n[^\n]* the object store's compaction paused, so its snapshot holds no more of the disk\n[^\n]* upgrading, from the cut-over[^\n]*\n(?:[\s\S]*\n)?[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+          // Status says it, and what of the disk it holds, read by the owner.
+          const status = await alasioOk("status");
+          assert.match(status, /^ {2}its snapshot, taken \S+ before its upgrade to SeaweedFS 4\.54, at \S+\/cut-over\/object-store: holding \d+(\.\d)? [MG]iB of the disk of its own$/mu);
+          assert.match(status, /^ {4}its compaction paused since \S+, so the snapshot grows only as the store deletes what it shares$/mu);
+          assert.match(status, /^ {4}it may be deleted from \S+, by sudo \S+\/delete\.sh, run by hand; before, by sudo \S+\/delete\.sh --under-floor, /mu);
         },
       },
     ];
@@ -895,11 +923,24 @@ if (inShard("upgrade")) {
       const [secrets, stack] = [await namespaceSecrets(), await stackSecrets()];
       const failed = await cutOver({ failAt: "before-the-point-of-no-return" });
       assert.notEqual(failed.code, 0, failed.stdout);
-      assert.match(failed.stderr, /checking that the upgrade can run [^\n]*\n[^\n]* FAILED: a failure injected before the point of no return\n$/u);
+      assert.match(
+        failed.stderr,
+        STORE_SNAPSHOTTED
+          ? /checking that the upgrade can run [^\n]*\n[^\n]* checking that the object store can be snapshotted[^\n]*\n[^\n]* the object store's snapshot links \d+ volumes' data and copies \d+ bytes[^\n]*\n[^\n]* pulling SeaweedFS 4\.54 onto this machine[^\n]*\n[^\n]* FAILED: a failure injected before the point of no return\n$/u
+          : /checking that the upgrade can run [^\n]*\n[^\n]* FAILED: a failure injected before the point of no return\n$/u,
+      );
       assert.deepEqual([await namespaceSecrets(), await stackSecrets()], [secrets, stack]);
       assert.ok(!(await recorded()).includes("point-of-no-return"));
       assert.deepEqual(await alasioApplied(), applied);
       assert.ok(await runs(RELEASE), "alasio runs as it did");
+      if (STORE_SNAPSHOTTED) {
+        // As a dry run of it, the SeaweedFS the upgrade starts the store's parts on pulled onto the node, all it did beside its record.
+        const pulled = /^STORE_IMAGE=(\S+)$/mu.exec(readFileSync(CUT_OVER, "utf8"))?.[1];
+        assert.ok(pulled, "the cut-over names no SeaweedFS it pulls");
+        const [node] = (await kube.list<V1Node>("Node")).map(({ metadata }) => metadata?.name ?? "");
+        assert.ok(node, "the cluster has no node");
+        await onNode(node, `k3s crictl inspecti -q ${pulled} >/dev/null`);
+      }
       await tg.say("between the cut-overs");
       await tg.waitFor((call) => answered(call));
     });
@@ -924,11 +965,13 @@ if (inShard("upgrade")) {
       const again = await cutOver();
       assert.equal(again.code, 0, `${again.stdout}${again.stderr}`);
       assert.doesNotMatch(again.stderr, /checking that|upgrading, from the cut-over begun at /u);
-      // What follows the upgrade: the session image's layers mounted anew, under FUSE passthrough, the pods on them deleted.
+      // What follows the upgrade: the store's compaction paused again, which a master started anew since forgets, where the
+      // cut-over snapshotted the store; and the session image's layers mounted anew, under FUSE passthrough, the pods on them deleted.
       assert.match(
         again.stderr,
         new RegExp(
           [
+            ...(STORE_SNAPSHOTTED ? ["the object store's compaction paused on SeaweedFS 4\\.54, until its snapshot is deleted"] : []),
             "stopping stargz-snapshotter's daemon, its FUSE manager \\d+ serving its layers on \\(remount\\.log\\)",
             "unmounted the [1-9]\\d* layers it served, lazily, which [1-9]\\d* containers read on, the manager serving them still",
             "starting stargz-snapshotter's daemon, which starts a FUSE manager of its own and mounts each layer again through it, under FUSE passthrough",
@@ -5620,6 +5663,91 @@ if (inShard("wake")) {
       assert.match(logged, asleep);
       assert.match(logged, lastRun);
       assert.match(status, statusAsleep);
+    });
+  });
+}
+
+if (inShard("upgrade")) {
+  // Last before alasio is removed, as the store put back as it was before the upgrade has lost what the stack wrote to it
+  // since, Neon's uploads among it, which nothing after reads.
+  describe("the object store put back by the snapshot the cut-over took, and run on SeaweedFS 4.48 again", () => {
+    /** The store's parts, by their StatefulSets, in the order the cut-over stops them; and its gateways' Deployment. */
+    const PARTS = ["filer", "volume", "master", "filer-store"].map((part) => componentName(`seaweedfs-${part}`));
+    const GATEWAYS = ref("Deployment", componentName("seaweedfs"), NAMESPACE);
+    /**
+     * Shell, of the bucket "$1", through a gateway, as its writer: an object put that was not there before the upgrade, the
+     * probe put anew, and another put and deleted, those last two leaving garbage for a compaction.
+     */
+    const WRITE_AFTER = [
+      'head -c 2097152 /dev/urandom >"/tmp/after-$1"',
+      ...[".alasio-e2e/after-upgrade", ".alasio-e2e/upgrade-probe", ".alasio-e2e/garbage"].map((key) => `aws s3api --endpoint-url http://127.0.0.1:8333 put-object --bucket "$1" --key ${key} --body "/tmp/after-$1" >/dev/null`),
+      'aws s3api --endpoint-url http://127.0.0.1:8333 delete-object --bucket "$1" --key .alasio-e2e/garbage >/dev/null',
+      "echo written",
+    ].join(" && ");
+    /** Shell, of the bucket "$1": whether it holds the object put after the upgrade. */
+    const AFTER_HELD = 'if aws s3api --endpoint-url http://127.0.0.1:8333 head-object --bucket "$1" --key .alasio-e2e/after-upgrade >/dev/null 2>&1; then echo held; else echo absent; fi';
+    /**
+     * Each volume's data file the snapshot links, as the volume servers keep it now: the size the snapshot kept of it, its size
+     * now, and whether it is the very file the snapshot links still, or one a compaction renamed over it, or gone.
+     */
+    const volumesNow = async () => (await inCutOverRecord([
+      "tab=$(printf '\\t')",
+      'while IFS="$tab" read -r claim directory; do',
+      '  case "$claim" in data-alasio-seaweedfs-volume-*)',
+      '    while IFS="$tab" read -r path kept; do',
+      '      if [ "object-store/$claim/files/$path" -ef "$directory/$path" ]; then held=linked; elif [ -e "$directory/$path" ]; then held=replaced; else held=gone; fi',
+      '      echo "$path $kept $(stat -c %s "$directory/$path" 2>/dev/null || echo 0) $held"',
+      '    done <"object-store/$claim/sizes" ;;',
+      "  esac",
+      "done <object-store/claims",
+    ].join("\n"))).split("\n").filter(Boolean).map((line) => {
+      const [path = "", kept = "", now = "", held = ""] = line.split(" ");
+      return { path, kept: Number(kept), now: Number(now), held };
+    });
+    /** Whether alasio's namespace runs no pod of the store's part `part`. */
+    const stopped = async (part: string) =>
+      (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: `app.kubernetes.io/component=${part.slice(`${RELEASE}-`.length)}` })).length === 0 ? true : undefined;
+
+    test("what the store held before the upgrade, read back whole, and nothing written since, once the store, written to and compacted on SeaweedFS 4.54, is stopped, put back by the snapshot's restore, and started on 4.48", { skip: !STORE_SNAPSHOTTED && NO_STORE_SNAPSHOT, timeout: 60 * 60_000 }, async (t) => {
+      // Written after the upgrade: appended to the volumes the snapshot links.
+      for (const { bucket, said } of await inEveryBucket(WRITE_AFTER)) assert.equal(said, "written", bucket);
+      const appended = await volumesNow();
+      assert.ok(appended.some(({ kept, now, held }) => held === "linked" && now > kept), `no volume the snapshot links was appended to: ${JSON.stringify(appended)}`);
+      // Every volume holding garbage compacted, each written anew and renamed over the file the snapshot links.
+      const master = await kube.get<V1StatefulSet>(ref("StatefulSet", MASTER, NAMESPACE));
+      const vacuum = `printf 'lock\\nvolume.vacuum -garbageThreshold=0.0001\\nunlock\\n' | weed shell -master=${masterAddresses(master?.spec?.replicas ?? 1)} -filer=${FILER}:8888`;
+      t.diagnostic(await kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, componentName("seaweedfs")), ["sh", "-c", vacuum], { container: "buckets" }));
+      const compacted = await volumesNow();
+      assert.ok(compacted.some(({ held }) => held === "replaced"), `no volume the snapshot links was compacted: ${JSON.stringify(compacted)}`);
+      // The store stopped, writers first, as the cut-over stops it.
+      for (const part of PARTS) {
+        await kube.patch(ref("StatefulSet", part, NAMESPACE), { spec: { replicas: 0 } });
+        await until(`the object store's ${part} stopped`, () => stopped(part), 600_000);
+      }
+      // Refused unless told it is a disaster's recovery, changing nothing.
+      assert.match(await inCutOverRecordOnCluster("bash object-store/restore.sh || true"), /FAILED: this puts back the object store alone/u);
+      const restored = await inCutOverRecordOnCluster("bash object-store/restore.sh --disaster-recovery");
+      t.diagnostic(restored);
+      assert.match(restored, /the object store restored as it was snapshotted, \S+, and it alone: start it on chrislusf\/seaweedfs:4\.48@sha256:[0-9a-f]{64}, as 10\.0\.27 ran it/u);
+      // Each container of its parts and its gateways that runs SeaweedFS on the image 10.0.27 ran, each part at its count again,
+      // those its peers need first, as the restore says.
+      const image = (await inCutOverRecord("cat object-store/image")).trim();
+      const counts = new Map((await inCutOverRecord("cat object-store/counts")).split("\n").filter(Boolean).map((line) => line.split("\t") as [string, string]));
+      const onImage = (containers: readonly V1Container[]) => containers.map((container) => (container.image?.startsWith("chrislusf/seaweedfs:") ? { ...container, image } : container));
+      for (const target of [...PARTS.map((part) => ref("StatefulSet", part, NAMESPACE)), GATEWAYS]) {
+        const spec = (await kube.get<V1StatefulSet | V1Deployment>(target))?.spec?.template.spec;
+        await kube.patch(target, { spec: { template: { spec: { containers: onImage(spec?.containers ?? []), ...(spec?.initContainers ? { initContainers: onImage(spec.initContainers) } : {}) } } } });
+      }
+      for (const part of [...PARTS].reverse()) {
+        await kube.patch(ref("StatefulSet", part, NAMESPACE), { spec: { replicas: Number(counts.get(part) ?? 1) } });
+        await kube.awaitReady([ref("StatefulSet", part, NAMESPACE)], "10 minutes");
+      }
+      await kube.awaitReady([GATEWAYS], "10 minutes");
+      const masters = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: "app.kubernetes.io/component=seaweedfs-master" });
+      assert.deepEqual(masters.map(({ spec }) => spec?.containers.find(({ name }) => name === "master")?.image), masters.map(() => image));
+      // What each bucket held before the upgrade, whole; and nothing put after it.
+      assert.deepEqual(await inEveryBucket(PROBE_GET), probes);
+      for (const { bucket, said } of await inEveryBucket(AFTER_HELD)) assert.equal(said, "absent", bucket);
     });
   });
 }
