@@ -93,6 +93,7 @@ async function front(
     holds = undefined as BinderServerOptions["routeHeld"],
     grants = undefined as BinderServerOptions["grants"],
     relay = undefined as BinderServerOptions["relay"],
+    relayed = undefined as BinderServerOptions["relayed"],
     elsewhere = {} as Readonly<Record<string, Pool>>,
     // Traced as alasio's is, what it says of each key as `attributesOf` says, where it is told to.
     traced = undefined as BinderServerOptions["attributesOf"],
@@ -112,7 +113,7 @@ async function front(
     : null;
   const routeHeld = holds ?? live?.holds;
   const served = await Effect.runPromise(
-    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(traced ? { attributesOf: traced } : {}), stopping, poolOf: (_key, options) =>
+    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(relayed ? { relayed } : {}), ...(traced ? { attributesOf: traced } : {}), stopping, poolOf: (_key, options) =>
       options["environment"] === "nowhere" ? Effect.fail(new PlacementRefused({ reason: "there is no environment nowhere" })) : Effect.sync(() => (placed.push(options), { pool: elsewhere[options["environment"] ?? ""] ?? of, release, ...told })), peers: () => Effect.succeed(peers) }).pipe(
       Effect.provide(layer),
       Scope.provide(scope),
@@ -563,22 +564,30 @@ test("a no-bind request for an unbound key takes no Lease and claims no pod; one
   }
 });
 
-test("a no-bind request reads what a binding has, and keeps it no longer: its Lease is stamped active by the requests that may bind alone", async () => {
+test("a no-bind request reads what a binding has, and keeps it no longer: its Lease is stamped active, and the request told relayed, by the requests that may bind alone, each of them", async () => {
   const of = await pool();
   await freePods(of, 1);
   const stand = await pods();
   const key = "harness:telegram:42";
-  const bound = await front(of, stand.port);
+  const told: string[] = [];
+  const relayed = (binding: string) => Effect.sync(() => void told.push(binding));
+  const bound = await front(of, stand.port, { relayed });
   // Another replica, which has stamped nothing yet, so stamps whatever request it may.
-  const other = await front(of, stand.port);
+  const other = await front(of, stand.port, { relayed });
   try {
     assert.equal((await fetch(`http://127.0.0.1:${bound.port}/turns`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    const binding = (await run(readLease(of, key)))?.metadata?.uid;
+    assert.deepEqual(told, [binding]);
     await run(touchLease(of, key, 1_000));
     const read = await fetch(`http://127.0.0.1:${other.port}/status`, { method: "POST", headers: { authorization: caller(key), [NO_BIND_HEADER]: "never" }, body: "{}" });
     assert.equal(read.status, 200);
     assert.equal(activeAt((await run(readLease(of, key)))!), 1_000);
+    assert.deepEqual(told, [binding]);
     assert.equal((await fetch(`http://127.0.0.1:${other.port}/turns`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
     assert.ok((activeAt((await run(readLease(of, key)))!) ?? 0) > 1_000);
+    // Told of each, though its Lease is stamped at most every ACTIVE_STAMP_MS.
+    assert.equal((await fetch(`http://127.0.0.1:${other.port}/turns`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    assert.deepEqual(told, [binding, binding, binding]);
   } finally {
     await bound.close();
     await other.close();
