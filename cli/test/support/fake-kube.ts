@@ -155,6 +155,10 @@ export interface FakeKube {
    * one of these 404.
    */
   readonly unserved: Set<string>;
+  /** What each node's kubelet says of its configuration (/configz), by node; one it says nothing of answers 404. */
+  readonly kubeletConfigs: Map<string, object>;
+  /** The nodes whose kubelet's configuration was read, in order. */
+  readonly kubeletConfigReads: string[];
   readonly execs: KubeExec[];
   /** How the test answers a command run in a container; exit 0, saying nothing, unless it says. */
   onExec: (exec: KubeExec) => KubeExecResult;
@@ -295,6 +299,8 @@ export async function serveFakeKube(): Promise<FakeKube> {
   const busy = new Map<string, KubeBusy[]>();
   const unanswered = new Set<string>();
   const unserved = new Set<string>();
+  const kubeletConfigs = new Map<string, object>();
+  const kubeletConfigReads: string[] = [];
   const execs: KubeExec[] = [];
   const forwards: KubeForward[] = [];
   const forwarded = new Map<string, number>();
@@ -498,6 +504,12 @@ export async function serveFakeKube(): Promise<FakeKube> {
     if (method === "GET" && forbidden.has(path)) return refuse(response, 403, `${target.plural} is forbidden`);
     // A node's kubelet's own pods, through the API server's proxy of it.
     const kubelet = /^\/api\/v1\/nodes\/([^/]+)\/proxy\/pods$/u.exec(path);
+    const configz = /^\/api\/v1\/nodes\/([^/]+)\/proxy\/configz$/u.exec(path);
+    if (method === "GET" && configz) {
+      kubeletConfigReads.push(configz[1] ?? "");
+      const config = kubeletConfigs.get(configz[1] ?? "");
+      return config === undefined ? refuse(response, 404, "the server could not find the requested resource") : json(response, 200, { kubeletconfig: config });
+    }
     if (method === "GET" && kubelet) {
       const items = [...objects.values()].filter((object) =>
         object.kind === "Pod" && (object.spec?.["nodeName"] as string | undefined) === kubelet[1] && !unserved.has(`${object.metadata.namespace}/${object.metadata.name}`)
@@ -700,6 +712,8 @@ export async function serveFakeKube(): Promise<FakeKube> {
     busy,
     unanswered,
     unserved,
+    kubeletConfigs,
+    kubeletConfigReads,
     policyLag,
     probes,
     drop: (path) => void objects.delete(path),

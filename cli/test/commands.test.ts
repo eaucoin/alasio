@@ -797,6 +797,97 @@ test("status says each workload's replicas and scale, its requests beside VPA's 
   assert.equal((await lines()).at(-1), "memory: 1.0 GiB requested, 3.5 GiB used, of 14.0 GiB the nodes have for pods");
 });
 
+test("status says a node short of memory, kubelet saying so or what it has available under what its kubelet evicts below, with what its kubelet evicted for memory in the last hour, by workload, and other nodes' evictions; and nothing more where every node has room", async (t) => {
+  const { alasio, kube } = await installed(t);
+  const lines = async () => {
+    const run = await alasio(["status"]);
+    succeeded(run);
+    return run.printed;
+  };
+  const pressure = (printed: readonly string[]) => printed.filter((line) => line.startsWith("memory pressure") || line.startsWith("evicted for memory"));
+  const metrics = { apiVersion: "apiregistration.k8s.io/v1", kind: "APIService", metadata: { name: "v1beta1.metrics.k8s.io" }, status: { conditions: [{ type: "Available", status: "True" }] } };
+  kube.put("apiservices", metrics);
+  const node = (memoryPressure: boolean) => ({
+    apiVersion: "v1",
+    kind: "Node",
+    metadata: { name: "machine" },
+    status: {
+      capacity: { memory: "16Gi" },
+      allocatable: { memory: "13Gi" },
+      conditions: [{ type: "Ready", status: "True", lastHeartbeatTime: new Date().toISOString() }, { type: "MemoryPressure", status: memoryPressure ? "True" : "False" }],
+    },
+  });
+  // Its working set as the metrics server measures it: 4 GiB of its 16 available.
+  const used = (memory: string) => kube.put("nodes", { apiVersion: "metrics.k8s.io/v1beta1", kind: "NodeMetrics", metadata: { name: "machine" }, usage: { memory } });
+  kube.put("nodes", node(false));
+  used("12Gi");
+  kube.kubeletConfigs.set("machine", { evictionSoft: { "memory.available": "1536Mi" }, evictionHard: { "memory.available": "1Gi" } });
+  const MINUTE = 60_000;
+  const evicted = (name: string, pod: string, count: number, { first, last, resource = "memory", namespace = "alasio", host = "machine" }: { first?: number; last: number; resource?: string; namespace?: string; host?: string }) =>
+    kube.put("events", {
+      apiVersion: "v1",
+      kind: "Event",
+      metadata: { name, namespace },
+      involvedObject: { kind: "Pod", name: pod, namespace },
+      reason: "Evicted",
+      message: `The node was low on resource: ${resource}. Threshold quantity: 1536Mi, available: 1258292Ki.`,
+      source: { component: "kubelet", host },
+      count,
+      ...(first === undefined ? {} : { firstTimestamp: new Date(Date.now() - first).toISOString() }),
+      lastTimestamp: new Date(Date.now() - last).toISOString(),
+    });
+  // Kubelet evicted for memory two hours ago, and for its disk now: neither is said.
+  evicted("old", "alasio-seaweedfs-master-0", 3, { first: 130 * MINUTE, last: 120 * MINUTE });
+  evicted("disk", "alasio-lake-intake-7d9f8b6c5d-x2x9z", 1, { last: 0, resource: "ephemeral-storage" });
+  // When the node has room, its kubelet's configuration is not asked.
+  const roomy = await lines();
+  assert.deepEqual(pressure(roomy), []);
+  assert.equal(roomy.at(-1)?.startsWith("memory: "), true, roomy.join("\n"));
+  assert.deepEqual(kube.kubeletConfigReads, []);
+  // Its working set 14.8 GiB: 1.2 GiB available, under the kubelet's soft threshold; and what its kubelet evicted for it in the last hour: of an
+  // event that began before the hour, one time at least; of another node's, on a line of its own.
+  used("15155Mi");
+  evicted("master", "alasio-seaweedfs-master-0", 8, { last: MINUTE });
+  evicted("filer-store", "alasio-seaweedfs-filer-store-0", 7, { first: 50 * MINUTE, last: MINUTE / 2 });
+  evicted("filer-store-again", "alasio-seaweedfs-filer-store-0", 1, { last: MINUTE / 6 });
+  evicted("keda", "alasio-keda-operator-7d9f8b6c5d-x2x9z", 1, { last: MINUTE / 3 });
+  evicted("safekeeper", "alasio-neon-safekeeper-1", 5, { first: 2 * 60 * MINUTE, last: MINUTE });
+  evicted("other", "sandboxes-none-5c8796444-hljrb", 2, { last: MINUTE, namespace: "alasio-sessions", host: "node2" });
+  const tally = "alasio-seaweedfs-filer-store 8, alasio-seaweedfs-master 8, alasio-keda-operator 1, alasio-neon-safekeeper 1 or more";
+  const other = "evicted for memory in the last hour on node2: alasio-sessions/sandboxes-none 2";
+  const short = `memory pressure on machine: 1.2 GiB available, the kubelet evicts below 1.5 GiB; evicted for memory in the last hour: ${tally}`;
+  const said = await lines();
+  assert.deepEqual(pressure(said), [short, other]);
+  assert.equal(said.at(-1), other);
+  // Its kubelet's threshold as a share of its memory.
+  kube.kubeletConfigs.set("machine", { evictionSoft: { "memory.available": "10%" } });
+  assert.deepEqual(pressure(await lines())[0], `memory pressure on machine: 1.2 GiB available, the kubelet evicts below 1.6 GiB; evicted for memory in the last hour: ${tally}`);
+  // Kubelet saying so, with room as the metrics server last measured it; its configuration refused, on a cluster alasio did not make, its threshold is not said.
+  used("12Gi");
+  kube.put("nodes", node(true));
+  kube.forbidden.add("/api/v1/nodes/machine/proxy/configz");
+  assert.deepEqual(pressure(await lines()), [`memory pressure on machine: 4.0 GiB available; evicted for memory in the last hour: ${tally}`, other]);
+  // Its kubelet never answering: waited for a few seconds, then as not said.
+  kube.forbidden.delete("/api/v1/nodes/machine/proxy/configz");
+  kube.unanswered.add("GET /api/v1/nodes/machine/proxy/configz");
+  assert.deepEqual(pressure(await lines()), [`memory pressure on machine: 4.0 GiB available; evicted for memory in the last hour: ${tally}`, other]);
+  kube.unanswered.delete("GET /api/v1/nodes/machine/proxy/configz");
+  kube.forbidden.add("/api/v1/nodes/machine/proxy/configz");
+  // No metrics server: kubelet's word alone, with its threshold where its configuration is read.
+  kube.drop("/apis/apiregistration.k8s.io/v1/apiservices/v1beta1.metrics.k8s.io");
+  assert.deepEqual(pressure(await lines()), [`memory pressure on machine, as its kubelet says; evicted for memory in the last hour: ${tally}`, other]);
+  kube.forbidden.delete("/api/v1/nodes/machine/proxy/configz");
+  assert.deepEqual(pressure(await lines()), [`memory pressure on machine: the kubelet evicts below 1.6 GiB; evicted for memory in the last hour: ${tally}`, other]);
+  // Events refused: the node said, its evictions not.
+  kube.forbidden.add("/api/v1/events");
+  assert.deepEqual(pressure(await lines()), ["memory pressure on machine: the kubelet evicts below 1.6 GiB"]);
+  kube.forbidden.delete("/api/v1/events");
+  // Room again, and kubelet's evictions said alone, of each node, while they are within the hour.
+  kube.put("apiservices", metrics);
+  kube.put("nodes", node(false));
+  assert.deepEqual(pressure(await lines()), [`evicted for memory in the last hour on machine: ${tally}`, other]);
+});
+
 test("status says the copies the object store keeps of each object, and of each volume server how near its disk is to its taking no more writes", async (t) => {
   const { alasio, kube } = await installed(t);
   const volumeServer = (name: string, phase: string) => ({
