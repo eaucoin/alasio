@@ -2660,8 +2660,8 @@ describe("node agents", () => {
       decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } }, sessions: { ...sessions, snapshots: { nodeAgent: { resources: { limits: { memory } } } } } });
     const refused = limited("160Mi");
     assert.ok(Result.isFailure(refused));
-    assert.equal(refused.failure.message, "sessions.snapshots.nodeAgent.resources.limits.memory must be at least 192 MiB: the node agent's own memory, and what a restore holds written and not yet on the disk");
-    assert.ok(Result.isSuccess(limited("192Mi")));
+    assert.equal(refused.failure.message, "sessions.snapshots.nodeAgent.resources.limits.memory must be at least 224 MiB: the node agent's own memory, and what a restore holds written and not yet on the disk");
+    assert.ok(Result.isSuccess(limited("224Mi")));
   });
 
   test("run privileged in the node's PID namespace, on every node sessions run on, with the node's paths at the same paths", () => {

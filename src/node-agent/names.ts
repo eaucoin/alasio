@@ -212,8 +212,13 @@ export interface CpuFeaturesReport {
 /** A part of a snapshot file the node agent puts or gets (./s3.ts): 32 MiB, as large as S3's 10000 parts make an object of 312 GiB. */
 export const SNAPSHOT_PART_BYTES = 32 * 1024 ** 2;
 
-/** How many parts of a snapshot file the node agent puts or gets at a time, and how many gets, of every snapshot it gets. */
-export const SNAPSHOT_PARTS_AT_ONCE = 4;
+/**
+ * How many parts of a snapshot file the node agent puts or gets at a time, and how many gets, of every snapshot it gets: 8.
+ * A 1 GiB whole-heap release through a store as far as S3 Standard is durable 8.5 % sooner at the median than with 4, and
+ * 10 to 15 % sooner in its tail, the gateway holding some 180 MiB more; one through a store on its node gains nothing, as
+ * the store is the bound there; 16 gain nothing over 8.
+ */
+export const SNAPSHOT_PARTS_AT_ONCE = 8;
 
 /** What a get of the node agent's writes to its file between syncs to the disk: 8 MiB. */
 export const SNAPSHOT_SYNC_BYTES = 8 * 1024 ** 2;
