@@ -8,9 +8,12 @@
  * `releaseAfterMs` (../binder/sweep.ts): its sandbox saved whole by its node's agent, which
  * ends it, the release through once its snapshot is in the store; then, in the background, the
  * workspace detached once it has ended, then the pod deleted, so a pod serves one binding, the
- * key bound anew only then. Whether a bound pod is idle is asked of its bayma at most once
- * every `idlePollMs` (IDLE_POLL_MS by default): at most four requests a minute of each bound
- * pod's, and one a release's wait for most.
+ * key bound anew only then. Whether a bound pod is idle is asked of its bayma by the sweep at
+ * most once every `idlePollMs` (IDLE_POLL_MS by default) while its execs run, and, while they do
+ * not, once as it is bound and again once its wait could be over: as the bayma it asked said,
+ * since its last exec, `releaseAfterMs` from it. The look at bound pods (live) asks each bayma how it
+ * stands as well, every `statusPoll.firstMs` while anything goes on in it, less often the longer
+ * it stays idle (STATUS_POLL), as each ask wakes it; that ask is no part of its release.
  *
  * Its callers reach workspaces through it alone (operate), each of its own environment, as its
  * token names it, signed by that environment's key: the node agents are the gateway's. Under
@@ -63,7 +66,7 @@ import type { V1Pod } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type ReleaseSteps } from "../binder/binder.ts";
-import { type BindingLease, heldLeases } from "../binder/bindings.ts";
+import { activeAt, type BindingLease, heldLeases } from "../binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
 import { baymaIdleness, IDLE_POLL_MS, makeSweep } from "../binder/sweep.ts";
@@ -113,6 +116,8 @@ export interface SessionsOptions {
   readonly bindingKey: Buffer;
   /** How often a bound pod's bayma is asked whether it is idle, at most: IDLE_POLL_MS unless given. */
   readonly idlePollMs?: number;
+  /** How soon a bound pod's bayma is asked how it stands again, as its pods are looked at (live): STATUS_POLL unless given. */
+  readonly statusPoll?: StatusPoll;
   /**
    * Where bound pods' bayma exports its telemetry, where it does: the session telemetry
    * receiver's host and port, its address resolved as each pod is readied, as a session with
@@ -146,6 +151,31 @@ function forkOf(body: Uint8Array): { readonly environment: string; readonly work
 /** How long an ask of a bayma's status may take. */
 const STATUS_TIMEOUT_MS = 5_000;
 
+/** How soon a bound pod's bayma is asked how it stands again, once asked: `firstMs` at first, at most `mostMs`. */
+export interface StatusPoll {
+  readonly firstMs: number;
+  readonly mostMs: number;
+}
+/**
+ * How soon a bound pod's bayma is asked how it stands again by the look at bound pods (live),
+ * once asked, by default: 5 s, as its pods are looked at, while anything goes on in it; twice as
+ * long as last time, to a minute at most, each time it says nothing went on since it was last
+ * asked, as each ask wakes its server, which writes then, and a session's saves grow with it.
+ */
+export const STATUS_POLL: StatusPoll = { firstMs: 5_000, mostMs: 60_000 };
+
+/**
+ * When a binding's bayma was last asked how it stands, by the look at bound pods, how long its
+ * next ask waits from then, what it said, and the binding's Lease's active stamp then.
+ */
+interface StatusAsked {
+  readonly at: number;
+  readonly everyMs: number;
+  readonly idleSinceMs: number | null;
+  readonly generation: number | null;
+  readonly activeAt: number | null;
+}
+
 /** The runtime's ids of `pod`'s containers, as its status names them. */
 const containerIdsOf = (pod: V1Pod): string[] =>
   (pod.status?.containerStatuses ?? []).flatMap(({ containerID }) => (containerID ? [containerID.replace(/^[a-z]+:\/\//u, "")] : []));
@@ -162,6 +192,8 @@ export interface Sessions {
   readonly drain: Effect.Effect<readonly string[], KubeApiError>;
   /** Looks at each bound pod for one whose bayma ended, and of each that runs spends the snapshot it was restored from and keeps the snapshot taken of it live true to it, as the module says. */
   readonly live: Effect.Effect<void, KubeApiError>;
+  /** Tells it a request of the binding `binding`, its Lease's uid, was relayed to its pod: its bayma asked how it stands as its pods are next looked at. */
+  readonly relayed: (binding: string) => Effect.Effect<void>;
   /** Records what the binding `lease` of `pool`, whose pod went while it was bound, is released into, while its Lease holds still. */
   readonly recordLost: (pool: Pool, lease: BindingLease) => Effect.Effect<void>;
   /** Collects what of main's snapshots no workspace has a use for (./snapshots.ts collect). */
@@ -174,7 +206,7 @@ export interface Sessions {
 
 /** The gateway's sessions, as the module says, on the node agents, the binder, and the KubeClient, what they run in the background run while the scope lasts. */
 export const makeSessions = Effect.fnUntraced(function*(
-  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs }: SessionsOptions,
+  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, statusPoll = STATUS_POLL, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs }: SessionsOptions,
   agents: NodeAgents,
   binder: Binder["Service"],
 ): Effect.fn.Return<Sessions, never, KubeClient | Scope.Scope> {
@@ -275,6 +307,12 @@ export const makeSessions = Effect.fnUntraced(function*(
     };
   };
 
+  // The idle release is the sweep's alone, on asks of its own, which the look at bound pods' asks, however seldom, never
+  // delay: a binding found idle is asked again once its wait could be over (../binder/sweep.ts lingered), and the sweep runs
+  // SWEEP_MS (5 s, ./gateway.ts) after each sweep ends, so its release begins within releaseAfterMs + SWEEP_MS of the last
+  // that went on in it (its last exec, or request), where releaseAfterMs is 2 * idlePollMs + SWEEP_MS (35 s) or more; within
+  // 2 * idlePollMs + 2 * SWEEP_MS (40 s) where it is less, as a bayma asked just before its exec ended is asked again
+  // idlePollMs later, at the first sweep after, up to SWEEP_MS later still; each bound plus a sweep's own time.
   const sweep = yield* makeSweep({
     pools,
     idleness: baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey }),
@@ -373,8 +411,25 @@ export const makeSessions = Effect.fnUntraced(function*(
    * spent where its restore's bind did not spend it (./snapshots.ts spendRestored), and the
    * snapshot taken of it live kept true to it (./snapshots.ts keepLive), one that can be saved no
    * more released now.
+   *
+   * What it reads of each pod's status, and asks its node's agent, which wakes nothing in its
+   * sandbox, it reads at each look, so an ended bayma, and one killed for its memory, is found
+   * as soon as before. Its bayma, which keepLive is told of, it asks how it stands only as
+   * `statusPoll` says (StatusAsked): at the first look, and the first after a request of the binding
+   * is relayed by this replica (relayed), or its Lease's active stamp moves on, as another
+   * replica relays one; `firstMs` after an ask where it ran or queued an exec, or its last exec or its state generation
+   * moved on since its ask before; twice as long as last time otherwise, to `mostMs` at most. An exec begun is
+   * seen so within a look of its request through this replica, and of one through another within `mostMs`, sooner
+   * where that one stamps the Lease (../binder/server.ts active); its live saves (keepLive) begin `liveEverySeconds`
+   * after. Its release, which the sweep begins, waits on none of these asks.
    */
+  const asked = new Map<string, StatusAsked>();
+  /** The bindings a request of which this replica relayed since their bayma was last asked how it stands, by their Lease's uid. */
+  const relayedTo = new Set<string>();
+  const relayed = (binding: string): Effect.Effect<void> => Effect.sync(() => void relayedTo.add(binding));
   const live: Effect.Effect<void, KubeApiError> = Effect.gen(function*() {
+    // The bindings held, of every pool, whose asks are kept: those of the rest, let go, forgotten.
+    const held = new Set<string>();
     // The workspaces bound in each namespace, of all its pools.
     const boundIn = new Map<string, Set<string>>();
     // The pods each node says what is attached into is unreachable in, asked once a look.
@@ -403,6 +458,8 @@ export const makeSessions = Effect.fnUntraced(function*(
       for (const lease of yield* Effect.provideService(heldLeases(pool), KubeClient, kube)) {
         const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
         const workspace = volumeIdOfKey(key);
+        const binding = lease.metadata?.uid ?? "";
+        held.add(binding);
         const pod = (yield* kube.read("v1", "Pod", pool.namespace, lease.spec?.holderIdentity ?? "")) as V1Pod | null;
         if (!workspace || !pod || pod.metadata?.deletionTimestamp !== undefined) continue;
         bound.add(workspace);
@@ -427,13 +484,31 @@ export const makeSessions = Effect.fnUntraced(function*(
         }
         // Restored, its snapshot spent, where its restore's bind did not spend it.
         yield* snapshots.spendRestored(pool, workspace, pod);
+        // Its bayma asked how it stands only once its next ask is due.
+        const now = yield* Clock.currentTimeMillis;
+        const last = asked.get(binding);
+        const stamped = activeAt(lease);
+        const relayedSince = relayedTo.delete(binding);
+        const touched = last === undefined || relayedSince || (stamped ?? 0) > (last.activeAt ?? 0);
+        if (!touched && now < last.at + last.everyMs) continue;
         const status = yield* statusOf(lease, pod);
+        const quiet = !touched && status !== null && status.execsRunning === 0 && status.execsQueued === 0 && status.idleSinceMs !== null &&
+          status.idleSinceMs === last.idleSinceMs && status.generation === last.generation;
+        asked.set(binding, {
+          at: now,
+          everyMs: quiet ? Math.min(2 * last.everyMs, statusPoll.mostMs) : statusPoll.firstMs,
+          idleSinceMs: status?.idleSinceMs ?? null,
+          generation: status?.generation ?? null,
+          activeAt: stamped,
+        });
         if (status === null) continue;
         const unsaveable = releaseFor(pool, key, pod, "broken", () => Effect.andThen(snapshots.endUnsaveable(pool, workspace, pod.metadata?.name ?? ""), endAndDetach(pool, pod)));
         yield* snapshots.keepLive(pool, workspace, pod, status, yield* Clock.currentTimeMillis, unsaveable);
       }
     }
     for (const [namespace, bound] of boundIn) yield* snapshots.forgetLive(namespace, bound);
+    for (const binding of [...asked.keys()]) if (!held.has(binding)) asked.delete(binding);
+    for (const binding of [...relayedTo]) if (!held.has(binding)) relayedTo.delete(binding);
   });
 
   /**
@@ -548,5 +623,5 @@ export const makeSessions = Effect.fnUntraced(function*(
       }
     });
 
-  return { place, pools, sweep, drain, live, recordLost, lost, operate, collect: snapshots.collect };
+  return { place, pools, sweep, drain, live, relayed, recordLost, lost, operate, collect: snapshots.collect };
 });

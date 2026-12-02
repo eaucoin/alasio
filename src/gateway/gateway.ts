@@ -49,7 +49,7 @@ import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 
-/** How often bound pods are looked at for one to release: each pod's bayma is asked no oftener than its poll (./sessions.ts). */
+/** How often bound pods are looked at for one to release, and at their sandboxes: each pod's bayma is asked no oftener than its polls (./sessions.ts). */
 const SWEEP_MS = 5_000;
 /** How often the pools' bindings are set right where a gateway ended between their steps. */
 const RECONCILE_MS = 60_000;
@@ -214,6 +214,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),
       // What a harness's bound host tells, told its environment's alasio as the gateway's, the host holding no principal of the log.
       relay: harnesses.relay,
+      // Each request passed to a session's pod, its bayma asked how it stands as the bound pods are next looked at.
+      relayed: sessions.relayed,
       // Every replica's address but its own, which answers its own waiting.
       peers: () =>
         Effect.tryPromise(() => lookup(config.peers, { all: true })).pipe(
