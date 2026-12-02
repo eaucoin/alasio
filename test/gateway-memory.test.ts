@@ -3,13 +3,13 @@
  * runs it (cli/src/manifests/object-store.ts): SeaweedFS's image, master, volume server and
  * filer beside it, the gateway held to its memory limit and run with the arguments,
  * environment and sysctls alasio gives it. The load, as the box's clients of the store put
- * and read at once (CLIENTS): snapshots' multipart uploads, their 32 MiB parts four at a time
- * (the node agent's); restores' ranged reads, each of an image of its own, eight of 16 MiB at
+ * and read at once (CLIENTS): snapshots' multipart uploads, their 32 MiB parts SNAPSHOT_PARTS_AT_ONCE at
+ * a time (the node agent's); restores' ranged reads, each of an image of its own, eight of 16 MiB at
  * a time (the checkpoint gofer's), with the node agent's 32 MiB gets beside; workspace
  * storage's 4 MiB blocks put and read (JuiceFS's); Neon's layers put and read whole (the
  * pageserver's) and its WAL's segments put (the safekeepers'); the lake's ranged reads of its
  * Parquet (DuckDB's); and a backup's multipart upload, its 8 MiB parts ten at a time (the aws
- * CLI's). 86 GETs at once with eight restores, as the box's may be, and 142 with fifteen,
+ * CLI's). 90 GETs at once with eight restores, as the box's may be, and 146 with fifteen,
  * whose chunks are past the 256 SeaweedFS's gateway reads at once.
  *
  * Its requests reach the gateway at its address on the containers' network, as pods reach the
@@ -35,6 +35,7 @@ import type { KubernetesObject, V1Deployment } from "@kubernetes/client-node";
 import { Result } from "effect";
 
 import { decodeInstallConfig, manifests, NOTHING_CARRIED } from "../cli/src/manifests/index.ts";
+import { SNAPSHOT_PART_BYTES, SNAPSHOT_PARTS_AT_ONCE } from "../src/node-agent/names.ts";
 
 const RUN = process.env["ALASIO_GATEWAY_LOAD"] !== undefined;
 const MiB = 2 ** 20;
@@ -46,7 +47,7 @@ const MiB = 2 ** 20;
 const IMAGE_BYTES = 256 * MiB;
 /** What each snapshot that is put holds. */
 const SNAPSHOT_BYTES = 512 * MiB;
-const PART_BYTES = 32 * MiB;
+const PART_BYTES = SNAPSHOT_PART_BYTES;
 const UPLOADS = 8;
 
 /**
@@ -257,8 +258,8 @@ function ask(url: string, { method = "GET", headers = {}, body, text = false }: 
   });
 }
 
-/** A multipart upload of `bytes` to `key`, its parts of `partBytes`, `parallel` at a time: four of 32 MiB, as the node agent puts a snapshot, unless said. */
-async function upload(endpoint: string, key: string, bytes: number, partBytes = PART_BYTES, parallel = 4): Promise<void> {
+/** A multipart upload of `bytes` to `key`, its parts of `partBytes`, `parallel` at a time: as the node agent puts a snapshot, unless said. */
+async function upload(endpoint: string, key: string, bytes: number, partBytes = PART_BYTES, parallel = SNAPSHOT_PARTS_AT_ONCE): Promise<void> {
   const id = /<UploadId>([^<]+)<\/UploadId>/u.exec((await ask(`${endpoint}/load/${key}?uploads`, { method: "POST", text: true })).text)?.[1];
   assert.ok(id);
   const count = bytes / partBytes;
@@ -393,7 +394,7 @@ async function load(restores: number, endpoint: string, gateway: string): Promis
   const loading = Promise.all([
     ...Array.from({ length: UPLOADS }, (_, index) => upload(endpoint, `snapshot-${index}`, SNAPSHOT_BYTES).then(() => true)),
     ...Array.from({ length: restores }, (_, index) => read(endpoint, `image-${index}`, IMAGE_BYTES, 8, 16 * MiB)),
-    read(endpoint, `image-${restores}`, IMAGE_BYTES, 4, PART_BYTES),
+    read(endpoint, `image-${restores}`, IMAGE_BYTES, SNAPSHOT_PARTS_AT_ONCE, PART_BYTES),
     puts(endpoint, "new-block", blocks.puts, blocks.bytes, blocks.putting),
     gets(endpoint, "block", blocks.gets, blocks.bytes, blocks.getting),
     puts(endpoint, "new-layer", layers.puts, layers.bytes, layers.putting),
@@ -426,8 +427,8 @@ async function load(restores: number, endpoint: string, gateway: string): Promis
   return { answered, failed, ...outcome(gateway), timings: timed, mostMiB };
 }
 
-/** How many GETs the load has under way at once with `restores` restores: eight a restore, the node agent's four, and the other clients'. */
-const streams = (restores: number) => restores * 8 + 4 + CLIENTS.blocks.getting + CLIENTS.layers.getting + CLIENTS.parquet.getting;
+/** How many GETs the load has under way at once with `restores` restores: eight a restore, the node agent's, and the other clients'. */
+const streams = (restores: number) => restores * 8 + SNAPSHOT_PARTS_AT_ONCE + CLIENTS.blocks.getting + CLIENTS.layers.getting + CLIENTS.parquet.getting;
 
 /**
  * That `loaded`, the load on the gateway as alasio runs it, held: every request answered,
