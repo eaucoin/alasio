@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, type StatsFs, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { test } from "node:test";
 
 import { Effect } from "effect";
 
+import pins from "../cluster/node/pins.json" with { type: "json" };
+import { containerdFiles } from "../cli/src/cluster/k3s.ts";
 import type { Manifest } from "../src/node-agent/agent.ts";
+import { ATTACH_MOUNT, CONTAINERD } from "../src/node-agent/names.ts";
+import { runscFlags } from "../src/node-agent/runsc.ts";
 import { holdsQuota, lookOnNode, mountPoints, reaching, WorkspaceRefused } from "../src/node-agent/workspaces.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
 import { workspacesNode } from "./support/node-workspaces.ts";
@@ -132,6 +136,25 @@ test("a workspace is attached into a pod's directory with its binding's token be
     assert.equal(await refusal(at.workspaces.attach({ environment: "main", workspace: "fs-def456" }, "pool-0", "other-token", {})), 409);
     assert.equal(at.mounts.length, 1);
     assert.equal(readFileSync(token, "utf8"), "binding-token");
+  } finally {
+    at.done();
+  }
+});
+
+test("every file an attach writes beside a pod's workspace, written anew for each pod, is one a restore does not check, from the first gVisor release pinned that can spare it, so a sandbox saved as it held one open is restored", async () => {
+  const at = workspacesNode();
+  try {
+    at.files("fs-abc123");
+    at.pod("pool-0");
+    await Effect.runPromise(at.workspaces.attach({ environment: "main", workspace: "fs-abc123" }, "pool-0", "binding-token", { OTEL_NOTE: "pool-0" }));
+    const written = readdirSync(join(at.attachRoot, "main", "pool-0")).filter((name) => name !== "ws").map((name) => posix.join(ATTACH_MOUNT, name));
+    assert.ok(written.length > 0);
+    const release = pins.gvisor.excludesFromRestoreValidationSince;
+    const options = containerdFiles([release], { systemd: false, excludesFromRestoreValidationSince: release }).get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "";
+    const excluded = runscFlags(options).find((flag) => flag.startsWith("--restore-validate-files-exclude="))?.split("=")[1]?.split(",") ?? [];
+    assert.deepEqual(written.filter((path) => !excluded.includes(path)), [], `checked by a restore of ${release}: ${excluded.join(", ") || "no file spared"}`);
+    // The workspace mounted beside them is checked still.
+    assert.ok(!excluded.some((path) => path.startsWith(posix.join(ATTACH_MOUNT, "ws"))));
   } finally {
     at.done();
   }
