@@ -1393,10 +1393,12 @@ test("a restore's node agent is asked to resume its sandbox as its pod is made, 
 });
 
 /**
- * A restore of `workspace` whose bayma fails to start as `status` says, of a pool of two free
- * pods: what its bind came to, what the agents were asked, what was abandoned, and what was counted.
+ * A restore of `workspace` whose bayma fails to start as `status` says, its pod in `phase`
+ * (Running unless given), of a pool of two free pods, kubelet saying of its sandbox, as an Event,
+ * that it could not make it as `sandboxNotMade` says, if given: what its bind came to, what the
+ * agents were asked, what was abandoned, and what was counted.
  */
-async function failedRestore(workspace: string, status: Record<string, unknown>) {
+async function failedRestore(workspace: string, status: Record<string, unknown>, { phase = "Running", sandboxNotMade = undefined as string | undefined } = {}) {
   const env = await environment(2, { gvisor: true });
   await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
   const snapshot = "20261017T120000000Z-0000000c";
@@ -1414,7 +1416,22 @@ async function failedRestore(workspace: string, status: Record<string, unknown>)
     assert.deepEqual(recorded.attached.map(({ pod, made }) => ({ pod, made })), [{ pod: name, made: true }]);
     // Released as other than its memory running out, its hook told no reason.
     assert.equal(recorded.attached[0]?.env["BAYMA_SANDBOX_STOP_REASON"], undefined);
-    await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, ...status }] } })));
+    await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase, containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, ...status }] } })));
+    if (sandboxNotMade !== undefined) {
+      const uid = restored.metadata?.uid ?? "";
+      await run(withKube((kube) =>
+        kube.create({
+          apiVersion: "v1",
+          kind: "Event",
+          metadata: { name: `${name}.sandbox`, namespace: env.namespace },
+          involvedObject: { apiVersion: "v1", kind: "Pod", name, namespace: env.namespace, uid },
+          reason: "FailedCreatePodSandBox",
+          message: sandboxNotMade,
+          type: "Warning",
+          source: { component: "kubelet", host: "node-a" },
+        } as never)
+      ));
+    }
     return binding;
   });
   // What was attached for it detached once its pod, which its binder deletes, has gone.
@@ -1437,18 +1454,16 @@ test("a restore runsc refuses, its kernel failing to restore the sandbox, falls 
   assert.ok(bound._tag === "Success" && /^none-/u.test(bound.success.pod));
 });
 
-test("a restore runsc refuses before its sandbox runs as its images in the bucket are not as they were put, which a release that checks them itself finds where no prepare looked, falls back at once, as one whose prepare found it so does: abandoned, its snapshot forgotten, the workspace bound to a free pod", async () => {
-  const { counted, recorded, abandoned, name, bindAgain } = await failedRestore("fs-stale", {
-    restartCount: 1,
-    state: { waiting: { reason: "CrashLoopBackOff" } },
-    lastState: {
-      terminated: {
-        exitCode: 128,
-        reason: "StartError",
-        message: `failed to start containerd task "bayma": OCI runtime restore failed: starting container: starting root container: restoring container "bayma": layer 1: layers/${"a".repeat(64)}/pages.img: reading its last byte, at 4095: GetObject on s3://snapshots/main/fs-stale/layers/${"a".repeat(64)}/pages.img: stale file handle`,
-      },
-    },
+test("a restore runsc refuses as it restores the pod's sandbox, before any container of it is made, as its images in the bucket are not as they were put, which a release that checks them itself finds where no prepare looked, falls back at once, as kubelet's Event of the sandbox it could not make says: abandoned, its snapshot forgotten, the workspace bound to a free pod", async () => {
+  const sandbox = "187bc673c03c8ff08b4cd861920a79e36fdfb55b0e451aace82ba212b35b3fd2";
+  const begun = Date.now();
+  // As kubelet says it of a pod whose RunPodSandbox failed: no container of it made, and nothing of why but the Event.
+  const { counted, recorded, abandoned, name, bindAgain } = await failedRestore("fs-stale", { restartCount: 0, state: { waiting: { reason: "ContainerCreating" } } }, {
+    phase: "Pending",
+    sandboxNotMade: `Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "${sandbox}": failed to start sandbox container task "${sandbox}": OCI runtime restore failed: starting container: restoring container "${sandbox}" from s3://snapshots/main/fs-stale/layers/${"a".repeat(64)}/: layer 0: pages.img: reading its last byte, at 54628351: stale file handle`,
   });
+  // At once, not once the restore's wait for its pod to run has ended.
+  assert.ok(Date.now() - begun < 30_000, `fell back after ${Date.now() - begun} ms`);
   assert.deepEqual(counted, { "alasio.sandbox.restore.outcome=fallback,alasio.sandbox.restore.fallback=restore": 1 });
   assert.deepEqual(abandoned, [`node-a ${name}`]);
   assert.ok(recorded.asked.includes("forget fs-stale"), recorded.asked.join("\n"));

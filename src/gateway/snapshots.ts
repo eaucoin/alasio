@@ -76,7 +76,7 @@
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
-import type { V1Container, V1LabelSelector, V1NetworkPolicy, V1Node, V1Pod, V1PodTemplateSpec, V1Toleration } from "@kubernetes/client-node";
+import type { CoreV1Event, V1Container, V1LabelSelector, V1NetworkPolicy, V1Node, V1Pod, V1PodTemplateSpec, V1Toleration } from "@kubernetes/client-node";
 import { Clock, Effect, Schedule, Schema, type Scope, Semaphore } from "effect";
 
 import { BindStepFailed, type MakePod } from "../binder/binder.ts";
@@ -184,6 +184,19 @@ const START_FAILURES: ReadonlySet<string> = new Set(["CrashLoopBackOff", "RunCon
  * failing, its kernel's CompleteRestore, or a container it can no longer restore.
  */
 const RESTORE_REFUSED = /OCI runtime restore failed|CompleteRestore|cannot restore container|restore[^;]*validat/iu;
+
+/**
+ * The reason of kubelet's Event of a pod whose sandbox it could not make, which a restore's
+ * is where runsc refuses the restore of its sandbox, before any container of it is made: as
+ * one whose images in the bucket are not as they were put, which runsc finds as it restores.
+ */
+const SANDBOX_NOT_MADE = "FailedCreatePodSandBox";
+
+/**
+ * How often the Events of a restore's pod that does not run yet are read, for a sandbox that
+ * could not be made: a restore runsc refuses so says so only there.
+ */
+const SANDBOX_EVENTS_POLL_MS = 1_000;
 
 /**
  * How often a restore's pod is read while it is waited for to run, for a start that fails: its
@@ -705,22 +718,52 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
   };
 
   /**
+   * What kubelet said of the sandbox of the restore's pod `pod`, which it could not make as runsc
+   * refused to restore it (SANDBOX_NOT_MADE, RESTORE_REFUSED), if it did: such a restore ends
+   * before any container of the pod is made, so no container's status says it. Null where none
+   * says so, or where its Events cannot be read, which are read again with the pod.
+   */
+  const sandboxRefused = (pool: Pool, pod: V1Pod): Effect.Effect<string | null> => {
+    const uid = pod.metadata?.uid;
+    if (uid === undefined) return Effect.succeed(null);
+    return kube.list("v1", "Event", pool.namespace, "", `involvedObject.uid=${uid},reason=${SANDBOX_NOT_MADE}`).pipe(
+      Effect.map((events) => (events as CoreV1Event[]).find(({ message }) => RESTORE_REFUSED.test(message ?? ""))?.message ?? null),
+      Effect.catch((error) =>
+        Effect.logWarning(`could not read whether the sandbox of the restore's pod ${pod.metadata?.name} could not be made, which is read again: ${error.message}`).pipe(Effect.as(null))
+      ),
+    );
+  };
+
+  /**
    * The restore's pod `name` of `pool`, once `until` holds of it, `what` it waits for; refused where it will not come back
-   * now (failedStart), never to be tried again where runsc refused its restore, and refused where it does not within
-   * RESTORE_RUNNING_WAIT_MS. A read that fails is read again, as one that finds it not yet so is: it says nothing of the
-   * pod, whose node's agent may have resumed it meanwhile, so one refused as the last of its reads failed is taken as resumed,
-   * said as whether any read it before.
+   * now (failedStart), or where its sandbox could not be made as runsc refused to restore it (sandboxRefused, read every
+   * SANDBOX_EVENTS_POLL_MS while no container of it has started), never to be tried again where runsc refused its restore,
+   * and refused where it does not within RESTORE_RUNNING_WAIT_MS. A read that fails is read again, as one that finds it not
+   * yet so is: it says nothing of the pod, whose node's agent may have resumed it meanwhile, so one refused as the last of
+   * its reads failed is taken as resumed, said as whether any read it before.
    */
   const podOnce = (pool: Pool, name: string, until: (pod: V1Pod) => boolean, what: string): Effect.Effect<V1Pod, RestoreRefused> => {
     let read = false;
+    let eventsReadAt = Number.NEGATIVE_INFINITY;
     return podOf(pool, name).pipe(
       Effect.tap(() => Effect.sync(() => void (read = true))),
-      Effect.flatMap((pod): Effect.Effect<V1Pod, PodNotRunning | RestoreRefused> => {
-        const failed = failedStart(pod);
-        // One that ran may have been resumed meanwhile by its node's agent, which resumes it once it runs.
-        if (failed !== null) return Effect.fail(new RestoreRefused({ reason: failed.why, resumed: failed.ran, failed: failed.refused }));
-        return pod && until(pod) ? Effect.succeed(pod) : Effect.fail(new PodNotRunning({}));
-      }),
+      Effect.flatMap((pod): Effect.Effect<V1Pod, PodNotRunning | RestoreRefused> =>
+        Effect.gen(function*() {
+          const failed = failedStart(pod);
+          // One that ran may have been resumed meanwhile by its node's agent, which resumes it once it runs.
+          if (failed !== null) return yield* new RestoreRefused({ reason: failed.why, resumed: failed.ran, failed: failed.refused });
+          if (pod && until(pod)) return pod;
+          const started = (pod?.status?.containerStatuses ?? []).some(({ state, lastState }) => state?.running !== undefined || state?.terminated !== undefined || lastState?.terminated !== undefined);
+          const now = yield* Clock.currentTimeMillis;
+          if (pod !== null && !started && now - eventsReadAt >= SANDBOX_EVENTS_POLL_MS) {
+            eventsReadAt = now;
+            const refused = yield* sandboxRefused(pool, pod);
+            // Its sandbox never ran, so its node's agent resumed nothing.
+            if (refused !== null) return yield* new RestoreRefused({ reason: `its sandbox could not be made (${refused})`, resumed: false, failed: true });
+          }
+          return yield* new PodNotRunning({});
+        })
+      ),
       Effect.catchTag("KubeApiError", (error) => Effect.fail(new PodNotRunning({ unread: error.message }))),
       Effect.retry({ while: (error) => error._tag === "PodNotRunning", schedule: Schedule.max([Schedule.spaced(POD_POLL), Schedule.during(RESTORE_RUNNING_WAIT_MS)]) }),
       Effect.catchTag("PodNotRunning", ({ unread }) =>

@@ -2401,7 +2401,11 @@ if (inShard("snapshots")) {
       const corrupted = await inNodeAgent<Corrupted>(node, "./snapshot-bucket.ts", "corrupt", SESSIONS, corrupt);
       await turn("hello after the rot");
       const logged = (await gatewayLogs()).find((line) => line.includes(`${SESSIONS}/${corrupt} is bound from bayma's checkpoints, not from its snapshot: `));
-      assert.ok(logged?.includes(`is corrupt: its image ${corrupted.image} is not in the bucket as it was put`), `the gateway logged no fallback for its corrupted image ${corrupted.image}'s file ${corrupted.path}: ${logged}`);
+      // As its restore's prepare found it, under a gVisor release that does not check a restore's files itself; else as runsc,
+      // which does, refused it as it restored the pod's sandbox, reading the file.
+      const found = logged?.includes(`is corrupt: its image ${corrupted.image} is not in the bucket as it was put`) ||
+        (logged?.includes("its sandbox could not be made (") && logged.includes("OCI runtime restore failed") && logged.includes(`${corrupted.image}/`) && logged.includes(`${corrupted.path}: `));
+      assert.ok(found, `the gateway logged no fallback for its corrupted image ${corrupted.image}'s file ${corrupted.path}: ${logged}`);
       const seen = await repl.read(corrupt, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [null, `checkpointed by ${corrupt}`]);
       assert.match(seen.notice ?? "", CAME_BACK_FROM_CHECKPOINT);
