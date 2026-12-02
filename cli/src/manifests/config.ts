@@ -95,9 +95,30 @@ const quantities = (defaults: Quantities) =>
     {},
   );
 
-/** A container's resources, its requests and limits over `defaults`. */
+/**
+ * A container's resources, its requests and limits over `defaults`. What keeps the stack
+ * up, the object store, the Valkeys, Neon's services, KEDA, the log, the sandbox service
+ * and the collector, requests by default its VPA target on a box (which carries VPA's own
+ * margin of 15 %), or what it was seen to use there with 15 % more where that is more, and
+ * no less than it did before: kubelet, short of memory, evicts first the pods that use more
+ * than they request, whatever their priority (./sizing.ts), and these then use less. VPA
+ * sizes them from there as it measures them. A memory limit given under the default request is requested too, as no pod
+ * requests more than its limit.
+ */
 const Resources = (defaults: { readonly requests: Quantities; readonly limits: Quantities }) =>
-  defaulted(Schema.Struct({ requests: quantities(defaults.requests), limits: quantities(defaults.limits) }), {});
+  defaulted(
+    Schema.Struct({ requests: quantities(defaults.requests), limits: quantities(defaults.limits) }).pipe(
+      Schema.decodeTo(Schema.Struct({ requests: Schema.Record(Schema.String, Schema.String), limits: Schema.Record(Schema.String, Schema.String) }), {
+        decode: SchemaGetter.transform(({ requests, limits }) => {
+          const { memory } = limits;
+          const under = memory !== undefined && requests["memory"] === defaults.requests["memory"] && memoryBytes(memory) < memoryBytes(requests["memory"] ?? "0");
+          return { requests: under ? { ...requests, memory } : requests, limits };
+        }),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+    {},
+  );
 
 /** How many replicas a component runs: from `min` to `max`. */
 export interface Scale {
@@ -251,7 +272,7 @@ const Telemetry = Schema.Struct({
       gateway: defaulted(
         Schema.Struct({
           scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: true }),
-          resources: Resources({ requests: { cpu: "50m", memory: "96Mi" }, limits: { memory: "512Mi" } }),
+          resources: Resources({ requests: { cpu: "50m", memory: "144Mi" }, limits: { memory: "512Mi" } }),
         }),
         {},
       ),
@@ -460,7 +481,7 @@ const Log = Schema.Struct({
   scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false, most: 3 }),
   retention: defaulted(matching(/^[1-9][0-9]*h$/u, "must be a number of hours, such as 24h"), "72h"),
   storage: Storage("4Gi"),
-  resources: Resources({ requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "1Gi" } }),
+  resources: Resources({ requests: { cpu: "100m", memory: "912Mi" }, limits: { memory: "1Gi" } }),
 });
 
 const Sessions = Schema.Struct({
@@ -494,9 +515,9 @@ const Sessions = Schema.Struct({
    */
   pools: Scaling({ min: 1, max: 10 }, { floor: false, scaled: true }),
   /** The sandbox gateway, which binds a session's workspace to a pool's pod. */
-  gateway: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }) }), {}),
+  gateway: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "256Mi" }, limits: { memory: "256Mi" } }) }), {}),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
-  receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }) }), {}),
+  receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });
 
 /**
@@ -589,7 +610,7 @@ const Neon = Schema.Struct({
       /** How many safekeepers hold each timeline's WAL: a count, which neon-control registers them by. */
       scaling: Scaling({ min: 3, max: 3 }, { floor: true, scaled: false, most: 7 }),
       storage: Storage("20Gi"),
-      resources: Resources({ requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: "1Gi" } }),
+      resources: Resources({ requests: { cpu: "50m", memory: "96Mi" }, limits: { memory: "1Gi" } }),
     }),
     {},
   ),
@@ -606,13 +627,13 @@ const Neon = Schema.Struct({
     {},
   ),
   storageController: NeonService({ requests: { cpu: "20m", memory: "64Mi" }, limits: { memory: "512Mi" } }),
-  storageBroker: NeonService({ requests: { cpu: "20m", memory: "32Mi" }, limits: { memory: "256Mi" } }),
+  storageBroker: NeonService({ requests: { cpu: "20m", memory: "64Mi" }, limits: { memory: "256Mi" } }),
   controllerDb: NeonStored("2Gi", { requests: { cpu: "50m", memory: "64Mi" }, limits: { memory: "512Mi" } }),
   /** neon-control, alasio's stand-in for Neon's control plane: a count, its replicas sharing its record of the branches. */
   control: defaulted(
     Schema.Struct({
       scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false }),
-      resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }),
+      resources: Resources({ requests: { cpu: "20m", memory: "112Mi" }, limits: { memory: "256Mi" } }),
     }),
     {},
   ),
@@ -620,7 +641,7 @@ const Neon = Schema.Struct({
   proxy: defaulted(
     Schema.Struct({
       scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false }),
-      resources: Resources({ requests: { cpu: "20m", memory: "64Mi" }, limits: { memory: "256Mi" } }),
+      resources: Resources({ requests: { cpu: "20m", memory: "128Mi" }, limits: { memory: "256Mi" } }),
     }),
     {},
   ),
@@ -715,7 +736,7 @@ const ObjectStore = Schema.Struct({
         Schema.Struct({
           scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false, most: 3 }),
           storage: Storage("1Gi"),
-          resources: Resources({ requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "512Mi" } }),
+          resources: Resources({ requests: { cpu: "10m", memory: "208Mi" }, limits: { memory: "512Mi" } }),
         }),
         {},
       ),
@@ -736,7 +757,7 @@ const ObjectStore = Schema.Struct({
            * alert say how near each is.
            */
           minFreeSpace: defaulted(matching(/^[0-9]+(KiB|MiB|GiB|TiB)$/u, "must be a size in KiB, MiB, GiB or TiB"), "5GiB"),
-          resources: Resources({ requests: { cpu: "50m", memory: "256Mi" }, limits: { memory: "2Gi" } }),
+          resources: Resources({ requests: { cpu: "50m", memory: "464Mi" }, limits: { memory: "2Gi" } }),
         }),
         {},
       ),
@@ -744,7 +765,7 @@ const ObjectStore = Schema.Struct({
       filers: defaulted(
         Schema.Struct({
           scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false }),
-          resources: Resources({ requests: { cpu: "20m", memory: "128Mi" }, limits: { memory: "1Gi" } }),
+          resources: Resources({ requests: { cpu: "20m", memory: "368Mi" }, limits: { memory: "1Gi" } }),
         }),
         {},
       ),
@@ -754,7 +775,7 @@ const ObjectStore = Schema.Struct({
           scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: true }),
           // Room for what its GETs hold in flight, 1 GiB at most, beside the rest
           // (./object-store.ts gatewayUploadBufferMiB).
-          resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "2Gi" } }),
+          resources: Resources({ requests: { cpu: "20m", memory: "576Mi" }, limits: { memory: "2Gi" } }),
         }),
         {},
       ),
@@ -768,7 +789,7 @@ const ObjectStore = Schema.Struct({
           image: Image(VALKEY_IMAGE),
           storage: Storage("2Gi"),
           entries: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(10_000, { message: "must be at least 10000" })), 150_000),
-          resources: Resources({ requests: { cpu: "10m", memory: "32Mi" }, limits: { memory: "512Mi" } }),
+          resources: Resources({ requests: { cpu: "10m", memory: "176Mi" }, limits: { memory: "512Mi" } }),
           /**
            * A snapshot of the filer store on `schedule`, hourly, onto a volume of its own,
            * the last `keep` kept. One put back rolls the store's namespace back to when it
@@ -914,15 +935,15 @@ const Autoscaling = Schema.Struct({
       enabled: defaulted(Schema.Boolean, true),
       operator: ControllerContainer(
         { repository: "ghcr.io/kedacore/keda", tag: "2.21.0", digest: "sha256:81fe6547ce8d1cc29273f887b76507e9b853e5bc1f875ec23fe60061a38ed809" },
-        { requests: { cpu: "20m", memory: "64Mi" }, limits: { memory: "512Mi" } },
+        { requests: { cpu: "20m", memory: "112Mi" }, limits: { memory: "512Mi" } },
       ),
       metricsApiServer: ControllerContainer(
         { repository: "ghcr.io/kedacore/keda-metrics-apiserver", tag: "2.21.0", digest: "sha256:255375037fe592732eeb554743aae360c2da88cf0b9b1258d0a987ef885f0881" },
-        { requests: { cpu: "10m", memory: "48Mi" }, limits: { memory: "256Mi" } },
+        { requests: { cpu: "10m", memory: "80Mi" }, limits: { memory: "256Mi" } },
       ),
       admissionWebhooks: ControllerContainer(
         { repository: "ghcr.io/kedacore/keda-admission-webhooks", tag: "2.21.0", digest: "sha256:e1969628cca6123e32eea13c47c75817091af2657fa68d9d0d58a8620d1b75b1" },
-        { requests: { cpu: "10m", memory: "32Mi" }, limits: { memory: "256Mi" } },
+        { requests: { cpu: "10m", memory: "48Mi" }, limits: { memory: "256Mi" } },
       ),
     }),
     {},
