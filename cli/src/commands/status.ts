@@ -1,8 +1,8 @@
 /** `alasio status`: what runs, and whether it is healthy; how it is scaled and sized, and the cluster's memory. */
 import { statSync } from "node:fs";
 
-import type { KubernetesObject, V1ConfigMap, V1Deployment, V1Node, V1Pod, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
-import { Console, Effect, Option, Redacted, Schema } from "effect";
+import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1Deployment, V1Node, V1Pod, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
+import { Console, Duration, Effect, Option, Redacted, Schema } from "effect";
 import { Command } from "effect/cli";
 
 import { DockerCluster } from "../cluster/docker.ts";
@@ -13,7 +13,21 @@ import { gvisorReleases, NODE_PINS, SERVICE, STARGZ_SERVICE } from "../cluster/n
 import { loadConfig } from "../config.ts";
 import { describeBaseline, recordedBaseline, standingOf, surveyCpu } from "../cpu-baseline.ts";
 import { clusterReleases, describeKept, releasesInUse, snapshotReleases } from "../kept-releases.ts";
-import { describeMemory, describeScale, describeSizing, memoryBytes, memoryText, type ScaledWorkload } from "../capacity.ts";
+import {
+  describeMemory,
+  describeMemoryPressure,
+  describeScale,
+  describeSizing,
+  type Evicted,
+  evictedWithinHour,
+  evictedWorkload,
+  evictionThresholdBytes,
+  mayBeShort,
+  memoryBytes,
+  memoryText,
+  type NodeMemory,
+  type ScaledWorkload,
+} from "../capacity.ts";
 import { describeRef, hasStatus, type Kind, kind, KubeApi, type KubeApiError, refOf } from "../kube/api.ts";
 import { INSTALLATION_SELECTOR, WORKLOADS } from "../kube/apply.ts";
 import { diagnose, podSelectorOf, READY_ONCE_BOUND_ANNOTATION, readinessOf, selectorOf, starting } from "../kube/rollout.ts";
@@ -123,6 +137,8 @@ const memory = Effect.gen(function*() {
   const running = pods?.filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed");
   return {
     measures,
+    nodes,
+    usage,
     memory: nodes && running
       ? {
         requested: running.flatMap(({ spec }) => spec?.containers ?? []).reduce((sum, { resources }) => sum + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0),
@@ -132,6 +148,55 @@ const memory = Effect.gen(function*() {
       : null,
   };
 });
+
+/** How long a kubelet's /configz is waited for, past which its threshold is taken as not said. */
+const KUBELET_CONFIG_WAIT = Duration.seconds(5);
+
+/**
+ * Of `nodes`, each one's memory as kubelet weighs it to evict (../capacity.ts NodeMemory): its
+ * MemoryPressure condition; what it has available, its memory less its working set, as the
+ * metrics server measures it in `usage`; and, of a node that may be short (mayBeShort), what
+ * its kubelet evicts below, as its configuration says (/configz), asked of 8 at a time and
+ * waited for KUBELET_CONFIG_WAIT, or else as alasio starts its kubelets on a cluster it `made`
+ * (evictionThresholdBytes). And what kubelet evicted for memory in the last hour, by node and
+ * workload, as its Evicted events say, none where this kubeconfig may not list them.
+ */
+const memoryPressure = (nodes: readonly V1Node[], usage: readonly NodeMetrics[] | null, made: boolean) =>
+  Effect.gen(function*() {
+    const kube = yield* KubeApi;
+    const measured = yield* Effect.forEach(nodes, (node) =>
+      Effect.gen(function*(): Effect.fn.Return<NodeMemory, never, KubeApi> {
+        const name = node.metadata?.name ?? "";
+        const capacity = memoryBytes(node.status?.capacity?.["memory"] ?? "0");
+        const used = usage?.find(({ metadata }) => metadata?.name === name)?.usage?.memory;
+        const pressure = node.status?.conditions?.some(({ type, status }) => type === "MemoryPressure" && status === "True") ?? false;
+        const availableBytes = used === undefined || capacity === 0 ? null : capacity - memoryBytes(used);
+        if (!mayBeShort(pressure, availableBytes, capacity)) return { name, pressure, availableBytes, evictsBelowBytes: null };
+        const config = yield* kube.kubeletConfig(name).pipe(
+          Effect.timeoutOption(KUBELET_CONFIG_WAIT),
+          Effect.map(Option.getOrNull),
+          Effect.orElseSucceed(() => null),
+        );
+        return { name, pressure, availableBytes, evictsBelowBytes: evictionThresholdBytes(config, capacity, made) };
+      }), { concurrency: 8 });
+    const now = Date.now();
+    const events = Option.getOrElse(yield* seen(kube.list<CoreV1Event>(kind("Event"), { fieldSelector: "reason=Evicted" })), () => []);
+    const evicted = new Map<string, Map<string, Evicted>>();
+    for (const { involvedObject, message, count, lastTimestamp, eventTime, firstTimestamp, source } of events) {
+      // Kubelet says the resource it was short of: "The node was low on resource: memory."
+      if (involvedObject.kind !== "Pod" || !/resource: memory\b/u.test(message ?? "")) continue;
+      const first = Date.parse(String(firstTimestamp ?? eventTime ?? lastTimestamp ?? ""));
+      const within = evictedWithinHour(count ?? 1, first, Date.parse(String(lastTimestamp ?? eventTime ?? firstTimestamp ?? "")), now);
+      if (within === null) continue;
+      const node = source?.host ?? "";
+      const workload = evictedWorkload(involvedObject.namespace ?? "", involvedObject.name ?? "", NAMESPACE);
+      const its = evicted.get(node) ?? new Map<string, Evicted>();
+      const before = its.get(workload);
+      its.set(workload, { count: (before?.count ?? 0) + within.count, orMore: (before?.orMore ?? false) || within.orMore });
+      evicted.set(node, its);
+    }
+    return describeMemoryPressure(measured, evicted);
+  });
 
 /** The StatefulSet of `workloads` named `name`, in alasio's namespace. */
 const statefulSet = (workloads: readonly KubernetesObject[], name: string): V1StatefulSet | undefined =>
@@ -496,6 +561,8 @@ export const status = Command.make("status", {}, () =>
         if (alasio) yield* Console.log(yield* codexLogin);
         const cluster = yield* memory;
         yield* Console.log(cluster.memory ? describeMemory(cluster.memory) : "memory: not seen, as this kubeconfig may not list the cluster's nodes and pods");
+        // A node short of memory, and what kubelet evicted for it; nothing where every node has room.
+        for (const line of cluster.nodes ? yield* memoryPressure(cluster.nodes, cluster.usage, target._tag !== "Kubeconfig") : []) yield* Console.log(line);
         if (cluster.measures === null) yield* Console.log("whether the cluster has a metrics server: not seen, as this kubeconfig may not read its APIServices");
         if (cluster.measures === false) {
           const scaled = scaledObjects.filter(onResources).map(({ metadata }) => metadata?.name);
@@ -534,7 +601,8 @@ export const status = Command.make("status", {}, () =>
         "free (minFreeSpace), its volumes, and what they take, deleted and not yet compacted away. Whether Codex's login is kept, as " +
         "the Codex login relay reads it from alasio's Neon: while the relay runs no pod, in a short-lived pod of its own, below the " +
         "turns' priority so it takes no running pod's place, deleted once read. Then the memory the cluster's pods request and use, of what its nodes have " +
-        "for pods, and whether a metrics server measures them, which VPA and what scales on CPU need; of these, what the kubeconfig's " +
+        "for pods; a node short of memory, as its kubelet says or as what it has available is under what its kubelet evicts below, with the pods " +
+        "its kubelet evicted for memory in the last hour, by workload, and the evictions of other nodes; and whether a metrics server measures them, which VPA and what scales on CPU need; of these, what the kubeconfig's " +
         "rights do not reach, it says is not seen. Exits with 1 when something " +
         "is not ready, or the limits are too low, or this machine is not Linux on x86-64, which the cluster here needs.",
     ),
