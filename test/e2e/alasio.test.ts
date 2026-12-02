@@ -899,6 +899,18 @@ if (inShard("upgrade")) {
       upgraded = Date.now();
     });
 
+    // The release before's class of the StatefulSets their claims hold to a node pruned with the rest of what this release no
+    // longer has, the platform's pods made again under the platform's class.
+    test(`upgraded from ${PREVIOUS}, the installation's PriorityClasses are this release's alone, every platform pod running under the platform's`, async () => {
+      const classes = await kube.list<KubernetesObject>("PriorityClass", { labelSelector: "alasio.dev/installation=alasio" });
+      assert.deepEqual(classes.map(({ metadata }) => metadata?.name).sort(), ["alasio-component", "alasio-floor", "alasio-headroom", "alasio-platform", "alasio-turn"]);
+      const platform = (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE })).filter((pod) => pod.status?.phase === "Running" && pod.spec?.priorityClassName !== undefined && (pod.spec.priority ?? 0) >= 200_000);
+      assert.ok(platform.length > 0, "no platform pod runs");
+      for (const pod of platform) assert.equal(pod.spec?.priorityClassName, "alasio-platform", pod.metadata?.name);
+      const stale = (await kube.list<V1Pod>("Pod")).filter(({ spec }) => spec?.priorityClassName === "alasio-bound").map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`);
+      assert.deepEqual(stale, []);
+    });
+
     // The upgrade restarted the cluster for the gVisor releases this release pins, the release before's sandbox gateway running
     // throughout, as it restores through its own release's node agents alone and counts the others' unanswered: so the upgrade
     // read of it which releases the snapshots name, and the conversations' harnesses the restart waited for were released by
