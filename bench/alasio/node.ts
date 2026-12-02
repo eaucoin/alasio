@@ -8,7 +8,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { V1Pod, V1Service } from "@kubernetes/client-node";
+import type { V1Deployment, V1Pod, V1Service } from "@kubernetes/client-node";
 
 import { NODE_PINS } from "../../cli/src/cluster/node.ts";
 import { selectorOf } from "../../cli/src/kube/rollout.ts";
@@ -191,6 +191,14 @@ export async function storeAddress(): Promise<string> {
   const address = (await kube.get<V1Service>(ref("Service", STORE_GATEWAY, NAMESPACE)))?.spec?.clusterIP;
   if (!address) throw new Error(`the store's Service ${STORE_GATEWAY} has no address`);
   return address;
+}
+
+/** The SeaweedFS release the store's gateways run, as their Deployment's image is tagged. */
+export async function storeVersion(): Promise<string> {
+  const image = (await kube.get<V1Deployment>(ref("Deployment", STORE_GATEWAY, NAMESPACE)))?.spec?.template?.spec?.containers?.find(({ name }) => name === "s3")?.image ?? "";
+  const version = /:([^:@/]+)(?:@|$)/u.exec(image)?.[1];
+  if (!version) throw new Error(`the store's gateways ${STORE_GATEWAY} run no image tagged with a release: "${image}"`);
+  return version;
 }
 
 /**

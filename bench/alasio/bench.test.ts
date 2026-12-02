@@ -46,7 +46,7 @@ import {
   standbyArm, standbyFor,
 } from "./alasio.ts";
 import { mixedLoad } from "./mixed.ts";
-import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, storeBytes, vacuum } from "./node.ts";
+import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, storeBytes, storeVersion, vacuum } from "./node.ts";
 import { emit, emitSpans, type Phase, type Result, store } from "./results.ts";
 import { probeExecMs, type Probed, restore, restoreBefore, restoreOutcome, restoreSpanMetrics } from "./restore.ts";
 import { saveLogged } from "./runsc-log.ts";
@@ -349,7 +349,8 @@ before(async () => {
     // How the store answers through the profile, from where the saves run: the node agent's network.
     const [node = ""] = (await nodeAgents()).keys();
     store.probed = await probeStore(node);
-    console.error(`# the store through ${PROFILE}: ${JSON.stringify(store.probed)}`);
+    store.version = await storeVersion();
+    console.error(`# the store, SeaweedFS ${store.version}, through ${PROFILE}: ${JSON.stringify(store.probed)}`);
   } catch (error) {
     await dumpClusterState();
     throw error;

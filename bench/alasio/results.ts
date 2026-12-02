@@ -44,8 +44,11 @@ export interface Result {
   readonly details?: Record<string, unknown>;
 }
 
-/** How the store answered through the profile as the job began (./node.ts probeStore), which every line says. */
-export const store: { probed: Record<string, number> } = { probed: {} };
+/**
+ * How the store answered through the profile as the job began (./node.ts probeStore), and the SeaweedFS release its
+ * gateways run (./node.ts storeVersion), which every line says.
+ */
+export const store: { probed: Record<string, number>; version: string } = { probed: {}, version: "" };
 
 /** Appends `result` to results.jsonl. */
 export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics, correctness = NO_CHECKS, details = {} }: Result): void {
@@ -67,7 +70,7 @@ export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics,
     correctness,
     host: HOST,
     store: store.probed,
-    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}`, bayma: BAYMA_UNDER_TEST, seaweedfs: "4.48", toxiproxy: TOXIPROXY },
+    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "local", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details,
