@@ -402,6 +402,8 @@ if (inShard("upgrade")) {
     let boundBefore: { readonly pod: string; readonly repl: string } | null = null;
     /** The file whose writing ends the exec that keeps the bound session busy. */
     const BOUND_HELD_UNTIL = "/workspace/upgrade/bound-released";
+    /** A file of the bound session's workspace, written on the release before, which it is to come back with. */
+    const BOUND_MARKER = "/workspace/upgrade/bound-marker";
     /** Why the scenarios of the session image's layers are skipped, where they are. */
     const NOT_LAZY = "the session image is pulled lazily through stargz-snapshotter's daemon on the host target alone, of the images a run pushed";
     /** Whether the session image's layers are on the cluster's node as this run's are on the host target: through stargz-snapshotter's daemon. */
@@ -725,7 +727,7 @@ if (inShard("upgrade")) {
         },
       },
       {
-        seeds: "a session bound and busy through the cut-over, its REPL holding a value, on the session image's layers",
+        seeds: "a session bound and busy through the cut-over, its REPL holding a value and its workspace a file, on the session image's layers",
         seed: async (t) => {
           if (!LAZY) return void t.skip(NOT_LAZY);
           // fusectl's mount, made where the machine has none, before the cut-over, so that each FUSE connection made after it is
@@ -736,11 +738,12 @@ if (inShard("upgrade")) {
           const { name } = await bindSession(BOUND_SESSION);
           assert.ok(await onRemoteSnapshot(SESSIONS, name), `${SESSIONS}/${name} runs on no layer of the session image's`);
           const { sessionId } = await repl.set(BOUND_SESSION, `bound on ${PREVIOUS}`);
+          await inSession(BOUND_SESSION, `const f=require("fs");f.mkdirSync(require("path").dirname(${JSON.stringify(BOUND_MARKER)}),{recursive:true});f.writeFileSync(${JSON.stringify(BOUND_MARKER)},${JSON.stringify(`bound on ${PREVIOUS}`)})`);
           // Busy, so that its gateway releases it no sooner than the cut-over.
           await repl.hold(BOUND_SESSION, BOUND_HELD_UNTIL);
           boundBefore = { pod: name, repl: sessionId };
         },
-        keeps: "the session bound through the cut-over, its pod deleted from the layers the cut-over mounted anew, saved and released, and restored whole at its next bind onto those layers; and a new session bound on them",
+        keeps: "the session bound through the cut-over, its pod deleted from the layers the cut-over mounted anew, saved and released, and restored whole at its next bind onto those layers, its REPL's value and its file as they were; and a new session bound on them",
         check: async (t) => {
           if (boundBefore === null) return void t.skip(NOT_LAZY);
           const { pod, repl: held } = boundBefore;
@@ -754,6 +757,7 @@ if (inShard("upgrade")) {
           const seen = await repl.read(BOUND_SESSION, held);
           assert.deepEqual([seen.live, seen.checkpointed], [`bound on ${PREVIOUS}`, `bound on ${PREVIOUS}`]);
           assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
+          assert.equal(await inSession(BOUND_SESSION, `process.stdout.write(require("fs").readFileSync(${JSON.stringify(BOUND_MARKER)}, "utf8"))`), `bound on ${PREVIOUS}`);
           // Its exec held since the seed let go, so that it is released as idle.
           await inSession(BOUND_SESSION, `const f=require("fs");f.mkdirSync(require("path").dirname(${JSON.stringify(BOUND_HELD_UNTIL)}),{recursive:true});f.writeFileSync(${JSON.stringify(BOUND_HELD_UNTIL)},"")`);
           // A session new since, bound on the layers mounted anew, started there once.
