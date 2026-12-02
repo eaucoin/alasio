@@ -505,7 +505,7 @@ export function logObjects(config: InstallConfig): KubernetesObject[] {
               ports: [{ name: "access", containerPort: ACCESS_PORT }],
               readinessProbe: { httpGet: { path: "/readyz", port: "access" }, periodSeconds: 5 },
               securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
-              resources: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "192Mi" } },
+              resources: { requests: { cpu: "10m", memory: "80Mi" }, limits: { memory: "192Mi" } },
               volumeMounts: [{ name: "config", mountPath: "/etc/log", readOnly: true }, { name: "passwords", mountPath: "/etc/log-passwords", readOnly: true }],
             },
           ],
