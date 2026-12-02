@@ -456,7 +456,7 @@ export function logObjects(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(LOG_COMPONENT), annotations: { "checksum/config": sha256(JSON.stringify(data)) } },
         spec: {
-          ...priority("bound"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           ...spread(LOG_COMPONENT, log.scaling, true),
           // Its partitions closed cleanly as it stops, so it starts again without recovering them.
