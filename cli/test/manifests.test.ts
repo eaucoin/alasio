@@ -2047,7 +2047,9 @@ describe("the log", () => {
       KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=9464:/etc/log/metrics.yaml",
       EXTRA_ARGS: "-name kafkaServer",
     });
-    assert.deepEqual(node?.resources, { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "1Gi" } });
+    assert.deepEqual(node?.resources, { requests: { cpu: "100m", memory: "912Mi" }, limits: { memory: "1Gi" } });
+    // A limit given under the request left out is requested too, as no pod requests more than its limit.
+    assert.deepEqual(log(install({ log: { resources: { limits: { memory: "768Mi" } } } })).spec?.template.spec?.containers[0]?.resources, { requests: { cpu: "100m", memory: "768Mi" }, limits: { memory: "768Mi" } });
     for (const each of [...(pod?.containers ?? []), ...(pod?.initContainers ?? [])]) {
       assert.deepEqual(each.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }, each.name);
     }
@@ -3318,6 +3320,44 @@ describe("scaling", () => {
     assert.deepEqual(["alasio", "alasio-lake-loader", "alasio-neon-compute"].map((name) => branch.get(name)), ["alasio-turn", "alasio-component", "alasio-component"]);
   });
 
+  test("has the platform's pods and the floor's that keep the stack up request at least the memory each was seen to use on a box, every container something", () => {
+    const objects = install({ host: { enabled: true } });
+    const specs = new Map(podSpecs(objects));
+    // Each one's floor, in MiB, by its workload and container: its VPA target on a box, or its use there with 15 % more where that is more.
+    const floors: readonly (readonly [string, string, number])[] = [
+      ["alasio-seaweedfs-master", "master", 208],
+      ["alasio-seaweedfs-volume", "volume", 464],
+      ["alasio-seaweedfs-filer", "filer", 368],
+      ["alasio-seaweedfs-filer-store", "valkey", 176],
+      ["alasio-seaweedfs", "s3", 576],
+      ["alasio-valkey", "valkey", 64],
+      ["alasio-neon-safekeeper", "safekeeper", 96],
+      ["alasio-neon-pageserver", "pageserver", 256],
+      ["alasio-neon-controller-db", "postgres", 64],
+      ["alasio-neon-storage-controller", "storage-controller", 64],
+      ["alasio-neon-storage-broker", "storage-broker", 64],
+      ["alasio-neon-proxy", "proxy", 128],
+      ["alasio-neon-control", "neon-control", 112],
+      ["alasio-keda-operator", "keda-operator", 112],
+      ["alasio-keda-metrics-apiserver", "keda-metrics-apiserver", 80],
+      ["alasio-keda-admission-webhooks", "keda-admission-webhooks", 48],
+      ["alasio-log", "log", 912],
+      ["alasio-log", "access", 80],
+      ["alasio-sandbox-gateway", "sandbox-gateway", 256],
+      ["alasio-receiver", "receiver", 160],
+      ["alasio-node-agent", "node-agent", 160],
+      ["alasio-collector", "collector", 144],
+    ];
+    for (const [workload, name, mebibytes] of floors) {
+      const requested = specs.get(workload)?.containers.find((each) => each.name === name)?.resources?.requests?.["memory"] ?? "0";
+      assert.ok(memoryBytes(requested) >= mebibytes * 2 ** 20, `${workload}/${name} requests ${requested}, under ${mebibytes}Mi`);
+    }
+    // None of the platform's is BestEffort, first evicted: each container requests memory and CPU.
+    for (const workload of PLATFORM) {
+      for (const { name, resources } of specs.get(workload)?.containers ?? []) assert.ok(resources?.requests?.["memory"] && resources.requests["cpu"], `${workload}/${name}`);
+    }
+  });
+
   test("lets alasio's pods take others' places only on a cluster it makes, unless told, and keeps no headroom where they may not", () => {
     const policies = (objects: readonly KubernetesObject[]) =>
       all<V1PriorityClass>(objects, "PriorityClass").map(({ metadata, preemptionPolicy }) => [metadata?.name, preemptionPolicy]);
@@ -3574,7 +3614,7 @@ describe("scaling", () => {
       assert.deepEqual(pod?.securityContext, { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: { type: "RuntimeDefault" } });
       assert.deepEqual(container(deployment).securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true });
       assert.match(container(deployment).image ?? "", /^ghcr\.io\/kedacore\/keda[-a-z]*:2\.21\.0@sha256:[0-9a-f]{64}$/u, name);
-      assert.ok(memoryBytes(container(deployment).resources?.requests?.["memory"] ?? "") <= 64 * 2 ** 20, name);
+      assert.ok(memoryBytes(container(deployment).resources?.requests?.["memory"] ?? "") <= 128 * 2 ** 20, name);
     }
     const operator = container(one<V1Deployment>(objects, "Deployment", "alasio-keda-operator"));
     for (const arg of ["--cert-secret-name=alasio-keda-certs", "--operator-service-name=alasio-keda-operator", "--metrics-server-service-name=alasio-keda-metrics-apiserver", "--webhooks-service-name=alasio-keda-admission-webhooks", "--validating-webhook-name=alasio-keda-admission"]) {
