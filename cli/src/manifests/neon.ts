@@ -172,7 +172,7 @@ function controllerDb(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority("bound"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           containers: [{
             name: "postgres",
@@ -217,7 +217,7 @@ function storageBroker(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority("floor"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           containers: [{
             name: "storage-broker",
@@ -251,7 +251,7 @@ function storageController(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority("floor"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           initContainers: [{
             name: "wait-for-controller-db",
@@ -319,7 +319,7 @@ function safekeepers(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority("bound"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           terminationGracePeriodSeconds: 30,
           ...given("initContainers", waitForObjectStore(config)),
@@ -434,7 +434,7 @@ function pageserver(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority("bound"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           ...spread(component, scaling, true),
           terminationGracePeriodSeconds: 30,
