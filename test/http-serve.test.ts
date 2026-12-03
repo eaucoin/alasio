@@ -15,7 +15,14 @@ import { HttpServerResponse } from "effect/http";
 import { changes, type RequestKind, serveBounded, WAITS } from "../src/shared/http-serve.ts";
 
 /** What `answered` resolves to within 5 s of real time, or null. */
-const within = <A>(answered: Promise<A>): Promise<A | null> => Promise.race([answered, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);
+const within = async <A>(answered: Promise<A>): Promise<A | null> => {
+  let bound: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([answered, new Promise<null>((resolve) => (bound = setTimeout(() => resolve(null), 5_000)))]);
+  } finally {
+    clearTimeout(bound);
+  }
+};
 
 /**
  * Serves `handle` in a scope of its own, as the tests' server, the requests of a path starting `/change` changing
@@ -66,13 +73,16 @@ test("a request that changes something runs to its end though its client goes aw
   }));
 });
 
-test("a server's stop interrupts the waits under way, waits for a change under way until it ends, and leaves one past its bound, saying its route and age", async () => {
+test("a server's stop interrupts the waits under way, waits for a change under way until it ends, and leaves one past its bound, saying its route and age", async (t) => {
   const logged: string[] = [];
+  // Its calls given up as the test ends, as a stop that leaves a request leaves its connection open.
+  const calls = new AbortController();
+  t.after(() => calls.abort());
   await Effect.runPromise(Effect.gen(function*() {
     // A wait that never ends: interrupted, the stop ending though its bound is far off, nothing said.
     const waiting = yield* Deferred.make<void>();
     const wait = yield* serving(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)), 60_000);
-    void fetch(`http://127.0.0.1:${wait.port}/wait`).catch(() => null);
+    void fetch(`http://127.0.0.1:${wait.port}/wait`, { signal: calls.signal }).catch(() => null);
     yield* Deferred.await(waiting);
     yield* wait.stop;
     assert.deepEqual(logged, []);
@@ -89,7 +99,7 @@ test("a server's stop interrupts the waits under way, waits for a change under w
       ),
       60_000,
     );
-    void fetch(`http://127.0.0.1:${change.port}/change`, { method: "POST" }).catch(() => null);
+    void fetch(`http://127.0.0.1:${change.port}/change`, { method: "POST", signal: calls.signal }).catch(() => null);
     yield* Deferred.await(changing);
     const stopping = yield* Effect.forkChild(change.stop);
     yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 300)));
@@ -102,7 +112,7 @@ test("a server's stop interrupts the waits under way, waits for a change under w
     // A change that never ends, its bound short: the stop ends all the same, saying it left it.
     const stuck = yield* Deferred.make<void>();
     const past = yield* serving(Deferred.succeed(stuck, undefined).pipe(Effect.andThen(Effect.never)), 100);
-    void fetch(`http://127.0.0.1:${past.port}/change`, { method: "POST" }).catch(() => null);
+    void fetch(`http://127.0.0.1:${past.port}/change`, { method: "POST", signal: calls.signal }).catch(() => null);
     yield* Deferred.await(stuck);
     yield* past.stop;
   }).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))]))));
