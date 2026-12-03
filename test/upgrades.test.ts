@@ -1186,6 +1186,26 @@ test("the cut-over mounts the session image's layers anew under FUSE passthrough
   }
 });
 
+test("the cut-over whose old FUSE manager has ended by the time none of its containers runs says it had ended, not that it killed it", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    node.startFails(true);
+    assert.notEqual((await at.cutOverAsync()).code, 0);
+    // The manager before ended meanwhile, as one may once its layers are unmounted: its process gone from the node.
+    node.manager.kill();
+    rmSync(node.at(`/proc/${node.manager.pid}`), { recursive: true, force: true });
+    node.startFails(false);
+    const again = await at.cutOverAsync();
+    assert.equal(again.code, 0, again.said);
+    assert.match(again.said, new RegExp(`the FUSE manager before, ${node.manager.pid}, had ended already, with the layers it served, which nothing reads\\n`, "u"));
+    assert.doesNotMatch(again.said, /killed the FUSE manager before/u);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
 test("the cut-over asks the node's container runtime for the containers' pods through CRICTL, as it pulls through it", async () => {
   const at = machine();
   const node = at.stargz(true);

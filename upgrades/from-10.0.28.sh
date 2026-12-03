@@ -795,9 +795,13 @@ layers_mounted_anew() {
     done
     log "the containers on the layers before ended, $waited s after their pods were deleted"
   fi
-  # The manager before, as it started, not another given its PID since.
-  if [ -n "$started" ] && [ "$(started_at "$before")" = "$started" ]; then kill -KILL "$before" 2>/dev/null || true; fi
-  log "killed the FUSE manager before, $before, with the layers it served, which nothing reads"
+  # The manager before, as it started, not another given its PID since; said as it was, ended already or killed.
+  if [ -n "$started" ] && [ "$(started_at "$before")" = "$started" ]; then
+    kill -KILL "$before" 2>/dev/null || true
+    log "killed the FUSE manager before, $before, with the layers it served, which nothing reads"
+  else
+    log "the FUSE manager before, $before, had ended already, with the layers it served, which nothing reads"
+  fi
   date -u +%FT%TZ >"$OUT/remounted"
   log "the session image's layers mounted anew, under FUSE passthrough, $(seconds_since "$began") s after this run of the step began"
 }
