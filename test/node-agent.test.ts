@@ -5273,11 +5273,15 @@ test("the agent's API, as it stops, waits for a wait its interruption cannot rea
     Effect.gen(function*() {
       const here = yield* node("node-1");
       const logged: string[] = [];
+      // Its calls given up as the test ends, as an API whose stop left one it holds leaves its connection open.
+      const calls = new AbortController();
+      yield* Effect.addFinalizer(() => Effect.sync(() => calls.abort()));
       const call = (port: number) =>
         void fetch(`http://127.0.0.1:${port}/resume`, {
           method: "POST",
           headers: { authorization: "Bearer the token", "content-type": "application/json" },
           body: JSON.stringify(resumeRequest("20260101T000000000Z-00000000")),
+          signal: calls.signal,
         }).catch(() => undefined);
       /** The API serving `resume` as the agent's, its stop given `stopWaitMs`: its port, and its scope, which stops it. */
       const serve = (resume: NodeAgent["resume"], stopWaitMs: number) =>
