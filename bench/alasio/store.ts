@@ -48,16 +48,20 @@ async function withCpu<T>(node: string, files: Record<string, string>, run: () =
 
 /**
  * The stores on the runner beside alasio's (bench/common/store/up.sh) that the measures sweep, as
- * BENCH_STORE_VARIANTS says them, words separated by ';', each a topology and, for split, alasio's
+ * BENCH_STORE_VARIANTS says them, words separated by '/', each a topology and, for split, alasio's
  * settings after a ':' (up.sh's fourth argument); each topology bare, by default.
  */
-const VARIANTS = (process.env["BENCH_STORE_VARIANTS"] ?? "single;split;filer-s3").split(";").filter(Boolean).map((word) => {
+const VARIANTS = (process.env["BENCH_STORE_VARIANTS"] ?? "single/split/filer-s3").split("/").filter(Boolean).map((word) => {
   const [topology = "", settings = ""] = word.split(":");
   return { name: word.replace(/[:,]/gu, "-"), topology, settings };
 });
 
-/** The sweeps' arguments besides their prefix (bench/common/store/sweep.ts), as BENCH_STORE_SWEEP says them, separated by ';': its whole sweep by default. */
-const SWEEP = (process.env["BENCH_STORE_SWEEP"] ?? "").split(";").filter(Boolean);
+/**
+ * The sweeps' options besides their prefix (bench/common/store/sweep.ts), as BENCH_STORE_SWEEP says
+ * them, each <option>:<value>, separated by '/', as a run's settings carry no '=' or space: its whole
+ * sweep by default.
+ */
+const SWEEP = (process.env["BENCH_STORE_SWEEP"] ?? "").split("/").filter(Boolean).map((word) => `--${word.replace(":", "=")}`);
 
 /**
  * The store's own measures, for the job's profile, in place of its runs (BENCH_MODE=store): the
