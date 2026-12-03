@@ -1184,7 +1184,7 @@ interface HashJob {
 
 /**
  * The agent's one thread of hashes (HASH_WORKER), made as the first is asked, kept for those after: one V8 isolate for every
- * file hashed, not one each. It holds the process open no longer than its work does. One that fails, or ends, fails each
+ * file hashed, not one each. It holds the process open while it hashes, and no longer. One that fails, or ends, fails each
  * hash it was reading, and the next is read by a thread made anew.
  */
 const hasher = (() => {
@@ -1201,11 +1201,12 @@ const hasher = (() => {
   const started = (): Worker => {
     if (worker !== null) return worker;
     const made = new Worker(HASH_WORKER, { eval: true, workerData: { progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES } });
-    made.unref();
     made.on("message", (said: { readonly id: number; readonly read: number; readonly sha256?: string; readonly error?: string }) => {
       const job = jobs.get(said.id);
       if (job === undefined) return;
       if (said.sha256 !== undefined || said.error !== undefined) jobs.delete(said.id);
+      // Its last hash done, it holds the process open no more: unref'd after its listener of messages, which refs it.
+      if (jobs.size === 0) made.unref();
       job.said(said);
     });
     made.on("error", (error) => (worker === made ? failAll(error.message) : undefined));
@@ -1217,7 +1218,9 @@ const hasher = (() => {
     hash: (path: string, said: HashJob["said"]) => {
       const id = next++;
       jobs.set(id, { said });
-      started().postMessage({ id, path });
+      const thread = started();
+      thread.ref();
+      thread.postMessage({ id, path });
     },
   };
 })();

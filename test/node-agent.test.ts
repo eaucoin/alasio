@@ -497,6 +497,21 @@ test("a file hashed ahead of its upload is read once, from its start, in a threa
   }
 });
 
+test("the thread of hashes holds a process open no longer than its hashes: one that has hashed a file ends on its own", async () => {
+  const agent = join(import.meta.dirname, "../src/node-agent/agent.ts");
+  const hashing = spawn(process.execPath, ["-e", `import(${JSON.stringify(agent)}).then(({ hashAhead }) => hashAhead(${JSON.stringify(agent)}).sha256)`], { stdio: ["ignore", "ignore", "pipe"] });
+  let said = "";
+  hashing.stderr.on("data", (chunk: Buffer) => void (said += chunk.toString()));
+  let bound: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([
+    new Promise<number | null>((resolve) => hashing.once("exit", resolve)),
+    new Promise<"held">((resolve) => (bound = setTimeout(() => resolve("held"), 20_000))),
+  ]);
+  clearTimeout(bound);
+  hashing.kill("SIGKILL");
+  assert.equal(ended, 0, `the process that hashed a file was ${ended === "held" ? "held open past 20 s" : `ended with ${ended}`}: ${said}`);
+});
+
 test("a runtime's options file gives runsc its shim's flags", () => {
   assert.deepEqual(
     runscFlags([
