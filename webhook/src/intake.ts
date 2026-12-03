@@ -9,7 +9,9 @@
  * 5. JSON, or 400;
  * 6. an update the environment's alasio would act on (./updates.ts), or 200, dropped;
  * 7. written to the environment's topic, keyed by its chat, so a chat's updates stay in
- *    order: 200 once the log has it, 503 when it does not, which Telegram sends again.
+ *    order: 200 once the log has it, 503 when it does not, which Telegram sends again;
+ * 8. once written, where the intake promotes, its chat's session promoted (`promote`), the
+ *    sandbox gateway asked to restore it ahead of its turn, which the answer waits on none of.
  */
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -35,6 +37,8 @@ export interface IntakeOptions {
   readonly allow: (address: string) => boolean;
   /** Counts what a request came to, with why, where it was not written. */
   readonly counted: (outcome: Outcome, environment: string | null, why?: string) => void;
+  /** Asks that the session of `environment`'s chat `chat` be promoted, in the background, nothing waiting on it; none where the intake promotes none. */
+  readonly promote?: ((environment: string, chat: string) => void) | undefined;
 }
 
 const SECRET_HEADER = "x-telegram-bot-api-secret-token";
@@ -66,6 +70,29 @@ function bodyOf(request: IncomingMessage): Promise<Buffer | null> {
   });
 }
 
+/** How long a promote is given to be taken by the sandbox gateway, which answers it at once, before it is given up. */
+export const PROMOTE_TIMEOUT_MS = 1_000;
+
+/**
+ * Asks the sandbox gateway at `url` to promote the session of `environment`'s chat `chat`
+ * (src/gateway/promotes.ts), with `token`, within PROMOTE_TIMEOUT_MS: in the background, what
+ * fails of it told `failed` and nothing more, as a promote is a head start alone. Its caller
+ * waits on none of it.
+ */
+export function promoteBy(url: string, token: string, failed: (why: string) => void, fetching: typeof fetch = fetch): (environment: string, chat: string) => void {
+  return (environment, chat) => {
+    fetching(`${url}/promote`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ environment, chat }),
+      signal: AbortSignal.timeout(PROMOTE_TIMEOUT_MS),
+    }).then(async (answer) => {
+      await answer.body?.cancel();
+      if (answer.status !== 202) failed(`the sandbox gateway answered ${answer.status}`);
+    }).catch((error: unknown) => failed(error instanceof Error ? error.message : String(error)));
+  };
+}
+
 /** Within `ms`, or rejected. */
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -81,7 +108,7 @@ function answer(response: ServerResponse, status: number, unread = false): void 
 }
 
 /** The intake's handler of a request, as its options say. */
-export function intakeHandler({ routes, produce, allow, counted }: IntakeOptions): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+export function intakeHandler({ routes, produce, allow, counted, promote }: IntakeOptions): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
   return async (request, response) => {
     if (!allow(request.socket.remoteAddress ?? "")) {
       counted("limited", null);
@@ -127,6 +154,7 @@ export function intakeHandler({ routes, produce, allow, counted }: IntakeOptions
       return answer(response, 503);
     }
     counted("written", environment);
+    promote?.(environment, sender.chatId);
     return answer(response, 200);
   };
 }

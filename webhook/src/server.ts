@@ -13,8 +13,13 @@
  * before it registers one) and /metrics (Prometheus, for the stack's collector), with the
  * certificate's expiry, which an alert watches.
  *
+ * Where chats' sessions are promoted, it asks the sandbox gateway to promote each written
+ * update's chat's session, its one other reach, with a token that promotes alone (./intake.ts
+ * promoteBy).
+ *
  * Environment: WEBHOOK_PORT, HEALTH_PORT, WEBHOOK_TLS, WEBHOOK_ROUTES (the routes Secret's
- * directory), LOG_BROKERS, LOG_USERNAME, LOG_PASSWORD.
+ * directory), LOG_BROKERS, LOG_USERNAME, LOG_PASSWORD; and, where it promotes, PROMOTE_URL (the
+ * sandbox gateway's address) and PROMOTE_TOKEN.
  */
 import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -24,7 +29,7 @@ import { join } from "node:path";
 
 import { ProduceAcks, Producer } from "@platformatic/kafka";
 
-import { intakeHandler, type Outcome, rateLimiter } from "./intake.ts";
+import { intakeHandler, type Outcome, promoteBy, rateLimiter } from "./intake.ts";
 import { readRoutes, type Route } from "./routes.ts";
 
 /** How often the routes and the certificate are read again: within the kubelet's own sync of a Secret's files. */
@@ -88,9 +93,19 @@ const produce = async (topic: string, key: string, value: Buffer): Promise<void>
   logReached = true;
 };
 
+// Where it promotes: each written update's chat's session, asked of the sandbox gateway; what fails of it logged, and counted.
+const promoteUrl = process.env["PROMOTE_URL"]?.trim();
+let unpromoted = 0;
+const promote = promoteUrl
+  ? promoteBy(promoteUrl, required("PROMOTE_TOKEN"), (why) => {
+    unpromoted += 1;
+    log("a promote was not taken", { why });
+  })
+  : undefined;
+
 const server = createHttpsServer(
   { ...tls, minVersion: "TLSv1.2", requestTimeout: 15_000, headersTimeout: 10_000, keepAliveTimeout: 30_000 },
-  intakeHandler({ routes: () => routes, produce, allow: rateLimiter(RATE.perSecond, RATE.burst), counted }),
+  intakeHandler({ routes: () => routes, produce, allow: rateLimiter(RATE.perSecond, RATE.burst), counted, promote }),
 );
 server.listen(Number(required("WEBHOOK_PORT")), "0.0.0.0", () => log("serving Telegram's deliveries", { environments: [...routes.values()].map(({ environment }) => environment) }));
 
@@ -129,6 +144,9 @@ const health = createHttpServer((request, response) => {
       "# HELP webhook_requests_total Requests the intake answered, by outcome and environment",
       "# TYPE webhook_requests_total counter",
       ...[...counts].map(([labels, count]) => `webhook_requests_total{${labels}} ${count}`),
+      "# HELP webhook_promotes_failed_total Promotes the sandbox gateway did not take in time",
+      "# TYPE webhook_promotes_failed_total counter",
+      `webhook_promotes_failed_total ${unpromoted}`,
       "# HELP webhook_routes The environments the intake routes",
       "# TYPE webhook_routes gauge",
       `webhook_routes ${routes.size}`,

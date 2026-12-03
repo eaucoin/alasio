@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { intakeHandler, MAX_BODY_BYTES, type Outcome, rateLimiter } from "../webhook/src/intake.ts";
+import { intakeHandler, MAX_BODY_BYTES, type Outcome, PROMOTE_TIMEOUT_MS, promoteBy, rateLimiter } from "../webhook/src/intake.ts";
 import { parseRoute, readRoutes, type Route } from "../webhook/src/routes.ts";
 import { admitted, senderOf } from "../webhook/src/updates.ts";
 
@@ -175,4 +175,81 @@ test("a source's rate: a burst, then as fast as its bucket fills, each source it
   assert.deepEqual([allow("a"), allow("a"), allow("a"), allow("a"), allow("b")], [true, true, true, false, true]);
   now = 500;
   assert.deepEqual([allow("a"), allow("a")], [true, false]);
+});
+
+describe("a promote", () => {
+  const route: Route = parseRoute("main", JSON.stringify({ path: PATH, secretToken: SECRET, allowedUserIds: ["1001"] }));
+  /** The sandbox gateway, as a stand-in: what it was asked, answered after `delayMs`, or never. */
+  const asked: { authorization: string | undefined; body: string }[] = [];
+  let delayMs = 0;
+  const gateway = createServer((incoming, outgoing) => {
+    const chunks: Buffer[] = [];
+    incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
+    incoming.on("end", () => {
+      asked.push({ authorization: incoming.headers.authorization, body: Buffer.concat(chunks).toString("utf8") });
+      if (Number.isFinite(delayMs)) setTimeout(() => outgoing.writeHead(202).end(), delayMs);
+    });
+  });
+  const failures: string[] = [];
+  let gatewayUrl = "";
+  let promotes = true;
+  let base = "";
+  const intake = createServer((incoming, outgoing) =>
+    void intakeHandler({
+      routes: () => new Map([[PATH, route]]),
+      produce: async () => {},
+      allow: () => true,
+      counted: () => {},
+      promote: promotes ? promoteBy(gatewayUrl, "promote-token", (why) => failures.push(why)) : undefined,
+    })(incoming, outgoing)
+  );
+
+  before(async () => {
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+    gatewayUrl = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    await new Promise<void>((resolve) => intake.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(intake.address() as AddressInfo).port}`;
+  });
+
+  after(() => {
+    gateway.closeAllConnections();
+    gateway.close();
+    intake.close();
+  });
+
+  const send = (update: unknown) => fetch(`${base}${PATH}`, { method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": SECRET }, body: JSON.stringify(update) });
+  /** What the gateway was asked once `ms` have passed. */
+  const askedAfter = async (ms: number) => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return asked.splice(0);
+  };
+
+  test("an admitted update, written, has its chat's session promoted once, with the intake's token", async () => {
+    delayMs = 0;
+    assert.equal((await send(message(1001, 1001))).status, 200);
+    assert.deepEqual(await askedAfter(200), [{ authorization: "Bearer promote-token", body: JSON.stringify({ environment: "main", chat: "1001" }) }]);
+  });
+
+  test("an update `admitted` drops promotes nothing, nor does any where the intake promotes none", async () => {
+    delayMs = 0;
+    for (const update of [message(1002, 1002), message(1001, -5, "group")]) assert.equal((await send(update)).status, 200);
+    assert.deepEqual(await askedAfter(200), []);
+    promotes = false;
+    try {
+      assert.equal((await send(message(1001, 1001))).status, 200);
+      assert.deepEqual(await askedAfter(200), []);
+    } finally {
+      promotes = true;
+    }
+  });
+
+  test("a gateway slow to answer, or that never does, delays the intake's answer in nothing, its promote given up after its time and said", async () => {
+    delayMs = Number.POSITIVE_INFINITY;
+    failures.length = 0;
+    const started = Date.now();
+    assert.equal((await send(message(1001, 1001))).status, 200);
+    assert.ok(Date.now() - started < PROMOTE_TIMEOUT_MS / 2, `the intake answered after ${Date.now() - started} ms`);
+    assert.equal((await askedAfter(PROMOTE_TIMEOUT_MS + 300)).length, 1);
+    assert.equal(failures.length, 1);
+  });
 });
