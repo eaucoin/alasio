@@ -90,6 +90,28 @@ export async function layerCacheBytes(node: string): Promise<number | null> {
 }
 
 /**
+ * Spike: the pressure stall time, in µs, of the pod `uid`'s cgroup since it was made (cpu, io and memory, some and full),
+ * and its CPU time, as its cgroup counts them; and, with no `uid`, the node's (/proc/pressure).
+ */
+export async function pressure(node: string, uid?: string): Promise<Record<string, number>> {
+  const printed = await onNode(node, uid === undefined
+    ? `for r in cpu io memory; do sed "s/^/$r /" /proc/pressure/$r; done`
+    : [
+      `dir=$(find /sys/fs/cgroup -maxdepth 6 -type d \\( -name '*pod${uid}*' -o -name '*pod${uid.replaceAll("-", "_")}*' \\) | head -n 1)`,
+      `[ -n "$dir" ] || exit 0`,
+      `for r in cpu io memory; do sed "s/^/$r /" "$dir/$r.pressure"; done`,
+      `echo "cpu usage total=$(sed -n 's/^usage_usec //p' "$dir/cpu.stat")"`,
+    ].join("; "));
+  const said: Record<string, number> = {};
+  for (const line of printed.split("\n")) {
+    const [resource, kind, ...fields] = line.trim().split(/\s+/u);
+    const total = fields.find((field) => field.startsWith("total="));
+    if (resource && kind && total) said[`${resource}_${kind}_us`] = Number(total.slice(6));
+  }
+  return said;
+}
+
+/**
  * The bytes that moved between the node agents' network and the store, as counted by
  * the rules countStore puts in the agent's network namespace on `node`: sent to it and received
  * from it, all the agent's clients of the bucket together (its uploads, its proxy of the restores'
