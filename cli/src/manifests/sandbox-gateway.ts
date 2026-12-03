@@ -360,6 +360,7 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     storeFromNodes: nodesAdmittedToStore(config) ? { namespace: NAMESPACE, name: STORE_FROM_NODES_POLICY, storeLabels: selectorLabels("seaweedfs") } : null,
     // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
     room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor") },
+    promote: config.sessions.promote,
   };
 }
 
@@ -392,11 +393,18 @@ export const GATEWAY_USER = `system:serviceaccount:${NAMESPACE}:${GATEWAY}`;
 /**
  * The gateway's identity: its ServiceAccount, the node agents it finds, the branch
  * environments it finds, and the nodes it reads whether a restore's pod may be scheduled onto;
- * what it may do in each environment's pools is sandboxPoolObjects'.
+ * where chats' sessions are promoted, every namespace's pods it lists by their node, as it reads
+ * whether a node has room for a promote's (src/gateway/promotes.ts); what it may do in each
+ * environment's pools is sandboxPoolObjects'.
  */
-function gatewayIdentity(): KubernetesObject[] {
+function gatewayIdentity(config: InstallConfig): KubernetesObject[] {
   const nodes = { name: `${GATEWAY}-nodes`, labels: labels(GATEWAY_COMPONENT) };
-  const nodesRole: V1ClusterRole = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: nodes, rules: [{ apiGroups: [""], resources: ["nodes"], verbs: ["get"] }] };
+  const nodesRole: V1ClusterRole = {
+    apiVersion: "rbac.authorization.k8s.io/v1",
+    kind: "ClusterRole",
+    metadata: nodes,
+    rules: [{ apiGroups: [""], resources: ["nodes"], verbs: ["get"] }, ...(config.sessions.promote ? [{ apiGroups: [""], resources: ["pods"], verbs: ["list"] }] : [])],
+  };
   const nodesBinding: V1ClusterRoleBinding = {
     apiVersion: "rbac.authorization.k8s.io/v1",
     kind: "ClusterRoleBinding",
@@ -941,7 +949,7 @@ export function sandboxServiceObjects(config: InstallConfig, carried: Carried): 
   const mount = workspaceMount(config, carried.mountServices);
   const pools = poolsOf(config, MAIN_ENVIRONMENT);
   return [
-    ...gatewayIdentity(),
+    ...gatewayIdentity(config),
     ...roomKeeper(),
     // Where restores read the bundled store from the nodes' networks, what lets it admit them.
     ...(nodesAdmittedToStore(config) ? storeAdmitter() : []),

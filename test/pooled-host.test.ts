@@ -335,10 +335,11 @@ test("a turn's reservation binds its conversation's harness ahead, asked again w
 
 /**
  * A session conversation's turn, reserved then started, its harness's pool slow to bind it (a
- * BIND_RETRY), on a host binding sessions ahead or not, of the chat `chatId`: what the turn's
- * session was asked, in order, and when; when the reservation was asked and made; and the turn's bayma.
+ * BIND_RETRY), on a host binding sessions ahead or not, and telling the gateway which session each
+ * chat's turn ran in or not, of the chat `chatId`: what the turn's session was asked, in order, and
+ * when; when the reservation was asked and made; and the turn's bayma.
  */
-async function sessionTurn(chatId: string, bindSessionAhead: boolean) {
+async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessions = false) {
   const store = await testStore();
   const conversationId = await run(store.upsertConversation({ chatId, user: { id: Number(chatId) } }));
   await run(store.setActiveHarness(conversationId, CODEX_HARNESS));
@@ -355,8 +356,9 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean) {
       const sessions = {
         bindSession: (volumeId: string) => Effect.andThen(Effect.sync(() => void steps.push([`bind ${volumeId}`, Date.now()])), Effect.sleep(300)).pipe(Effect.andThen(Effect.sync(() => void steps.push([`bound ${volumeId}`, Date.now()])))),
         ensureSession: (volumeId: string, held: { readonly binding: string }) => Effect.sync(() => (steps.push([`endpoint ${volumeId} ${held.binding}`, Date.now()]), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })),
+        hint: (volumeId: string, chat: string) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}`, Date.now()])),
       } as unknown as SessionSandboxes["Service"];
-      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead }).pipe(
+      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead, hintSessions }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
       const epoch = await run(store.claimTurn({ conversationId, chatId, messageId: "1", sessionId: null, harness: CODEX_HARNESS, prompt: "go" }));
@@ -385,6 +387,14 @@ test("a session conversation's session is bound as its harness is reserved, besi
   assert.ok(bindAt - asked < 500, `the session's bind began ${bindAt - asked} ms after the reservation`);
   assert.ok(boundAt < reservedAt - 1_000, `the session was bound ${reservedAt - boundAt} ms before the harness`);
   assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer session-fs-abc123" } }, notice: null });
+});
+
+test("a Telegram chat's turn in a session tells the gateway which session it ran in, for its promotes, where sessions are promoted; none where they are not, as by default", async () => {
+  const { steps } = await sessionTurn("50", false, true);
+  await eventually("the turn's hint", () => steps.find(([step]) => step === "hint fs-abc123 of 50"), { seen: () => steps.map(([step]) => step) });
+  assert.deepEqual(steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", "hint fs-abc123 of 50"]);
+  const plain = await sessionTurn("51", false);
+  assert.deepEqual(plain.steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
 });
 
 test("a session conversation's session is bound only as its turn starts where sessions are not bound ahead, as by default", async () => {

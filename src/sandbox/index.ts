@@ -152,6 +152,8 @@ export class SessionSandboxes extends Context.Service<SessionSandboxes, {
    * ensureSession finds it bound.
    */
   readonly bindSession: (volumeId: string) => Effect.Effect<void, SessionError>;
+  /** Tells the gateway that the chat `chat`'s turn ran in the session, for it to promote the session ahead of the chat's next turn (../gateway/promotes.ts). */
+  readonly hint: (volumeId: string, chat: string) => Effect.Effect<void, SessionError>;
   /** A file from the session, at `path` as it sees it (filesPath), of `maxBytes` at most: `{ bytes }`, or `{ note }` saying why not. */
   readonly readFile: (volumeId: string, path: string, maxBytes: number) => Effect.Effect<FileRead, SessionFileError>;
   /** Writes `bytes` into the session's file at `path` as it sees it (filesPath), its directories made. */
@@ -228,6 +230,12 @@ export function makeSessionSandboxes({ workspaces, environment: own, stateDir, n
       }).pipe(withLogScope("sandbox")),
 
     bindSession: (volumeId) => Effect.suspend(() => bound(assertValidVolumeId(volumeId))).pipe(Effect.asVoid, withLogScope("sandbox")),
+
+    hint: (volumeId, chat) =>
+      Effect.gen(function*() {
+        const id = assertValidVolumeId(volumeId);
+        yield* workspaces.hint(id, yield* modeOf(id), chat);
+      }).pipe(withLogScope("sandbox")),
 
     readFile: (volumeId, path, maxBytes) => {
       const named = filesPath(path);

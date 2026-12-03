@@ -14,10 +14,10 @@
  * pools' refusals by the sandbox pods' policy are counted every REFUSALS_MS (./refusals.ts);
  * what of main's snapshots no workspace has a use for is collected every COLLECT_MS
  * (./snapshots.ts collect); the platform's pods waiting for room on the node their claims hold
- * them to are given it every ROOM_MS (./room.ts); and, where restores read the bundled store from
- * the nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
- * (./store-admission.ts).
- * What stops it is logged.
+ * them to are given it every ROOM_MS (./room.ts); where restores read the bundled store from the
+ * nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
+ * (./store-admission.ts); and, where its configuration says so, chats' sessions are promoted
+ * ahead of their turns as the webhook intake asks (./promotes.ts). What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
@@ -47,10 +47,12 @@ import {
   GATEWAY_CONFIG_VARIABLE,
   GatewayConfig,
   heldToHarness,
+  promoteToken,
 } from "./names.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
 import { makeRoomKeeper, ROOM_MS } from "./room.ts";
+import { makePromotes, memoryRequestOf } from "./promotes.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 import { keepNodesAdmitted } from "./store-admission.ts";
 
@@ -117,6 +119,17 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       agents,
       binder,
     );
+    // Chats' sessions promoted ahead of their turns, where the installation promotes them (./promotes.ts).
+    const promotes = config.promote
+      ? yield* makePromotes({
+        environments,
+        sessions,
+        binder,
+        agents,
+        token: promoteToken(callerKey),
+        requestBytes: (mode) => memoryRequestOf((config.snapshots?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec),
+      })
+      : null;
     // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).
     const folders = config.folders
       ? yield* makeFolders({
@@ -217,13 +230,16 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       podPort: config.podPort,
       poolOf: (key, options) =>
         folders && folderOfKey(key) ? folders.place(key, options) : conversationOfHarnessKey(key) ? harnesses.place(key, options) : sessions.place(key, options),
-      // The folder instances' listing, where there are folder instances; the rest, the sessions'.
+      // The folder instances' listing, where there are folder instances; chats' hints, where sessions are promoted; the rest, the sessions'.
       operate: (claims, operation) =>
         folders && /^\/folders(\/|$)/u.test(operation.path)
           ? folders.operate(claims, operation)
           : /^\/harnesses(\/|$)/u.test(operation.path)
           ? harnesses.operate(claims, operation)
+          : promotes && /^\/hints(\/|$)/u.test(operation.path)
+          ? promotes.operate(claims, operation)
           : sessions.operate(claims, operation),
+      ...(promotes ? { promote: promotes.promote } : {}),
       routeHeld: live.holds,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),

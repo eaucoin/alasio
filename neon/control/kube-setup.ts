@@ -26,6 +26,7 @@ import { Cause, Effect, Exit } from "effect";
 
 import { environmentKey } from "../../src/binder/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
+import { promoteToken } from "../../src/gateway/names.ts";
 import { poolLoginKey } from "../../src/harness/names.ts";
 import { makeS3Bucket, type S3Bucket, S3Error } from "../../src/node-agent/s3.ts";
 
@@ -107,6 +108,8 @@ export interface SecretNames {
   logPrincipals: Record<LogPrincipal, string>;
   /** The webhook intake's certificate and key. */
   webhookTls: string;
+  /** The webhook intake's token for the sandbox gateway's promotes, of the gateway's caller key (promoteToken). */
+  webhookPromote: string;
 }
 
 /** Workspace storage, as the setup makes its Secrets. */
@@ -225,6 +228,7 @@ export function secretNames(prefix: string): SecretNames {
     logAccess: `${prefix}-log-access`,
     logPrincipals: Object.fromEntries(LOG_PRINCIPALS.map((principal) => [principal, `${prefix}-log-${principal}`])) as Record<LogPrincipal, string>,
     webhookTls: `${prefix}-webhook-tls`,
+    webhookPromote: `${prefix}-webhook-promote`,
   };
 }
 
@@ -382,6 +386,8 @@ export function renderSecrets({ secrets, privateKeyPem, publicKeyPem, config, we
   // main's alasio's key to it, its own of the gateway's caller key, which signs main's sessions' tokens alone; a branch's is `alasio branch create`'s to write.
   const mainCallerKey = environmentKey(Buffer.from(secrets.gatewayCallerKey), MAIN_ENVIRONMENT_NAME).toString();
   rendered[names.sessionsCaller] = { "caller-key": mainCallerKey };
+  // The webhook intake's, which promotes chats' sessions with it, and reaches nothing else of the gateway's.
+  rendered[names.webhookPromote] = { token: promoteToken(Buffer.from(secrets.gatewayCallerKey)) };
   // main's relay of its Codex login's: the key of its turns' tokens alone, which signs none of its sessions'.
   rendered[names.codexLoginKey] = { key: poolLoginKey(Buffer.from(mainCallerKey)).toString("hex") };
   if (!config.external) {

@@ -4,7 +4,7 @@
  * configuration file. Free of anything but Effect's Schema and Node's own, so the command
  * line, which renders them, takes it without either.
  */
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { posix } from "node:path";
 
 import type { V1Container, V1PodSpec } from "@kubernetes/client-node";
@@ -34,6 +34,14 @@ export const ALASIO_GATEWAY_ENVIRONMENT_VARIABLE = "ALASIO_GATEWAY_ENVIRONMENT";
 export const ALASIO_GATEWAY_CALLER_KEY_VARIABLE = "ALASIO_GATEWAY_CALLER_KEY";
 /** The variable that says the gateway serves alasio's folder workspaces' instances too: "1" where it does. */
 export const ALASIO_GATEWAY_FOLDERS_VARIABLE = "ALASIO_GATEWAY_FOLDERS";
+/** The variable that says alasio tells the gateway which session each chat's turn ran in, for its promotes (./promotes.ts): "1" where it does. */
+export const ALASIO_GATEWAY_HINTS_VARIABLE = "ALASIO_GATEWAY_HINTS";
+
+/**
+ * The token the webhook intake promotes chats' sessions with (./promotes.ts), of the gateway's caller key: one of its own,
+ * which signs no caller's token, so the intake, which the internet reaches, can reach nothing of the gateway's but a promote.
+ */
+export const promoteToken = (callerKey: Buffer): string => createHmac("sha256", callerKey).update("alasio promotes").digest("hex");
 
 /** The variables of the receiver's port, and of main's sessions' namespace, beside which it takes branch environments' bindings. */
 export const RECEIVER_PORT_VARIABLE = "RECEIVER_PORT";
@@ -255,6 +263,8 @@ export const GatewayConfig = Schema.Struct({
   quotaBytes: Schema.Number,
   /** How main's sessions are snapshotted; none where they are not. */
   snapshots: Schema.NullOr(GatewaySnapshots),
+  /** Whether a chat's session is promoted, restored ahead of its turn as its message reaches the webhook intake (./promotes.ts). */
+  promote: Schema.Boolean,
   /** Each pool's name, by its sessions' internet. */
   pools: Schema.Struct({ none: Schema.String, full: Schema.String }),
   /** Where the node agents are, and the gateway's release, whose agents alone restore (../sandbox/node-agents.ts). */
