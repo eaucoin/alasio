@@ -171,6 +171,8 @@ CRICTL=${CRICTL:-k3s crictl}
 HEAD_BYTES=8192
 STOP_WAIT_SECONDS=${STOP_WAIT_SECONDS:-600}
 POLL_SECONDS=${POLL_SECONDS:-5}
+# How long the store's shell is given to answer, at most: its lock waits while another shell holds it.
+STORE_SHELL_SECONDS=${STORE_SHELL_SECONDS:-120}
 # The store's parts, by their StatefulSets, in the order they are stopped: what writes to the others first. The filers keep no volume.
 STORE_PARTS="alasio-seaweedfs-filer alasio-seaweedfs-volume alasio-seaweedfs-master alasio-seaweedfs-filer-store"
 # Their pods' components, as a selector's set.
@@ -210,13 +212,17 @@ gone() {
 # The filesystem the path '$1' is on, by where it is mounted.
 mounted_at() { df --output=target "$1" | tail -n 1; }
 # Runs the store's shell commands '$1', locked, in a gateway's buckets container, as its own shell reaches the masters and the
-# filers; fails where it cannot, or the shell says an error.
+# filers; fails where it cannot, the shell says an error, or it does not answer within STORE_SHELL_SECONDS, which it says.
 store_shell() {
-  local made reach said
+  local made reach said status
   made=$(kubectl -n "$NS" get deployment "$GATEWAYS" -o jsonpath='{.spec.template.spec.containers[?(@.name=="buckets")].command[2]}') || return 1
   reach=$(printf '%s\n' "$made" | grep -o -- '-master=[^ ]* -filer=[^ ;]*' | head -n 1)
   [ -n "$reach" ] || return 1
-  said=$(printf 'lock\n%s\nunlock\n' "$1" | kubectl -n "$NS" exec -i "deployment/$GATEWAYS" -c buckets -- sh -c "weed shell $reach" 2>&1) || return 1
+  said=$(printf 'lock\n%s\nunlock\n' "$1" | timeout "$STORE_SHELL_SECONDS" kubectl -n "$NS" exec -i "deployment/$GATEWAYS" -c buckets -- sh -c "weed shell $reach" 2>&1) || {
+    status=$?
+    [ "$status" != 124 ] || say "the store's shell did not answer within $STORE_SHELL_SECONDS s ($1), as its lock may be held by another shell"
+    return 1
+  }
   ! printf '%s\n' "$said" | grep -qi 'error'
 }
 # Each claim of the store's parts that keep a volume, and the directory of this machine it is, '<claim>\t<directory>' a line:
@@ -431,17 +437,23 @@ store_vacuum_paused_after() {
 # upgrade, which ends it once it is through. Masters it does not roll keep the pause they have. Told to end, it looks no more,
 # but a pause it has begun is ended, and said, first: bash runs its TERM trap only once the command it runs then has ended.
 store_vacuum_watched() {
-  local waited=0 ended= before rolled current count updated ready
+  local waited=0 ended= before rolled current count updated ready said
   trap 'ended=1' TERM
   before=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}' 2>/dev/null || true)
   while [ -z "$ended" ] && [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
     # Its revision to roll to, the one it runs, its count, and those updated and ready.
     # kubectl ends its jsonpath with no newline, so read says it met the end: what it read is kept all the same.
     IFS=/ read -r rolled current count updated ready < <(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true) || true
-    if [ -z "$ended" ] && [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ] &&
-      store_vacuum_pause 2>/dev/null; then
-      log "the object store's compaction paused on $(seaweedfs_of "$(store_image)") as the upgrade rolled its masters, while it runs on"
-      return 0
+    if [ -z "$ended" ] && [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ]; then
+      if said=$(store_vacuum_pause 2>&1); then
+        log "the object store's compaction paused on $(seaweedfs_of "$(store_image)") as the upgrade rolled its masters, while it runs on"
+        return 0
+      fi
+      # A shell that did not answer said, as it held the watch, and the cut-over's end with it, that long; other failures are
+      # looked at again.
+      case "$said" in
+        *"did not answer within"*) log "the object store's compaction is not paused yet as the upgrade rolled its masters: ${said%%$'\n'*}; it is paused once the upgrade is through, if not before" ;;
+      esac
     fi
     # The wait between two looks, which being told to end cuts short.
     sleep "$POLL_SECONDS" &
@@ -457,7 +469,6 @@ store_vacuum_unwatched() {
   wait "$watcher" 2>/dev/null || true
   watcher=
 }
-
 # The store's compaction paused (volume.vacuum.disable), and the ConfigMap told from when, which `alasio status` reads it by;
 # saying which failed. As the cut-over pauses it, and pause.sh again, where a master started anew has forgotten it.
 store_vacuum_pause() {
@@ -485,7 +496,7 @@ store_snapshot_scripts() {
       printf '#!/usr/bin/env bash\n'
       printf '# %s\n' "Written by the cut-over from 10.0.28 (upgrades/from-10.0.28.sh), which says what it does: run as root on the host, kubectl reaching the cluster."
       printf 'set -euo pipefail\n'
-      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP STORE_IMAGE RELEASE_BEFORE GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS
+      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP STORE_IMAGE RELEASE_BEFORE GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS STORE_SHELL_SECONDS
       declare -f say refuse seaweedfs_of store_restore_ended store_shell store_vacuum_pause store_vacuum_paused_again store_stopped_parts store_ready store_restore store_snapshot_delete
       printf '%s "$(dirname "$(readlink -f "$0")")" "$@"\n' "$run"
     } >"$STORE_SNAPSHOT/$name.sh"

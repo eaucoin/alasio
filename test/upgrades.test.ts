@@ -100,6 +100,8 @@ function machine() {
   const configMapsFail = join(root, "config-maps-fail");
   const patchHold = join(root, "patch-hold");
   const patchHeld = join(root, "patch-held");
+  const shellHang = join(root, "shell-hang");
+  const shellHung = join(root, "shell-hung");
   const changes = join(root, "changes");
   const masterImage = join(root, "master-image");
   const masterRevision = join(root, "master-revision");
@@ -147,6 +149,8 @@ case "$*" in
   "-n alasio get deployment alasio-seaweedfs -o jsonpath={.spec.template.spec.containers[?(@.name==\\"buckets\\")].command[2]}")
     printf '%s' 'shell() { printf "%s\\n" "$1" | weed shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888; }' ;;
   "-n alasio exec -i deployment/alasio-seaweedfs -c buckets -- sh -c weed shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888")
+    # The first shell once the test's hang is there answers nothing, as one waiting on a lock another holds, said by its mkdir.
+    if [ -e '${shellHang}' ] && mkdir '${shellHung}' 2>/dev/null; then exec sleep 60; fi
     cat >>'${shell}'; [ ! -e '${shellFails}' ] || echo "error: the shell fails, as the test asks" ;;
   "-n alasio get configmap ${STORE_SNAPSHOT_CONFIGMAP} -o jsonpath={.data.path} --ignore-not-found") cat '${named}' 2>/dev/null || true ;;
   "-n alasio patch configmap ${STORE_SNAPSHOT_CONFIGMAP} --type merge -p "*)
@@ -297,6 +301,9 @@ esac
     /** Holds the ConfigMap's next patch a second once this file is there, saying it is held by `patchHeldDirectory`. */
     patchHoldFile: patchHold,
     patchHeldDirectory: patchHeld,
+    /** Has the store's next shell answer nothing, for a minute, once this file is there, saying it hangs by `shellHungDirectory`. */
+    shellHangFile: shellHang,
+    shellHungDirectory: shellHung,
     /** Makes the scale of the StatefulSet `part` fail, or, given none, every one's succeed. */
     scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
     /** Makes the owner's group another account's too. */
@@ -814,6 +821,27 @@ test("the cut-over whose upgrade ends as the masters' compaction is being paused
     assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as the upgrade rolled its masters, while it runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
     assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 3);
     assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 2);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over whose watch of the masters meets a store's shell that does not answer gives it up within its bound, says so, and goes on past the upgrade", () => {
+  const at = machine();
+  try {
+    at.store();
+    at.shell();
+    // An upgrade that rolls the masters, and ends as soon as the watch beside it is waiting on a shell that answers nothing.
+    const upgrade = `: >'${at.shellHangFile}'; sleep 1.5; printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; echo second >'${at.masterRevisionFile}'; for i in $(seq 200); do [ -d '${at.shellHungDirectory}' ] && exit 0; sleep 0.05; done; exit 1`;
+    const began = Date.now();
+    const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1", STORE_SHELL_SECONDS: "2" });
+    assert.equal(run.code, 0, run.said);
+    // Its shell given up after 2 s, not the minute it would wait.
+    assert.ok(Date.now() - began < 20_000, `the cut-over took ${Date.now() - began} ms`);
+    assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction is not paused yet as the upgrade rolled its masters: the store's shell did not answer within 2 s \(volume\.vacuum\.disable\), as its lock may be held by another shell; it is paused once the upgrade is through, if not before\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    // Paused as the snapshot was taken and once the upgrade was through, the ConfigMap told of the second alone.
+    assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 2);
+    assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 1);
   } finally {
     at.remove();
   }
