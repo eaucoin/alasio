@@ -4,7 +4,7 @@ import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { before, test } from "node:test";
+import { afterEach, before, test } from "node:test";
 
 import { CoreV1Api, KubeConfig, type V1Deployment, type V1Node, type V1Pod, type V1PodSpec, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect";
@@ -252,15 +252,21 @@ const options = (env: SessionsEnvironment & { template?: V1PodTemplateSpec }, po
   bindingKey,
 });
 
-/** The gateway's sessions and its Binder, on clients of their own. */
+/** The scopes of the sessions the running test made, each closed as the test ends. */
+const sessionScopes: Scope.Closeable[] = [];
+
+afterEach(() => Effect.runPromise(Effect.forEach(sessionScopes.splice(0), (scope) => Scope.close(scope, Exit.void), { discard: true })));
+
 /**
- * The gateway's sessions of `opts`, on `nodeAgents`, what they run in the background running for as long as the test's
- * process, their KubeClient as `kubeOf` makes it of the API server's.
+ * The gateway's sessions of `opts`, on `nodeAgents`, and its Binder, on clients of their own, what the sessions run in the
+ * background running until the test ends, their KubeClient as `kubeOf` makes it of the API server's.
  */
 const sessionsOf = (opts: SessionsOptions, nodeAgents: NodeAgents, kubeOf: (kube: KubeClient["Service"]) => KubeClient["Service"] = (kube) => kube) =>
   Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
-    return { binder, sessions: yield* makeSessions(opts, nodeAgents, binder).pipe(Scope.provide(yield* Scope.make()), Effect.updateService(KubeClient, kubeOf)) };
+    const scope = yield* Scope.make();
+    sessionScopes.push(scope);
+    return { binder, sessions: yield* makeSessions(opts, nodeAgents, binder).pipe(Scope.provide(scope), Effect.updateService(KubeClient, kubeOf)) };
   }), Layer.provideMerge(Binder.layer({ waitMs: 5_000 }), Layer.fresh(KubeClient.layer))));
 
 test("a session's workspace is placed in its environment's pool of its internet, and readied by its node's agent attaching it with its binding's token", async () => {
