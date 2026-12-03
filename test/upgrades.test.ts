@@ -252,7 +252,10 @@ esac
       child.stderr?.on("data", (chunk: Buffer) => (said += chunk.toString()));
       child.stdio[3]?.on("data", (chunk: Buffer) => (traced += chunk.toString()));
       const closed = once(child, "close").then(() => true);
-      const ended = await Promise.race([closed, new Promise<false>((resolve) => setTimeout(() => resolve(false), 60_000))]);
+      // Its minute's bound cleared as it ends, holding the test's process open no longer.
+      let bound: NodeJS.Timeout | undefined;
+      const ended = await Promise.race([closed, new Promise<false>((resolve) => (bound = setTimeout(() => resolve(false), 60_000)))]);
+      clearTimeout(bound);
       const exited = child.exitCode;
       if (!ended) child.kill("SIGKILL");
       assert.ok(ended, `the cut-over ${exited === null ? "ran on" : `exited with ${exited}, its output held open,`} past a minute, its last steps:\n${traced.split("\n").slice(-30).join("\n")}\nhaving said:\n${said}`);
