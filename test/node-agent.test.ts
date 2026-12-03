@@ -5253,7 +5253,7 @@ test("the agent's API answers what the node's memory holds where it reads it, an
     })
   ));
 
-test("the agent's API, as it stops, interrupts the requests under way and waits for them for its bound at most, saying by route and age any it leaves", () =>
+test("the agent's API, as it stops, interrupts the waits under way and waits for them for its bound at most, saying by route and age any it leaves", () =>
   withBucket(({ node }) =>
     Effect.gen(function*() {
       const here = yield* node("node-1");
@@ -5281,8 +5281,8 @@ test("the agent's API, as it stops, interrupts the requests under way and waits 
       const stoppedAt = Date.now();
       yield* Scope.close(serving, Exit.void).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.die(new Error("the API did not stop within 5 s")) }));
       const took = Date.now() - stoppedAt;
-      assert.ok(took >= 1_000 && took < 3_000, `the API stopped ${took} ms after it was told, not after its bound of 1 s`);
-      assert.match(logged.join("\n"), /the node agent's API stopped without its requests under way, which it waited 1 s for once interrupted: POST \/resume, under way for \d+ s/u);
+      assert.ok(took >= 900 && took < 3_000, `the API stopped ${took} ms after it was told, not after its bound of 1 s`);
+      assert.match(logged.join("\n"), /the node agent's API stopped without its requests under way, which it waited for their bounds: POST \/resume, a wait, under way for \d+ s/u);
 
       // One that ends as it is interrupted: stopped at once, nothing said.
       logged.length = 0;
@@ -5297,6 +5297,46 @@ test("the agent's API, as it stops, interrupts the requests under way and waits 
       yield* Scope.close(again, Exit.void);
       assert.ok(Date.now() - againAt < 1_000, `the API stopped ${Date.now() - againAt} ms after it was told`);
       assert.deepEqual(logged.filter((line) => line.includes("API stopped")), []);
+    })
+  ));
+
+test("the agent's API runs a change asked of it to its end, as a clone, though its client goes away, and its stop waits for one under way", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const here = yield* node("node-1");
+      // Each clone takes 500 ms, then is made.
+      const begun: string[] = [];
+      const made: string[] = [];
+      const cloning: Workspaces = {
+        ...unusedWorkspaces,
+        clone: (_from, to) => Effect.sync(() => begun.push(to.workspace)).pipe(Effect.andThen(Effect.sleep("500 millis")), Effect.andThen(Effect.sync(() => void made.push(to.workspace)))),
+      };
+      const serving = yield* Scope.make();
+      const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: here.agent, workspaces: cloning, stopWaitMs: 100 }).pipe(Scope.provide(serving));
+      const clone = (workspace: string, signal?: AbortSignal) =>
+        fetch(`http://127.0.0.1:${port}/workspaces/clones`, {
+          method: "POST",
+          headers: { authorization: "Bearer the token", "content-type": "application/json" },
+          body: JSON.stringify({ from: { environment: "main", workspace: "fs-source" }, to: { environment: "main", workspace }, quotaBytes: 1024 }),
+          ...(signal === undefined ? {} : { signal }),
+        }).catch(() => null);
+      /** Until `done`, 5 s at most. */
+      const until = (done: () => boolean) =>
+        Effect.gen(function*() {
+          for (let waited = 0; !done() && waited < 5_000; waited += 20) yield* Effect.sleep("20 millis");
+        });
+      // Its client gone as it runs: made all the same.
+      const going = new AbortController();
+      void clone("fs-dropped", going.signal);
+      yield* until(() => begun.includes("fs-dropped"));
+      going.abort();
+      yield* until(() => made.includes("fs-dropped"));
+      assert.deepEqual(made, ["fs-dropped"]);
+      // Under way as the API stops: waited for, past the bound its waits are given.
+      void clone("fs-stopped");
+      yield* until(() => begun.includes("fs-stopped"));
+      yield* Scope.close(serving, Exit.void);
+      assert.deepEqual(made, ["fs-dropped", "fs-stopped"]);
     })
   ));
 

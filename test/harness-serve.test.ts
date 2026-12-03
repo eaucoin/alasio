@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { test } from "node:test";
 
-import { Effect, Exit, Scope } from "effect";
+import { Effect, Exit, Option, Scope } from "effect";
 
 import { HarnessHost } from "../src/harness/host.ts";
 import type { TurnResult } from "../src/harness/index.ts";
@@ -148,4 +148,27 @@ test("a call whose work never ends is interrupted as the host stops, which waits
   assert.ok(stopped, "the host did not stop within 5 s");
   assert.ok(Date.now() - stoppedAt < 3_000, `the host stopped ${Date.now() - stoppedAt} ms after it was told`);
   await call;
+});
+
+test("a call that changes something, as a steer, runs to its end though its caller goes away", { timeout: 30_000 }, async () => {
+  let begun: () => void = () => {};
+  const asked = new Promise<void>((resolve) => (begun = resolve));
+  const steered: string[] = [];
+  const host = HarnessHost.of({
+    ...slowHost(0, { count: 0 }),
+    steer: (_conversationId, prompt) => Effect.sync(() => begun()).pipe(Effect.andThen(Effect.sleep("500 millis")), Effect.andThen(Effect.sync(() => steered.push(prompt))), Effect.as(Option.some(true))),
+  });
+  await serving(host, 100, async (port) => {
+    const going = new AbortController();
+    void fetch(`http://127.0.0.1:${port}${HOST_PATHS.steer}`, {
+      method: "POST",
+      headers: { authorization: "Bearer host-token", "content-type": "application/json" },
+      body: JSON.stringify({ conversationId: CONVERSATION, prompt: "this way", fileIds: [] }),
+      signal: going.signal,
+    }).catch(() => null);
+    await asked;
+    going.abort();
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.deepEqual(steered, ["this way"]);
+  });
 });

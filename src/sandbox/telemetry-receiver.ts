@@ -29,7 +29,7 @@ import type { Attributes } from "@opentelemetry/api";
 import { Clock, Effect, Option, Ref, Schema, type Scope, Stream } from "effect";
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
+import { HTTP_STOP_WAIT_MS, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken } from "../shared/tokens.ts";
 import type { Signal } from "../telemetry/config.ts";
@@ -295,7 +295,8 @@ export const serveTelemetryReceiver = Effect.fnUntraced(function*({
 
   const handle = Effect.suspend(() => {
     const held = holding();
-    // Interruptible, as every request is (../shared/http-serve.ts): its sender going away ends its forward too.
+    // Interruptible, as every request of the receiver's waits (../shared/http-serve.ts): its sender going away ends its
+    // forward too.
     return receive(held).pipe(Effect.ensuring(Effect.sync(held.release)));
   }).pipe(
     Effect.catchTag("HttpServerError", (error) => failed(error.message)),
@@ -303,7 +304,9 @@ export const serveTelemetryReceiver = Effect.fnUntraced(function*({
     withLogScope("sandbox-telemetry-receiver"),
   );
 
-  const served = yield* serveInterruptibly(handle, {
+  // Every request a forward of a session's telemetry, which its sender sends again where it was not taken: one that
+  // waits, ended as its sender goes away or the receiver stops (../shared/http-serve.ts).
+  const served = yield* serveBounded(handle, {
     server: () => {
       const server = createServer();
       server.requestTimeout = REQUEST_TIMEOUT_MS;
@@ -312,6 +315,7 @@ export const serveTelemetryReceiver = Effect.fnUntraced(function*({
     port,
     host,
     name: "the sandbox telemetry receiver",
+    kindOf: () => WAITS,
     stopWaitMs,
   });
   return {

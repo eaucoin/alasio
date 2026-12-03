@@ -155,10 +155,12 @@
  * A manifest is ./agent.ts Manifest.
  *
  * An agent that stops serves on until no restore reads the bucket through it (./store-proxy.ts
- * drained), as a resumed sandbox reads the rest of its pages there, then lets the checkpoints,
- * prepares and copies it runs end (./operations.ts). Its API interrupts the requests under way
- * and waits HTTP_STOP_WAIT_MS at most for them: one still under way then is said and left
- * (../shared/http-serve.ts).
+ * drained), as a resumed sandbox reads the rest of its pages there, then lets the checkpoints
+ * and prepares it runs end (./operations.ts). Its API interrupts the reads and waits under way
+ * at once, a resume among them, and lets each change under way, a copy or a clone among them,
+ * run to its end within its bound, as the gateway waits for it (requestKind): one still under
+ * way past its bound is said and left (../shared/http-serve.ts). A client that goes interrupts
+ * its read or wait, and leaves its change to end.
  */
 import { createServer } from "node:http";
 
@@ -167,7 +169,7 @@ import { Cause, Config, Deferred, Effect, Option, Redacted, Schedule, Schema, ty
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { INITIAL_EVENTS_END, type KubeApiError, KubeClient } from "../kube/client.ts";
-import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
+import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
 import {
@@ -209,6 +211,7 @@ import {
   NODE_AGENT_PORT,
   NODE_AGENT_TOKEN_VARIABLE,
   ONE_PASS_SAVES_VARIABLE,
+  OPERATION_LIMIT_SECONDS,
   POD_IP_VARIABLE,
   RUNSC_ROOT,
   GVISOR_RELEASE_VARIABLE,
@@ -386,6 +389,24 @@ const workspaceOf = ([, environment = "", workspace = ""]: RegExpExecArray): Eff
   Schema.decodeUnknownEffect(WorkspaceRef)({ environment: decodeURIComponent(environment), workspace: decodeURIComponent(workspace) }).pipe(
     Effect.mapError((error) => new BadRequest({ message: error.message })),
   );
+
+/** The most a change asked of the API takes but those below: as long as the gateway waits for one (../sandbox/node-agents.ts SHORT_CALL). */
+export const CHANGE_BOUND_MS = 30_000;
+
+/** The changes asked of the API that take as long as an operation may (OPERATION_LIMIT_SECONDS), as the gateway waits for them. */
+const LONG_CHANGES = new Set(["/copies", "/collect", "/standby/restore", "/workspaces/clones"]);
+
+/**
+ * What a request of the API is (../shared/http-serve.ts): its reads, its waits for how an
+ * operation stands, the calls that start an operation and wait for it (whose work runs in the
+ * agent's scope, not the request's), and a resume, which waits for its pod, can be interrupted;
+ * every other changes something on the node, and runs to its end within its bound.
+ */
+export const requestKind = (method: string, url: string): RequestKind => {
+  if (method === "GET") return WAITS;
+  if (method === "POST" && (url === "/resume" || url === "/prepare" || url === "/checkpoints")) return WAITS;
+  return changes(LONG_CHANGES.has(url) ? OPERATION_LIMIT_SECONDS * 1000 : CHANGE_BOUND_MS);
+};
 
 /** Serves the agent's API, as the module says, until the scope closes: the port it listens on, once it does. */
 export const serveNodeAgent = Effect.fnUntraced(function*({
@@ -581,13 +602,14 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
     withLogScope("node-agent"),
   );
 
-  // Each request interruptible, its stop bounded (../shared/http-serve.ts); before it interrupts them, what is held
-  // for a change is refused at once.
-  return yield* serveInterruptibly(handle, {
+  // Its waits interruptible, its changes run to their end, its stop bounded (../shared/http-serve.ts); before it
+  // interrupts the waits, what is held for a change is refused at once.
+  return yield* serveBounded(handle, {
     server: () => createServer(),
     port,
     host,
     name: "the node agent's API",
+    kindOf: requestKind,
     stopWaitMs,
     stopping: Deferred.succeed(stopping, undefined).pipe(Effect.asVoid),
   });

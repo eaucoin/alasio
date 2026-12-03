@@ -731,11 +731,23 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
         if (!(yield* there(source))) return yield* refused(404, `there is no workspace ${from.environment}/${from.workspace}`);
         if (yield* there(join(destination, ".."))) return yield* refused(409, `there is a workspace ${to.environment}/${to.workspace} already`);
         yield* onMount(`${to.environment}/${to.workspace} could not be made`, () => mkdir(join(destination, ".."), { recursive: true }));
-        yield* command.clone(source, destination);
-        yield* command.setQuota(quotaPath(to), quotaBytes);
-        yield* recordQuotaSet(to, destination);
-        // The usage the quota is set with, counted as the clone's tree was attached, may be off what the tree holds.
-        yield* repairQuota(command, to);
+        // Made whole or not at all: a clone that fails, or is interrupted, once its target is begun removes what it made of
+        // it, its quota with it, so that it is asked again as the first time, not refused as one there already.
+        yield* Effect.gen(function*() {
+          yield* command.clone(source, destination);
+          yield* command.setQuota(quotaPath(to), quotaBytes);
+          yield* recordQuotaSet(to, destination);
+          // The usage the quota is set with, counted as the clone's tree was attached, may be off what the tree holds.
+          yield* repairQuota(command, to);
+        }).pipe(
+          Effect.onError(() =>
+            command.deleteQuota(quotaPath(to)).pipe(
+              Effect.ignore,
+              Effect.andThen(onMount(`${to.environment}/${to.workspace}'s half-made clone could not be removed`, () => rm(join(destination, ".."), { recursive: true, force: true }))),
+              Effect.catch((error) => Effect.logWarning(error.message)),
+            )
+          ),
+        );
       }),
 
     remove: (ref) =>
