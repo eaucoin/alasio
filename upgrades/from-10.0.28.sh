@@ -739,7 +739,7 @@ layers_mounted_anew() {
     date -u +%FT%TZ >"$OUT/remounted"
     return 0
   fi
-  local began managers before started now on pods waited
+  local began managers before started now on pods pod container waited
   began=$(date +%s%3N)
   if [ ! -e "$OUT/manager-before" ]; then
     managers=$(fuse_managers)
@@ -779,10 +779,21 @@ layers_mounted_anew() {
     fail "stargz-snapshotter's daemon started not one FUSE manager of its own but ${now:-none}: the cut-over run again goes on with it"
   log "stargz-snapshotter's daemon serves again, $(seconds_since "$began") s after this run of the step began, each layer mounted anew through its FUSE manager $now"
   on=$(mounted_before)
-  if [ -n "$on" ]; then
-    pods=$(for container in $on; do
-      $CRICTL inspect --output go-template --template '{{index .status.labels "io.kubernetes.pod.namespace"}} {{index .status.labels "io.kubernetes.pod.name"}}{{"\n"}}' "$container" 2>>"$OUT/remount.log" || true
-    done | sort -u | { grep ' .' || true; })
+  if [ -z "$on" ]; then
+    log "no container runs on the layers before: no pod of theirs to delete"
+  else
+    # Each one's pod, '<namespace> <name>', as the runtime says it. One it cannot say, where the container's root is mounted still,
+    # stops the cut-over: its pod would be left, and its end waited for in vain.
+    pods=
+    for container in $on; do
+      if pod=$($CRICTL inspect --output go-template --template '{{index .status.labels "io.kubernetes.pod.namespace"}} {{index .status.labels "io.kubernetes.pod.name"}}' "$container" 2>>"$OUT/remount.log") &&
+        [[ $pod =~ ^[a-z0-9.-]+\ [a-z0-9.-]+$ ]]; then
+        pods+="$pod"$'\n'
+      elif mounted_before | grep -qx "$container"; then
+        fail "the pod of the container $container on the layers before could not be read ($CRICTL inspect said '${pod:-nothing}', remount.log): the cut-over run again goes on with it"
+      fi
+    done
+    pods=$(printf '%s' "$pods" | sort -u)
     log "deleting the $(printf '%s\n' "$pods" | grep -c .) pods of the $(printf '%s\n' "$on" | wc -l) containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again (remount.log)"
     printf '%s\n' "$pods" | while read -r namespace name; do
       [ -z "$name" ] || kubectl -n "$namespace" delete pod "$name" --wait=false --ignore-not-found >>"$OUT/remount.log" 2>&1 || exit 1

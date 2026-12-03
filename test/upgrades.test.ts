@@ -1206,6 +1206,48 @@ test("the cut-over whose old FUSE manager has ended by the time none of its cont
   }
 });
 
+test("the cut-over whose layers before hold no container says so and goes on, deleting no pod and waiting on none", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    // The daemon's two layers mounted, no container's root on them.
+    const mountinfo = node.at("/proc/self/mountinfo");
+    writeFileSync(mountinfo, readFileSync(mountinfo, "utf8").split("\n").filter((line) => !line.includes(" - overlay ")).join("\n"));
+    const began = Date.now();
+    const run = await at.cutOverAsync();
+    assert.equal(run.code, 0, run.said);
+    assert.ok(Date.now() - began < 20_000, `the cut-over took ${Date.now() - began} ms`);
+    assert.match(run.said, /unmounted the 2 layers it served, lazily, which 0 containers read on[^\n]*\n(?:[^\n]*\n){2}[^\n]* no container runs on the layers before: no pod of theirs to delete\n[^\n]* killed the FUSE manager before/u);
+    assert.deepEqual(at.deleted(), []);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over whose container runtime cannot say a pod on the layers before, failing or saying what is no pod, stops there, deleting none and killing no manager, rather than wait on them", async () => {
+  for (const [crictl, said] of [
+    ["#!/bin/sh\necho 'crictl: the runtime is not reachable' >&2\nexit 1\n", "nothing"],
+    ["#!/bin/sh\necho '<no value> <no value>'\n", "<no value> <no value>"],
+  ] as const) {
+    const at = machine();
+    const node = at.stargz(true);
+    try {
+      writeFileSync(join(at.bin, "k3s"), crictl.replace("#!/bin/sh\n", "#!/bin/sh\n[ \"$1 $2\" = \"crictl inspect\" ] || exit 2\n"), { mode: 0o755 });
+      const began = Date.now();
+      const failed = await at.cutOverAsync();
+      assert.notEqual(failed.code, 0, failed.said);
+      assert.ok(Date.now() - began < 20_000, `the cut-over took ${Date.now() - began} ms`);
+      assert.match(failed.said, new RegExp(`FAILED: the pod of the container [0-9a-f]{64} on the layers before could not be read \\(k3s crictl inspect said '${said}', remount\\.log\\): the cut-over run again goes on with it\\n$`, "u"));
+      assert.deepEqual(at.deleted(), []);
+      assert.equal(await endsWithin(node.manager, 500), false, "the FUSE manager before was killed with its containers running on");
+    } finally {
+      node.manager.kill();
+      at.remove();
+    }
+  }
+});
+
 test("the cut-over asks the node's container runtime for the containers' pods through CRICTL, as it pulls through it", async () => {
   const at = machine();
   const node = at.stargz(true);
