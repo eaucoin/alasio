@@ -62,7 +62,7 @@ import { lookup } from "node:dns/promises";
 import type { V1Pod } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
-import { type Binder, BindStepFailed, containersStopped, type ReleaseSteps } from "../binder/binder.ts";
+import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
 import { type BindingLease, heldLeases } from "../binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
@@ -152,8 +152,16 @@ const containerIdsOf = (pod: V1Pod): string[] =>
 
 /** The gateway's sessions; see makeSessions. */
 export interface Sessions {
-  /** Where `key` is bound, by its caller's token's options, and how its pod is readied. */
-  readonly place: (key: string, options: Readonly<Record<string, string>>) => Effect.Effect<Placement, PlacementRefused>;
+  /**
+   * Where `key` is bound, by its caller's token's options, and how its pod is readied; its restore on a node of `onlyOn`
+   * alone, where it is given (./snapshots.ts restoring).
+   */
+  readonly place: (key: string, options: Readonly<Record<string, string>>, onlyOn?: ReadonlySet<string>) => Effect.Effect<Placement, PlacementRefused>;
+  /**
+   * Releases the binding of `key` of `pool` to the pod `pod`, a promote's that no bind claimed (./promotes.ts), as an idle
+   * one is: saved whole first, then ended. How it went, as the binder says it, counted released as `unclaimed`.
+   */
+  readonly releaseUnclaimed: (pool: Pool, key: string, pod: string) => Effect.Effect<Released, KubeApiError | BindStepFailed>;
   /** Every pool the gateway binds in now, of every environment there is. */
   readonly pools: Effect.Effect<readonly Pool[]>;
   /** Releases each bound pod of the gateway's pools that is idle by `now`, as the module says, and says which, counting each. */
@@ -185,7 +193,7 @@ export const makeSessions = Effect.fnUntraced(function*(
   const addressOf = (host: string): Effect.Effect<string, BindStepFailed> =>
     Effect.tryPromise({ try: () => lookup(host), catch: (error) => new BindStepFailed({ reason: `${host} did not resolve: ${String(error)}` }) }).pipe(Effect.map(({ address }) => address));
 
-  const place = (key: string, options: Readonly<Record<string, string>>): Effect.Effect<Placement, PlacementRefused> =>
+  const place = (key: string, options: Readonly<Record<string, string>>, onlyOn?: ReadonlySet<string>): Effect.Effect<Placement, PlacementRefused> =>
     Effect.gen(function*() {
       const volumeId = volumeIdOfKey(key);
       if (!volumeId) return yield* new PlacementRefused({ reason: `${key} is no session workspace's` });
@@ -213,7 +221,7 @@ export const makeSessions = Effect.fnUntraced(function*(
       const restoring = snapshots.restoring(pool, volumeId, mode, {
         attach: (node, pod, binding, env, made) => attachInto(node, pod, binding, made, env),
         detach: (node, pod) => detachOnceGone(pool, node, pod),
-      });
+      }, onlyOn);
       return {
         pool,
         make: restoring.make,
@@ -548,5 +556,10 @@ export const makeSessions = Effect.fnUntraced(function*(
       }
     });
 
-  return { place, pools, sweep, drain, live, recordLost, lost, operate, collect: snapshots.collect };
+  const releaseUnclaimed = (pool: Pool, key: string, pod: string): Effect.Effect<Released, KubeApiError | BindStepFailed> =>
+    binder.release(pool, key, savedThenEnded(pool, volumeIdOfKey(key) ?? ""), pod).pipe(
+      Effect.tap((done) => (done === "released" ? released(pool, "unclaimed") : Effect.void)),
+    );
+
+  return { place, releaseUnclaimed, pools, sweep, drain, live, recordLost, lost, operate, collect: snapshots.collect };
 });

@@ -34,8 +34,11 @@
  *   binding's token alone, never a caller's (401 for any other): while its binding is held, as
  *   the bindings' Leases are watched; 503 with a Retry-After while whether it is held is not
  *   known yet, and 401 once it is gone.
+ * - `POST /promote`: what the webhook intake asks of a chat's session ahead of its turn, with a
+ *   token of its own, which `promote` checks and answers, of PROMOTE_BYTES at most (413 past it);
+ *   404 where nothing is promoted.
  * - `GET /healthz`: 200 once it serves, asked without a token.
- * - `/workspace`, `/snapshots`, `/folders` and `/harnesses`, and what is under them: what the
+ * - `/workspace`, `/snapshots`, `/folders`, `/harnesses` and `/hints`, and what is under them: what the
  *   front answers itself of the token's key, beyond binding it, or of its caller, as `operate`
  *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most
  *   (413 past it).
@@ -117,14 +120,18 @@ const CLOCKS_APART_MS = 5 * 60_000;
 /** The most a request the front answers itself may carry: a file of a workspace's, as its node agent writes one, with room. */
 export const MAX_OPERATION_BYTES = 64 * 1024 ** 2;
 
-/** The paths of the requests the front answers itself (`operate`): /workspace, /snapshots, /folders and /harnesses, and what is under them. */
-const OPERATED = /^\/(workspace|snapshots|folders|harnesses)(\/|$)/u;
+/** The paths of the requests the front answers itself (`operate`): /workspace, /snapshots, /folders, /harnesses and /hints, and what is under them. */
+const OPERATED = /^\/(workspace|snapshots|folders|harnesses|hints)(\/|$)/u;
 /** Where a caller asks the front to bind its token's key ahead of any request. */
 const BIND_PATH = "/bind";
 /** Where a caller asks the front to release its token's key's binding. */
 const RELEASE_PATH = "/release";
+/** Where the webhook intake asks the front to promote a chat's session ahead of its turn (`promote`). */
+export const PROMOTE_PATH = "/promote";
 /** The most a pod's telling may carry: an event's few fields, with room. */
 export const TOLD_BYTES = 4 * 1024;
+/** The most a promote may carry: an environment's name and a chat's id, with room. */
+export const PROMOTE_BYTES = 1024;
 
 /** Whether the front answers a request to `path` itself, passing none to a pod: what a bound pod serves is at none of them. */
 /** How many bindings not known yet the front remembers when each was first told of, at most (/events). */
@@ -132,7 +139,7 @@ export const FIRST_TOLD_KEPT = 1024;
 /** How long it remembers when one was first told of: past any watch's catching up, after which it is asked of anew. */
 const FIRST_TOLD_FOR_MS = 10 * 60_000;
 
-export const answeredByFront = (path: string): boolean => path === BIND_PATH || path === RELEASE_PATH || path === EVENTS_PATH || OPERATED.test(path);
+export const answeredByFront = (path: string): boolean => path === BIND_PATH || path === RELEASE_PATH || path === EVENTS_PATH || path === PROMOTE_PATH || OPERATED.test(path);
 
 /** Where a workspace's files are read and written, as the front answers them (`operate`). */
 const FILES_PATH = "/workspace/files";
@@ -145,7 +152,7 @@ const FILES_PATH = "/workspace/files";
  */
 const heldMayAsk = (method: string, path: string): boolean => !answeredByFront(path) || (path === FILES_PATH && (method === "GET" || method === "PUT"));
 
-/** A caller's request the front answers itself (`operate`): its method, its path, under /workspace, /snapshots, /folders or /harnesses, its query, and its body. */
+/** A caller's request the front answers itself (`operate`): its method, its path, under /workspace, /snapshots, /folders, /harnesses or /hints, its query, and its body. */
 export interface Operation {
   readonly method: string;
   readonly path: string;
@@ -262,7 +269,7 @@ export interface BinderServerOptions {
   readonly poolOf: (key: string, options: Readonly<Record<string, string>>) => Effect.Effect<Placement, PlacementRefused>;
   /** The addresses (`host:port`) of the binder's other replicas. */
   readonly peers?: () => Effect.Effect<readonly string[]>;
-  /** What the front answers itself of a caller's key, or its caller, as its token says them, under /workspace, /snapshots, /folders and /harnesses; none where it answers nothing. */
+  /** What the front answers itself of a caller's key, or its caller, as its token says them, under /workspace, /snapshots, /folders, /harnesses and /hints; none where it answers nothing. */
   readonly operate?: (claims: TokenClaims, operation: Operation) => Effect.Effect<Answer>;
   /**
    * Whether the binding `binding` of `key`, its Lease's uid in `namespace`, is held now, as the
@@ -284,6 +291,12 @@ export interface BinderServerOptions {
    * where the bindings are not watched (`routeHeld`).
    */
   readonly relay?: (bound: HeldTo, body: Uint8Array) => Effect.Effect<Answer>;
+  /**
+   * What the webhook intake asks of a chat's session ahead of its turn (`POST /promote`), of PROMOTE_BYTES at most (413 past
+   * it): the request's Authorization, which `promote` checks itself, as it is no caller's token, its body, and how it is
+   * answered; none where nothing is promoted, which is answered 404.
+   */
+  readonly promote?: (authorization: string | undefined, body: Uint8Array) => Effect.Effect<Answer>;
   /** How it stops, as the module says: STOP_CALLS_MS and STOP_LINGER_MS but for tests. */
   readonly stopping?: { readonly callsMs: number; readonly lingerMs: number };
   /** What the spans of a key's requests say of it beside its key, as the workspace it names: none unless given. */
@@ -332,7 +345,7 @@ const Flights = Schema.Struct({ flights: Schema.Number });
 const decodeFlights = Schema.decodeUnknownOption(Flights);
 
 /** Serves the front on `port` until the scope closes, as the module says. */
-export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, grants, relay, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
+export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, grants, relay, promote, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
   const binder = yield* Binder;
   const kube = yield* KubeClient;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -468,6 +481,14 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         // A peer's alone, of this binding: no pod, nor a caller, learns of its calls.
         if (!asked || verifyToken(peerKey, asked[1], yield* Clock.currentTimeMillis)?.key !== flight) return answer(outgoing, 401, { error: "no peer's token of this binding" });
         return answer(outgoing, 200, { flights: flights.get(flight) ?? 0 });
+      }
+      if (url.split("?", 1)[0] === PROMOTE_PATH) {
+        if (!promote) return answer(outgoing, 404, { error: "nothing is promoted here" });
+        if (incoming.method !== "POST") return answer(outgoing, 405, { error: `${incoming.method} ${PROMOTE_PATH} is no promote` });
+        const body = yield* Effect.promise(() => bodyOf(incoming, PROMOTE_BYTES));
+        if (body === null) return answer(outgoing, 413, { error: `a promote is ${PROMOTE_BYTES} bytes at most` });
+        const answered = yield* promote(incoming.headers.authorization, body);
+        return answer(outgoing, answered.status, answered.json, answered.headers);
       }
       const bearer = Schema.decodeUnknownOption(BearerToken)(incoming.headers.authorization);
       const now = yield* Clock.currentTimeMillis;

@@ -2349,6 +2349,35 @@ describe("the webhook intake", () => {
     ]);
   });
 
+  test("where chats' sessions are promoted, reaches the sandbox gateway's port alone beside the log, with a token that promotes alone, the gateway taking it there and told to promote, listing pods by node, and main's alasio telling it its chats' sessions; none of it by default", () => {
+    const flowOf = (objects: readonly KubernetesObject[]) => {
+      const policies = all<NetworkPolicyObject>(objects, "NetworkPolicy");
+      const pod = (name: string) => ({ namespace: "alasio", namespaceLabels: { "kubernetes.io/metadata.name": "alasio" }, labels: one<V1Deployment>(objects, "Deployment", name).spec?.template.metadata?.labels ?? {} });
+      const variables = (name: string) => Object.fromEntries((container(one<V1Deployment>(objects, "Deployment", name)).env ?? []).map(({ name: variable, value, valueFrom }) => [variable, value ?? `${valueFrom?.secretKeyRef?.name}/${valueFrom?.secretKeyRef?.key}`]));
+      const egress = (one<NetworkPolicyObject>(objects, "NetworkPolicy", "alasio-webhook").spec as { egress?: readonly { readonly ports: readonly { readonly port: number }[] }[] }).egress ?? [];
+      const webhook = variables("alasio-webhook");
+      const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly promote?: boolean };
+      return {
+        // The gateway's port taken from the webhook, which reaches it.
+        admitted: admits(policies, pod("alasio-webhook"), pod("alasio-sandbox-gateway"), 8080),
+        reached: egress.flatMap(({ ports }) => ports.map(({ port }) => port)),
+        webhook: [webhook["PROMOTE_URL"], webhook["PROMOTE_TOKEN"]],
+        promote: config.promote,
+        pods: one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-nodes").rules?.map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`),
+        hints: variables("alasio")["ALASIO_GATEWAY_HINTS"],
+      };
+    };
+    assert.deepEqual(flowOf(install({ sessions: { promote: true } })), {
+      admitted: true,
+      reached: [53, 53, 9092, 8080],
+      webhook: ["http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", "alasio-webhook-promote/token"],
+      promote: true,
+      pods: ["nodes:get", "pods:list"],
+      hints: "1",
+    });
+    assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: undefined });
+  });
+
   test("on this machine's public address, takes its port from Telegram's ranges alone, or the sources it is given, as the machine's firewall never sees what is forwarded to it", () => {
     const sources = (webhook: Record<string, unknown>) =>
       (one<NetworkPolicyObject>(install({ webhook }), "NetworkPolicy", "alasio-webhook").spec.ingress ?? [])[0]?.from?.map(({ ipBlock }) => ipBlock);
@@ -3977,6 +4006,8 @@ describe("the sandbox service", () => {
         })),
         templates: Object.fromEntries((["none", "full"] as const).map((mode) => [mode, { current: JSON.parse(JSON.stringify(one<V1Deployment>(objects, "Deployment", `sandboxes-${mode}`).spec?.template)), previous: null }])),
       },
+      // No chat's session promoted, as by default.
+      promote: false,
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

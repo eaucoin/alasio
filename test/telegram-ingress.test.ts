@@ -108,6 +108,7 @@ test("a file sent to a conversation on a session workspace is kept, its prompt n
     harnessDirectory: () => assert.fail("no harness runs"),
     ensureSession: unused,
     bindSession: unused,
+    hint: unused,
     readFile: unused,
     writeFile: (volumeId, path, bytes) => Effect.sync(() => void written.push(`${volumeId} ${path} ${Buffer.from(bytes).toString()}`)),
   };

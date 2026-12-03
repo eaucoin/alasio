@@ -495,6 +495,11 @@ const Sessions = Schema.Struct({
   pools: Scaling({ min: 1, max: 10 }, { floor: false, scaled: true }),
   /** The sandbox gateway, which binds a session's workspace to a pool's pod. */
   gateway: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }) }), {}),
+  /**
+   * Whether a chat's session is promoted, restored ahead of its turn as the chat's message reaches the webhook intake, which
+   * asks the gateway for it, alasio telling the gateway which session each chat's last turn ran in (src/gateway/promotes.ts).
+   */
+  promote: defaulted(Schema.Boolean, false),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
   receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });
