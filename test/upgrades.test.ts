@@ -947,6 +947,27 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
   }
 });
 
+test("the cut-over's list of what it keeps in OUT names everything it writes there, so that no record of another's is taken for its own", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const listed = /^RECORDS="([^"]*)"$/mu.exec(script)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
+  // Every name the script puts after $OUT/, but its log, which anything may have begun, and OUT itself.
+  const written = [...new Set([...script.matchAll(/\$OUT\/([A-Za-z0-9._-]+)/gu)].map(([, name]) => name ?? ""))].filter((name) => name !== "events.log").sort();
+  assert.ok(written.length > 10, written.join(", "));
+  assert.deepEqual(written.filter((name) => !listed.includes(name)), []);
+  // As an aborted run of an earlier candidate of this script leaves one: a remount begun, none of the step markers.
+  const at = machine();
+  try {
+    mkdirSync(at.out);
+    writeFileSync(join(at.out, "manager-before"), "4242 99\n");
+    const refused = at.cutOver();
+    assert.notEqual(refused.code, 0, refused.said);
+    assert.match(refused.said, /FAILED: \S+\/out holds the record of another cut-over, which says not whose \(manager-before there\): give this one an OUT of its own\n$/u);
+    assert.deepEqual(at.ran(), []);
+  } finally {
+    at.remove();
+  }
+});
+
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
   const at = machine();
   try {

@@ -49,6 +49,11 @@ set -euo pipefail
 umask 077
 : "${UPGRADE:?the upgrade of the release, run as the owner of the configuration}" "${UPGRADE_CHECK:?a command proving UPGRADE can run}" "${CONFIG:?the file of the configuration}" "${OUT:?where to record}"
 mkdir -p "$OUT"
+# Everything the cut-over keeps in OUT but its log (events.log): its record of whose it is (cut-over), each step's marker,
+# what a run again reads, and what it says of each step. An OUT that names no cut-over yet holds any of these is another's.
+RECORDS="cut-over point-of-no-return upgrade upgrade.log upgrade-check.log upgraded object-store object-store-snapshotted
+object-store-unsnapshotted object-store-replicas object-store-replicas.read remount.log manager-before layers-before
+layers-before.part containers-before containers-before.part remounted"
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$OUT/events.log" >&2; }
 fail() {
   log "FAILED: $*"
@@ -822,7 +827,7 @@ layers_mounted_anew() {
 # done, as an OUT kept from the cut-over before this release's, is refused before anything, its record left as it is.
 recorded=$(cat "$OUT/cut-over" 2>/dev/null || true)
 if [ -z "$recorded" ]; then
-  for marker in point-of-no-return upgraded remounted object-store-snapshotted object-store-unsnapshotted; do
+  for marker in $RECORDS; do
     [ ! -e "$OUT/$marker" ] || refuse "$OUT holds the record of another cut-over, which says not whose ($marker there): give this one an OUT of its own"
   done
   printf 'the cut-over from %s\n' "$RELEASE_BEFORE" >"$OUT/cut-over"
