@@ -699,6 +699,32 @@ started_at() { sed 's/^.*) //' "$node_root/proc/$1/stat" 2>/dev/null | cut -d ' 
 seconds_since() { awk -v from="$1" -v to="$(date +%s%3N)" 'BEGIN { printf "%.1f", (to - from) / 1000 }'; }
 # The mount points of what is mounted of TYPE, a prefix of it, as /proc/self/mountinfo lists them.
 mounted() { awk -v type="$1" '{ for (i = 7; i <= NF; i++) if ($i == "-") { if (index($(i + 1), type) == 1) print $5; next } }' "$node_root/proc/self/mountinfo"; }
+# The containers whose roots are overlays of a layer before (OUT/layers-before), by their ids: each overlay's lowerdirs read as
+# containerd writes them, absolute, or, where they would not fit a page of options, relative to the snapshots directory of its
+# snapshotter, its upperdir's; each layer told by the stargz-snapshotter snapshot it is (STARGZ_SNAPSHOTS<id>/fs), not its path.
+containers_on_layers_before() {
+  awk -v snapshots="$STARGZ_SNAPSHOTS" '
+    FNR == NR { if (index($0, snapshots) == 1) { id = substr($0, length(snapshots) + 1); sub(/\/fs$/, "", id); before[id] = 1 } next }
+    {
+      for (f = 7; f <= NF && $f != "-"; f++) {}
+      if ($(f + 1) != "overlay") next
+      upper = ""; lower = ""
+      count = split($(f + 3), option, ",")
+      for (i = 1; i <= count; i++) {
+        if (index(option[i], "upperdir=") == 1) upper = substr(option[i], 10)
+        if (index(option[i], "lowerdir=") == 1) lower = substr(option[i], 10)
+      }
+      base = match(upper, /^.*\/snapshots\//) ? substr(upper, 1, RLENGTH) : ""
+      count = split(lower, dir, ":")
+      for (i = 1; i <= count; i++) {
+        path = substr(dir[i], 1, 1) == "/" ? dir[i] : base dir[i]
+        if (index(path, snapshots) != 1) continue
+        id = substr(path, length(snapshots) + 1)
+        sub(/\/fs$/, "", id)
+        if (id in before) { print $5; next }
+      }
+    }' "$OUT/layers-before" "$node_root/proc/self/mountinfo" | sed -n 's|/rootfs$||p' | xargs -r -n 1 basename
+}
 # The containers of the layers before (OUT/containers-before) whose roots are still mounted, by their ids: those that run, and
 # those made and not started, as a standby's are, until each ends and is removed.
 mounted_before() { mounted overlay | sed -n 's|/rootfs$||p' | xargs -r -n 1 basename | { grep -F -x -f "$OUT/containers-before" || true; }; }
@@ -730,7 +756,7 @@ layers_mounted_anew() {
     mounted fuse | { grep -F -x -f "$OUT/layers-before" || true; } | LC_ALL=C sort -r | xargs -r -n 1 umount -l 2>>"$OUT/remount.log" ||
       fail "the layers of stargz-snapshotter's FUSE manager could not all be unmounted (remount.log): the cut-over run again goes on with them"
     # The containers on them: each whose root is an overlay of them, which holds on to them, unmounted as they are.
-    { grep ' - overlay ' "$node_root/proc/self/mountinfo" || true; } | { grep -F -f "$OUT/layers-before" || true; } | cut -d ' ' -f 5 | sed -n 's|/rootfs$||p' | xargs -r -n 1 basename >"$OUT/containers-before.part"
+    containers_on_layers_before >"$OUT/containers-before.part"
     mv "$OUT/containers-before.part" "$OUT/containers-before"
     printf '%s %s\n' "$managers" "$(started_at "$managers")" >"$OUT/manager-before"
     log "unmounted the $(wc -l <"$OUT/layers-before") layers it served, lazily, which $(wc -l <"$OUT/containers-before") containers read on, the manager serving them still"

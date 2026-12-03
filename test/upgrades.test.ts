@@ -1046,16 +1046,23 @@ test("the cut-over refuses to run without what it needs, or a cluster to reach, 
 const layer = (id: number) => `${STARGZ_ROOT}/snapshotter/snapshots/${id}/fs`;
 /** A container's id, 64 hex digits of `digit`. */
 const containerId = (digit: string) => digit.repeat(64);
-/** The containers of the node stargzNode makes: a session's bound pod's and a free pod's, on the daemon's layers; a pod's of an image pulled whole. */
-const ON_LAYERS = { bound: containerId("a"), free: containerId("c") };
+/**
+ * The containers of the node stargzNode makes: a session's bound pod's and a free pod's, on the daemon's layers, and a standby's,
+ * whose overlay names them relative to the daemon's snapshots, as containerd does past a page of options; a pod's of an image
+ * pulled whole; and one of k3s's own snapshotter, whose relative lowerdir names its own snapshot 12, not the daemon's.
+ */
+const ON_LAYERS = { bound: containerId("a"), free: containerId("c"), standby: containerId("d") };
 const PULLED_WHOLE = containerId("b");
+const OF_K3S = containerId("e");
+/** Where k3s's own overlay snapshotter keeps its snapshots. */
+const K3S_SNAPSHOTS = "/var/lib/rancher/k3s/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots";
 
 /**
  * NODE_ROOT made a node of alasio's: the daemon's configuration, with FUSE passthrough as
  * `passthrough` says; its FUSE manager, a process of the test's own, by its executable and its
- * start; what is mounted: two layers of the daemon's, workspace storage's FUSE mount, and three
- * containers' roots, ON_LAYERS on those layers and PULLED_WHOLE on a snapshot of an image pulled
- * whole; and a systemctl that stops and starts the daemon, which starts a manager of its own as
+ * start; what is mounted: two layers of the daemon's, workspace storage's FUSE mount, and five
+ * containers' roots, ON_LAYERS on those layers, PULLED_WHOLE on a snapshot of an image pulled
+ * whole, and OF_K3S on k3s's own snapshotter; and a systemctl that stops and starts the daemon, which starts a manager of its own as
  * it starts and makes its socket, failing while `startFails` is there; and a umount that says
  * what it is asked. The machine's k3s crictl says each container's pod, by `pods`.
  */
@@ -1077,8 +1084,8 @@ function stargzNode({ root, bin, node, pods, passthrough }: { root: string; bin:
   };
   processOf(manager.pid ?? 0, "/usr/local/bin/stargz-fuse-manager", 4242);
   processOf(1, "/usr/lib/systemd/systemd", 1);
-  const rootfs = (id: string, lower: string) =>
-    `50 25 0:50 / /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/${id}/rootfs rw,relatime - overlay overlay rw,lowerdir=${lower},upperdir=${layer(90)}/u,workdir=${layer(90)}/w`;
+  const rootfs = (id: string, lower: string, upper = layer(90)) =>
+    `50 25 0:50 / /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/${id}/rootfs rw,relatime - overlay overlay rw,lowerdir=${lower},upperdir=${upper}/u,workdir=${upper}/w`;
   writeFileSync(at("/proc/self/mountinfo"), [
     `36 25 0:31 / ${layer(12)} ro,nodev,relatime shared:1 - fuse.rawBridge stargz ro,user_id=0,group_id=0`,
     `37 25 0:32 / ${layer(123)} ro,nodev,relatime shared:2 - fuse.rawBridge stargz ro,user_id=0,group_id=0`,
@@ -1086,9 +1093,11 @@ function stargzNode({ root, bin, node, pods, passthrough }: { root: string; bin:
     rootfs(ON_LAYERS.bound, `${layer(123)}:${layer(12)}`),
     rootfs(PULLED_WHOLE, layer(7)),
     rootfs(ON_LAYERS.free, layer(12)),
+    rootfs(ON_LAYERS.standby, "123/fs:12/fs", layer(91)),
+    rootfs(OF_K3S, "12/fs", `${K3S_SNAPSHOTS}/13/fs`),
     "",
   ].join("\n"));
-  writeFileSync(pods, `${ON_LAYERS.bound} alasio-sessions sandboxes-none-bound\n${PULLED_WHOLE} alasio alasio-gateway-0\n${ON_LAYERS.free} alasio-sessions sandboxes-none-free\n`);
+  writeFileSync(pods, `${ON_LAYERS.bound} alasio-sessions sandboxes-none-bound\n${PULLED_WHOLE} alasio alasio-gateway-0\n${ON_LAYERS.free} alasio-sessions sandboxes-none-free\n${ON_LAYERS.standby} alasio-sessions sandboxes-none-standby\n${OF_K3S} kube-system coredns-0\n`);
   const calls = join(root, "calls");
   const startFails = join(root, "start-fails");
   const state = join(root, "daemon");
@@ -1142,18 +1151,19 @@ test("the cut-over mounts the session image's layers anew under FUSE passthrough
     ]);
     // The manager's socket and its record removed, so the daemon started a manager of its own, whose socket is the daemon's to make.
     assert.deepEqual([existsSync(node.at(FUSE_MANAGER_SOCKET)), existsSync(node.at(FUSE_MANAGER_STORE))], [false, false]);
-    // The pods of the containers on the layers before, and none other.
-    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free"]);
+    // The pods of the containers on the layers before, the standby's named relative to the daemon's snapshots among them, and
+    // none other: not k3s's snapshotter's, whose relative lowerdir names a snapshot of its own of the same number.
+    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free", "alasio-sessions/sandboxes-none-standby"]);
     assert.equal(await endsWithin(node.manager, 5_000), true, "the FUSE manager before still runs");
     assert.match(
       run.said,
       new RegExp(
         [
           `stopping stargz-snapshotter's daemon, its FUSE manager ${node.manager.pid} serving its layers on \\(remount\\.log\\)`,
-          "unmounted the 2 layers it served, lazily, which 2 containers read on, the manager serving them still",
+          "unmounted the 2 layers it served, lazily, which 3 containers read on, the manager serving them still",
           "starting stargz-snapshotter's daemon, which starts a FUSE manager of its own and mounts each layer again through it, under FUSE passthrough",
           "stargz-snapshotter's daemon serves again, [0-9.]+ s after this run of the step began, each layer mounted anew through its FUSE manager 4343",
-          "deleting the 2 pods of the 2 containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again \\(remount\\.log\\)",
+          "deleting the 3 pods of the 3 containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again \\(remount\\.log\\)",
           "the containers on the layers before ended, 0 s after their pods were deleted",
           `killed the FUSE manager before, ${node.manager.pid}, with the layers it served, which nothing reads`,
           "the session image's layers mounted anew, under FUSE passthrough, [0-9.]+ s after this run of the step began",
@@ -1204,7 +1214,7 @@ test("the cut-over whose daemon does not start again goes on with it when run ag
     assert.equal(again.code, 0, again.said);
     // Neither stopped nor unmounted again: started, the containers found before deleted, the manager before killed.
     assert.deepEqual(node.calls(), ["systemctl is-active --quiet stargz-snapshotter", "systemctl start stargz-snapshotter"]);
-    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free"]);
+    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free", "alasio-sessions/sandboxes-none-standby"]);
     assert.equal(await endsWithin(node.manager, 5_000), true, "the FUSE manager before still runs");
   } finally {
     node.manager.kill();
