@@ -225,9 +225,14 @@ store_shell() {
   made=$(kubectl -n "$NS" get deployment "$GATEWAYS" -o jsonpath='{.spec.template.spec.containers[?(@.name=="buckets")].command[2]}') || return 1
   reach=$(printf '%s\n' "$made" | grep -o -- '-master=[^ ]* -filer=[^ ;]*' | head -n 1)
   [ -n "$reach" ] || return 1
-  said=$(printf 'lock\n%s\nunlock\n' "$1" | timeout "$STORE_SHELL_SECONDS" kubectl -n "$NS" exec -i "deployment/$GATEWAYS" -c buckets -- sh -c "weed shell $reach" 2>&1) || {
+  # Bounded in the gateway's container itself, so that a shell given up there runs none of its commands later, once its lock
+  # is let go, after another's; and here, a little longer, should kubectl not come back from it.
+  said=$(printf 'lock\n%s\nunlock\n' "$1" | timeout "$((STORE_SHELL_SECONDS + 15))" kubectl -n "$NS" exec -i "deployment/$GATEWAYS" -c buckets -- sh -c "timeout $STORE_SHELL_SECONDS weed shell $reach" 2>&1) || {
     status=$?
-    [ "$status" != 124 ] || say "the store's shell did not answer within $STORE_SHELL_SECONDS s ($1), as its lock may be held by another shell"
+    # timeout's own status, or the TERM it ends the shell by, as the container's timeout gives it.
+    case "$status" in
+      124 | 143) say "the store's shell did not answer within $STORE_SHELL_SECONDS s ($1), as its lock may be held by another shell" ;;
+    esac
     return 1
   }
   ! printf '%s\n' "$said" | grep -qi 'error'

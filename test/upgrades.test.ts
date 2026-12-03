@@ -103,6 +103,7 @@ function machine() {
   const shellHang = join(root, "shell-hang");
   const shellHung = join(root, "shell-hung");
   const claimsFail = join(root, "claims-fail");
+  const podBin = join(root, "pod-bin");
   const changes = join(root, "changes");
   const masterImage = join(root, "master-image");
   const masterRevision = join(root, "master-revision");
@@ -149,10 +150,10 @@ case "$*" in
     if grep -qx "$5" '${unready}' 2>/dev/null; then echo "$count/"; else echo "$count/$count"; fi ;;
   "-n alasio get deployment alasio-seaweedfs -o jsonpath={.spec.template.spec.containers[?(@.name==\\"buckets\\")].command[2]}")
     printf '%s' 'shell() { printf "%s\\n" "$1" | weed shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888; }' ;;
-  "-n alasio exec -i deployment/alasio-seaweedfs -c buckets -- sh -c weed shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888")
-    # The first shell once the test's hang is there answers nothing, as one waiting on a lock another holds, said by its mkdir.
-    if [ -e '${shellHang}' ] && mkdir '${shellHung}' 2>/dev/null; then exec sleep 60; fi
-    cat >>'${shell}'; [ ! -e '${shellFails}' ] || echo "error: the shell fails, as the test asks" ;;
+  "-n alasio exec -i deployment/alasio-seaweedfs -c buckets -- sh -c "*)
+    # What it runs runs in the gateway's container, which ending kubectl does not end: in a session of its own, on its PATH.
+    shift 10
+    setsid -w env PATH='${podBin}':"$PATH" sh -c "$1" ;;
   "-n alasio get configmap ${STORE_SNAPSHOT_CONFIGMAP} -o jsonpath={.data.path} --ignore-not-found") cat '${named}' 2>/dev/null || true ;;
   "-n alasio patch configmap ${STORE_SNAPSHOT_CONFIGMAP} --type merge -p "*)
     # The first patch once the test's hold is there held a second, as an API server slow to answer holds it, said by its mkdir.
@@ -177,6 +178,20 @@ case "$*" in
     mv '${mountinfo}.left' '${mountinfo}' ;;
   *) echo "kubectl $* is not the cut-over's" >&2; exit 2 ;;
 esac
+`, { mode: 0o755 });
+  // The weed of the gateway's container: its shell keeps what it was given in `shell`, failing while `shellFails` is there.
+  mkdirSync(podBin);
+  writeFileSync(join(podBin, "weed"), `#!/bin/sh
+[ "$*" = "shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888" ] || { echo "weed $* is not the cut-over's" >&2; exit 2; }
+given=$(cat)
+# The first shell once the test's hang is there waits while it is, as one waiting on a lock another holds, said by its mkdir:
+# 8 s at the most, then takes the lock and runs what it was given, as a shell nothing ended would.
+if [ -e '${shellHang}' ] && mkdir '${shellHung}' 2>/dev/null; then
+  waited=0
+  while [ -e '${shellHang}' ] && [ "$waited" -lt 80 ]; do sleep 0.1; waited=$((waited + 1)); done
+fi
+printf '%s\\n' "$given" >>'${shell}'
+[ ! -e '${shellFails}' ] || echo "error: the shell fails, as the test asks"
 `, { mode: 0o755 });
   // The accounts and groups of the machine: the configuration's owner's own group, of no other account unless `sharedGroup` is there.
   const [uid, gid, user] = [process.getuid?.() ?? 0, process.getgid?.() ?? 0, userInfo().username];
@@ -308,7 +323,7 @@ esac
     /** Holds the ConfigMap's next patch a second once this file is there, saying it is held by `patchHeldDirectory`. */
     patchHoldFile: patchHold,
     patchHeldDirectory: patchHeld,
-    /** Has the store's next shell answer nothing, for a minute, once this file is there, saying it hangs by `shellHungDirectory`. */
+    /** Has the store's next shell wait while this file is there, as one on a lock another holds, saying it waits by `shellHungDirectory`. */
     shellHangFile: shellHang,
     shellHungDirectory: shellHung,
     /** Has the listing of the cluster's claims fail while this file is there, as the API server just restarted may. */
@@ -835,7 +850,7 @@ test("the cut-over whose upgrade ends as the masters' compaction is being paused
   }
 });
 
-test("the cut-over whose watch of the masters meets a store's shell that does not answer gives it up within its bound, says so, and goes on past the upgrade", () => {
+test("the cut-over whose watch of the masters meets a store's shell that does not answer gives it up within its bound, there and in the gateway's container, says so, and goes on past the upgrade", async () => {
   const at = machine();
   try {
     at.store();
@@ -848,7 +863,10 @@ test("the cut-over whose watch of the masters meets a store's shell that does no
     // Its shell given up after 2 s, not the minute it would wait.
     assert.ok(Date.now() - began < 20_000, `the cut-over took ${Date.now() - began} ms`);
     assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction is not paused yet as the upgrade rolled its masters: the store's shell did not answer within 2 s \(volume\.vacuum\.disable\), as its lock may be held by another shell; it is paused once the upgrade is through, if not before\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
-    // Paused as the snapshot was taken and once the upgrade was through, the ConfigMap told of the second alone.
+    // The lock let go, the shell given up runs nothing late, as it would were it given up here alone: paused as the
+    // snapshot was taken and once the upgrade was through, the ConfigMap told of the second alone.
+    rmSync(at.shellHangFile, { force: true });
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
     assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 2);
     assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 1);
   } finally {
