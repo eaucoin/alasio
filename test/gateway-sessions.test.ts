@@ -23,7 +23,7 @@ import { makeStandbys, STANDBY_MEMORY_BYTES, type Standbys } from "../src/gatewa
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import type { CheckpointRequest, Manifest } from "../src/node-agent/agent.ts";
 import type { Released } from "../src/node-agent/workspaces.ts";
-import { DEFER_FOR_MS } from "../src/gateway/snapshots.ts";
+import { DEFER_FOR_MS, SNAPSHOT_NOT_AS_TAKEN } from "../src/gateway/snapshots.ts";
 import { type AttachRequest, type MemoryBudget, NodeAgentError, type NodeAgents } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
 import { currentTraceparent, TracingLayer } from "../src/telemetry/index.ts";
@@ -1515,6 +1515,37 @@ test("a restore whose sandbox kubelet could not make for what may pass, runsc fa
   await runs(env, name);
   assert.equal((await Effect.runPromise(Fiber.join(binding))).pod, name);
   await spent(recorded.asked, "node-a", snapshot);
+});
+
+test("what runsc says of a restore whose snapshot is not as it was taken is told from what may pass, in its words: each file it reads missing or replaced, malformed metadata, another layer's, a state file failing its check, a file failing validation; not a read that failed, nor a bare stale handle", () => {
+  const layer = "c".repeat(64);
+  // As kubelet says it of a sandbox it could not make, runsc's words after it.
+  const event = (said: string) =>
+    `Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "s": failed to start sandbox container task "s": OCI runtime restore failed: starting container: restoring container "s" from s3://snapshots/main/fs-x/layers/${"a".repeat(64)}/: ${said}`;
+  const refused = [
+    "reading pages_meta.img: failed to read pages metadata header: stale file handle",
+    "reading pages_meta.img: failed to read pages metadata header: no such file or directory",
+    "reading pages_meta.img: failed to read pages metadata body: stale file handle",
+    "reading pages_meta.img: failed to read pages metadata trailer: stale file handle",
+    `layer 1 (${layer}): reading layers/${layer}/pages_meta.img: failed to read pages metadata header: no such file or directory`,
+    "layer 0: pages.img: reading its last byte, at 54628351: stale file handle",
+    `layer 2: layers/${layer}/pages.img: reading its last byte, at 4095: no such file or directory`,
+    "creating statefile reader: statefile.NewReader failed: stale file handle",
+    "creating statefile reader: statefile.NewReader failed: no such file or directory",
+    "creating statefile reader: statefile.NewReader failed: bad magic header",
+    "reading pages_meta.img: invalid checkpoint pages metadata: body CRC is 0x0000000000000001, want 0x0000000000000002",
+    `layer 1: layers/${layer}/pages_meta.img has digest ${"d".repeat(64)}`,
+    "statefile integrity check failed: hash mismatch",
+    `restore failed due to external file system state in corruption: gofer.dentry("/a" in mount "/").restoreFile: file size validation failed: size changed from 1 to 2`,
+  ];
+  for (const said of refused) assert.ok(SNAPSHOT_NOT_AS_TAKEN.test(event(said)), said);
+  const passing = [
+    "layer 0: pages.img: reading its last byte, at 54628351: input/output error",
+    `layer 1 (${layer}): reading layers/${layer}/pages_meta.img: failed to read pages metadata header: input/output error`,
+    "creating statefile reader: statefile.NewReader failed: input/output error",
+    "failed to load kernel: reading /workspace/notes: stale file handle",
+  ];
+  for (const said of passing) assert.ok(!SNAPSHOT_NOT_AS_TAKEN.test(event(said)), said);
 });
 
 test("a restore whose container ran, then ended, before it was seen running falls back, as its node's agent may have resumed it meanwhile: its snapshot forgotten, never restored again", async () => {
