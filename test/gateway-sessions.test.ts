@@ -1471,6 +1471,46 @@ test("a restore runsc refuses as it restores the pod's sandbox, before any conta
   assert.ok(bound._tag === "Success" && /^none-/u.test(bound.success.pod));
 });
 
+test("a restore whose sandbox kubelet could not make for what may pass, runsc failing a read of the bucket as the node agent's proxy is away, waits for kubelet to make it again, its snapshot kept, rather than fall back on the first Event: restored once the pod runs", async () => {
+  const env = await environment(2, { gvisor: true });
+  await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
+  const snapshot = "20261017T120000000Z-0000000e";
+  const recorded = restoringAgents(manifestOf(env, "fs-blip", snapshot), { snapshot, release: "r1" });
+  const abandoned: string[] = [];
+  const agents: NodeAgents = { ...recorded.agents, abandon: (node, request) => Effect.sync(() => (abandoned.push(`${node} ${request.pod}`), [])) };
+  const { binder, sessions } = await sessionsOf(options(env, 7290), agents);
+  const key = sessionKey("fs-blip");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const binding = Effect.runFork(binder.bind(placement.pool, key, placement));
+  const restored = await restorePodOf(env);
+  const name = restored.metadata?.name ?? "";
+  const sandbox = "d64e6aa068a94166b9574c824cf81b12b5aa1394b31a3284d3d8e7ad93538ca5";
+  // As kubelet says it of a pod whose RunPodSandbox failed, which it tries again: runsc's read of the bucket failed with an
+  // I/O error, as the checkpoint gofer answers one it could not reach the store for, not an integrity refusal.
+  await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase: "Pending", containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, state: { waiting: { reason: "ContainerCreating" } } }] } })));
+  await run(withKube((kube) =>
+    kube.create({
+      apiVersion: "v1",
+      kind: "Event",
+      metadata: { name: `${name}.sandbox`, namespace: env.namespace },
+      involvedObject: { apiVersion: "v1", kind: "Pod", name, namespace: env.namespace, uid: restored.metadata?.uid ?? "" },
+      reason: "FailedCreatePodSandBox",
+      message: `Failed to create pod sandbox: rpc error: code = Unknown desc = failed to start sandbox "${sandbox}": failed to start sandbox container task "${sandbox}": OCI runtime restore failed: starting container: restoring container "${sandbox}" from s3://snapshots/main/fs-blip/layers/${"b".repeat(64)}/: layer 0: pages.img: reading its last byte, at 54628351: input/output error`,
+      type: "Warning",
+      source: { component: "kubelet", host: "node-a" },
+    } as never)
+  ));
+  // Several of its reads of the Events, which it reads once a second: nothing given up, nothing forgotten.
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  assert.equal(binding.pollUnsafe(), undefined);
+  assert.deepEqual(abandoned, []);
+  assert.ok(!recorded.asked.some((asked) => asked.startsWith("forget ")), recorded.asked.join("\n"));
+  // kubelet's next try makes the sandbox: the pod runs, restored from the snapshot kept.
+  await runs(env, name);
+  assert.equal((await Effect.runPromise(Fiber.join(binding))).pod, name);
+  await spent(recorded.asked, "node-a", snapshot);
+});
+
 test("a restore whose container ran, then ended, before it was seen running falls back, as its node's agent may have resumed it meanwhile: its snapshot forgotten, never restored again", async () => {
   const { counted, recorded } = await failedRestore("fs-ran", {
     restartCount: 0,

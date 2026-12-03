@@ -193,6 +193,26 @@ const RESTORE_REFUSED = /OCI runtime restore failed|CompleteRestore|cannot resto
 const SANDBOX_NOT_MADE = "FailedCreatePodSandBox";
 
 /**
+ * What runsc says, of the sandbox of a restore it refused as it made it, where the snapshot itself
+ * is not as it was taken, which no try restores, in the words of gVisor's release that checks a
+ * restore's files itself (20261102.0-eaucoin.11's source):
+ * - a file of an image that the store holds another version of, refusing the version its ETag
+ *   names (If-Match: `stale file handle`), or none of (`no such file or directory`), as the
+ *   checkpoint gofer reads it (runsc/checkpointgofer/s3/errors.go), where runsc opens it or reads
+ *   its last byte (runsc/boot/controller.go);
+ * - an image whose pages metadata is malformed (checkpointimage.ErrFormat, `invalid checkpoint
+ *   pages metadata`), or a layer whose metadata names another image (`layer N: <file> has digest`);
+ * - pages whose contents do not match the hashes the image records (checkpointimage.ErrPageMismatch);
+ * - a state file whose integrity check fails (runsc/boot/restore.go);
+ * - a file of the sandbox's that fails its validation (vfs.ErrCorruption).
+ * Anything else a sandbox's making fails with may pass: a read of the bucket that failed (an I/O
+ * error, as the node agent's proxy is away as it rolls, or the store's gateway restarts), which
+ * kubelet makes again, within the restore's wait for its pod to run (RESTORE_RUNNING_WAIT_MS).
+ */
+const SANDBOX_REFUSED =
+  /(?:reading its last byte, at \d+|failed to open [^:]+): (?:stale file handle|no such file or directory)|invalid checkpoint pages metadata|layer \d+: \S+ has digest|page contents do not match the image|statefile integrity check failed|restore failed due to external file system state in corruption/u;
+
+/**
  * How often the Events of a restore's pod that does not run yet are read, for a sandbox that
  * could not be made: a restore runsc refuses so says so only there.
  */
@@ -719,15 +739,16 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
 
   /**
    * What kubelet said of the sandbox of the restore's pod `pod`, which it could not make as runsc
-   * refused to restore it (SANDBOX_NOT_MADE, RESTORE_REFUSED), if it did: such a restore ends
-   * before any container of the pod is made, so no container's status says it. Null where none
-   * says so, or where its Events cannot be read, which are read again with the pod.
+   * refused to restore it, the snapshot not being as it was taken (SANDBOX_NOT_MADE,
+   * SANDBOX_REFUSED), if it did: such a restore ends before any container of the pod is made, so
+   * no container's status says it. Null where none says so, as where it could not make the sandbox
+   * for what may pass, or where its Events cannot be read, which are read again with the pod.
    */
   const sandboxRefused = (pool: Pool, pod: V1Pod): Effect.Effect<string | null> => {
     const uid = pod.metadata?.uid;
     if (uid === undefined) return Effect.succeed(null);
     return kube.list("v1", "Event", pool.namespace, "", `involvedObject.uid=${uid},reason=${SANDBOX_NOT_MADE}`).pipe(
-      Effect.map((events) => (events as CoreV1Event[]).find(({ message }) => RESTORE_REFUSED.test(message ?? ""))?.message ?? null),
+      Effect.map((events) => (events as CoreV1Event[]).find(({ message }) => SANDBOX_REFUSED.test(message ?? ""))?.message ?? null),
       Effect.catch((error) =>
         Effect.logWarning(`could not read whether the sandbox of the restore's pod ${pod.metadata?.name} could not be made, which is read again: ${error.message}`).pipe(Effect.as(null))
       ),
