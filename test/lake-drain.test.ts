@@ -68,8 +68,10 @@ test("a reader's drain waits for a query run just before the stop to start, then
 });
 
 test("a reader's drain counts the queries its endpoint has taken and not answered, and none of an endpoint that does not say", async () => {
-  // A DuckDB blocked on a statement it sent Postgres, which nothing interrupts: the query it takes holds the lake.
-  const db = { extractStatements: async () => ({ count: 1 }), streamAndReadUntil: () => new Promise(() => {}), interrupt() {} };
+  // A DuckDB blocked on a statement it sent Postgres, which nothing interrupts: the query it takes holds the lake, until
+  // the test ends it, as Postgres's answer would, so the lake's bounds of it wait on past the test no more.
+  let ended = () => {};
+  const db = { extractStatements: async () => ({ count: 1 }), streamAndReadUntil: () => new Promise((_, reject) => (ended = () => reject(new Error("ended")))), interrupt() {} };
   const endpoint = startEndpoint({ open: async () => ({ db, memory: async () => 0, close() {} }) as unknown as Lake, token: TOKEN, log: () => {}, answerWithinMs: 60_000 });
   const server = createServer(endpoint.handle);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -84,6 +86,7 @@ test("a reader's drain counts the queries its endpoint has taken and not answere
     assert.equal(await drain({ underway: () => queriesTaken(base), settleMs: 0, withinMs: 300, pollMs: 50 }), false);
     void held;
   } finally {
+    ended();
     server.closeAllConnections();
     server.close();
   }
