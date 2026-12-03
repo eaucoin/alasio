@@ -25,11 +25,11 @@ import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import type { Attributes } from "@opentelemetry/api";
 import { Clock, Effect, Option, Ref, Schema, type Scope, Stream } from "effect";
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken } from "../shared/tokens.ts";
 import type { Signal } from "../telemetry/config.ts";
@@ -99,6 +99,8 @@ export interface TelemetryReceiverOptions {
   readonly maxHeldBytes?: number;
   /** The most of them one session's may hold: a quarter of maxHeldBytes unless given. */
   readonly maxSessionHeldBytes?: number;
+  /** How long its stop waits for the requests under way once interrupted: HTTP_STOP_WAIT_MS, but for tests (../shared/http-serve.ts). */
+  readonly stopWaitMs?: number;
 }
 
 /** The session a token is of: its binding's namespace and its volume id, which its rate and what its requests hold are counted by, and what its resources are stamped with. */
@@ -181,6 +183,7 @@ export const serveTelemetryReceiver = Effect.fnUntraced(function*({
   limiter,
   maxHeldBytes = MAX_HELD_BYTES,
   maxSessionHeldBytes = maxHeldBytes / 4,
+  stopWaitMs = HTTP_STOP_WAIT_MS,
 }: TelemetryReceiverOptions): Effect.fn.Return<TelemetryReceiver, HttpServerError.ServeError, Scope.Scope> {
   const budgets = limiter ?? (yield* makeRateLimiter());
   const failing = yield* Ref.make(false);
@@ -292,24 +295,27 @@ export const serveTelemetryReceiver = Effect.fnUntraced(function*({
 
   const handle = Effect.suspend(() => {
     const held = holding();
-    // Interruptible, as the server runs a request's handler uninterruptibly: so the request's
-    // sender going away, which interrupts it, ends its forward too.
-    return Effect.interruptible(receive(held)).pipe(Effect.ensuring(Effect.sync(held.release)));
+    // Interruptible, as every request is (../shared/http-serve.ts): its sender going away ends its forward too.
+    return receive(held).pipe(Effect.ensuring(Effect.sync(held.release)));
   }).pipe(
     Effect.catchTag("HttpServerError", (error) => failed(error.message)),
     Effect.catchDefect((defect) => failed(defect instanceof Error ? defect.message : String(defect))),
     withLogScope("sandbox-telemetry-receiver"),
   );
 
-  const server = yield* NodeHttpServer.make(() => {
-    const server = createServer();
-    server.requestTimeout = REQUEST_TIMEOUT_MS;
-    return server;
-  }, { port, host });
-  yield* server.serve(handle);
-  // Listening on a TCP port, its address is an internet one.
+  const served = yield* serveInterruptibly(handle, {
+    server: () => {
+      const server = createServer();
+      server.requestTimeout = REQUEST_TIMEOUT_MS;
+      return server;
+    },
+    port,
+    host,
+    name: "the sandbox telemetry receiver",
+    stopWaitMs,
+  });
   return {
-    port: server.address._tag === "UnixPathAddress" ? port : server.address.port,
+    port: served.port,
     held: () => ({ bytes: heldBytes, sessions: new Map(sessionsHeld) }),
   };
 });

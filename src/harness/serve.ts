@@ -21,10 +21,10 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { Deferred, Effect, Option, Result, Schema, type Scope, Stream } from "effect";
 import { HttpMiddleware, type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
 import { GRANT_HEADER, isGrant } from "./grant.ts";
@@ -81,6 +81,8 @@ export interface HostServerOptions {
   /** What the host is given of each turn before it runs it: what alasio brought up for it, its workspace's bayma and its Codex login (./program.ts); nothing where none is given. */
   readonly given?: ((start: TurnStart) => Effect.Effect<void>) | undefined;
   readonly keepAliveMs?: number | undefined;
+  /** How long its stop waits for the calls under way once interrupted: HTTP_STOP_WAIT_MS, but for tests (../shared/http-serve.ts). */
+  readonly stopWaitMs?: number | undefined;
 }
 
 /** `body`, as JSON, with `status`. */
@@ -104,7 +106,7 @@ const lines = <A, E>(values: Stream.Stream<A, E>, keepAliveMs: number): HttpServ
  * port it listens on, once it does.
  */
 export const serveHost = Effect.fnUntraced(function*(
-  { port, host: hostname = "0.0.0.0", conversationId, token, granted, given = () => Effect.void, keepAliveMs = KEEP_ALIVE_MS }: HostServerOptions,
+  { port, host: hostname = "0.0.0.0", conversationId, token, granted, given = () => Effect.void, keepAliveMs = KEEP_ALIVE_MS, stopWaitMs = HTTP_STOP_WAIT_MS }: HostServerOptions,
 ): Effect.fn.Return<{ readonly port: number }, HttpServerError.ServeError, Scope.Scope | HarnessHost> {
   const host = yield* HarnessHost;
 
@@ -261,20 +263,12 @@ export const serveHost = Effect.fnUntraced(function*(
     return yield* route(request.method, new URL(request.url, "http://host").pathname).pipe(Effect.catch(Effect.succeed));
   }).pipe(withLogScope("harness-host"));
 
-  const listening = createServer();
-  const server = yield* NodeHttpServer.make(() => listening, { port, host: hostname });
-  // Its server's span of each call continues the trace context it carries; one that carries
+  // Each call interruptible, its stop bounded (../shared/http-serve.ts). What it serves ends as the host stops, its
+  // connections cut, rather than holding its stop until each caller lets go: a reservation's, which its caller holds for
+  // as long as its turn runs. Its server's span of each call continues the trace context it carries; one that carries
   // none is in no trace.
-  yield* server.serve(handle).pipe(
+  return yield* serveInterruptibly(handle, { server: () => createServer(), port, host: hostname, name: "the harness host", stopWaitMs, cutConnections: true }).pipe(
     Effect.provideService(HttpMiddleware.TracerDisabledWhen, (request) => request.headers["traceparent"] === undefined),
     Effect.provideService(HttpMiddleware.SpanNameGenerator, (request) => `harness-host ${new URL(request.url, "http://host").pathname}`),
   );
-  // What it serves ends as the host stops, rather than holding its stop until each caller
-  // lets go: a reservation's, which its caller holds for as long as its turn runs.
-  yield* Effect.addFinalizer(() => Effect.sync(() => {
-    listening.close();
-    listening.closeAllConnections();
-  }));
-  // Listening on a TCP port, its address is an internet one.
-  return { port: server.address._tag === "UnixPathAddress" ? port : server.address.port };
 });

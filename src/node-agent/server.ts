@@ -157,16 +157,17 @@
  * An agent that stops serves on until no restore reads the bucket through it (./store-proxy.ts
  * drained), as a resumed sandbox reads the rest of its pages there, then lets the checkpoints,
  * prepares and copies it runs end (./operations.ts). Its API interrupts the requests under way
- * and waits API_STOP_WAIT_MS at most for them: one still under way then is said and left.
+ * and waits HTTP_STOP_WAIT_MS at most for them: one still under way then is said and left
+ * (../shared/http-serve.ts).
  */
 import { createServer } from "node:http";
 
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import type { V1Pod } from "@kubernetes/client-node";
-import { Cause, Config, Deferred, Effect, Fiber, Option, Redacted, Schedule, Schema, Scope, Stream } from "effect";
+import { Cause, Config, Deferred, Effect, Option, Redacted, Schedule, Schema, type Scope, Stream } from "effect";
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { INITIAL_EVENTS_END, type KubeApiError, KubeClient } from "../kube/client.ts";
+import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
 import {
@@ -255,17 +256,9 @@ export interface NodeAgentServerOptions {
   readonly guard?: GuardRecords;
   /** How long a request asking how a checkpoint or a prepare stands waits for it to end: OPERATION_ANSWER_MS, but for tests. */
   readonly answerWithinMs?: number;
-  /** How long the API's stop waits for the requests under way to end once interrupted: API_STOP_WAIT_MS, but for tests. */
+  /** How long the API's stop waits for the requests under way to end once interrupted: HTTP_STOP_WAIT_MS, but for tests. */
   readonly stopWaitMs?: number;
 }
-
-/**
- * How long the agent's API, as it stops, waits for the requests under way to end once it has
- * interrupted them: one that does not, as one held where an interruption cannot reach it, is
- * said, by its route and how long it has run, and left, so that the agent stops within its
- * grace rather than at its end.
- */
-export const API_STOP_WAIT_MS = 10_000;
 
 /** The most a file written into a workspace may be: a received file's, Telegram's largest a bot gets, with room. */
 export const MAX_WRITE_BYTES = 64 * 1024 ** 2;
@@ -405,7 +398,7 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   memory,
   guard,
   answerWithinMs = OPERATION_ANSWER_MS,
-  stopWaitMs = API_STOP_WAIT_MS,
+  stopWaitMs = HTTP_STOP_WAIT_MS,
 }: NodeAgentServerOptions): Effect.fn.Return<{ readonly port: number }, HttpServerError.ServeError, Scope.Scope> {
   const scope = yield* Effect.scope;
   const checkpoints = yield* makeOperations<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred>(scope, failureOf);
@@ -588,51 +581,16 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
     withLogScope("node-agent"),
   );
 
-  // Each request interruptible, as Effect's server runs its handler uninterruptibly (effect/http HttpEffect toHandled):
-  // so that what bounds a request's waits (Effect.timeout, Effect.all, a race) can interrupt what it bounds, as can a
-  // client that goes and the API's stop. The requests under way, by their route and start, as the stop says those it leaves.
-  const underWay = new Map<number, { readonly route: string; readonly at: number; readonly fiber: Fiber.Fiber<unknown, unknown> }>();
-  let requests = 0;
-  const tracked = Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
-    Effect.withFiber((fiber) => {
-      const id = ++requests;
-      underWay.set(id, { route: `${request.method} ${request.url}`, at: Date.now(), fiber });
-      return handle.pipe(Effect.interruptible, Effect.ensuring(Effect.sync(() => underWay.delete(id))));
-    })
-  );
-  // The server in a scope of its own, whose stop interrupts the requests under way and waits for them: waited for
-  // stopWaitMs at most, those still under way then said and left.
-  const serving = yield* Scope.make();
-  yield* Effect.addFinalizer((exit) =>
-    Effect.gen(function*() {
-      // Before the server's own stop: what is held for a change is refused at once.
-      yield* Deferred.succeed(stopping, undefined);
-      // Interrupted at once, not once the server has waited for their connections to end.
-      yield* Effect.forkDetach(Fiber.interruptAll([...underWay.values()].map(({ fiber }) => fiber)));
-      const closing = yield* Effect.forkDetach(Scope.close(serving, exit));
-      const stopped = yield* Effect.callback<boolean>((resume) => {
-        const timer = setTimeout(() => resume(Effect.succeed(false)), stopWaitMs);
-        const unobserved = closing.addObserver(() => {
-          clearTimeout(timer);
-          resume(Effect.succeed(true));
-        });
-        return Effect.sync(() => {
-          clearTimeout(timer);
-          unobserved();
-        });
-      });
-      if (stopped) return;
-      const now = Date.now();
-      const left = [...underWay.values()].map(({ route, at }) => `${route}, under way for ${Math.round((now - at) / 1000)} s`);
-      yield* Effect.logWarning(
-        `the node agent's API stopped without its requests under way, which it waited ${stopWaitMs / 1000} s for once interrupted: ${left.join("; ") || "none, its connections still open"}`,
-      );
-    })
-  );
-  const server = yield* NodeHttpServer.make(() => createServer(), { port, host }).pipe(Scope.provide(serving));
-  yield* server.serve(tracked).pipe(Scope.provide(serving));
-  // Listening on a TCP port, its address is an internet one.
-  return { port: server.address._tag === "UnixPathAddress" ? port : server.address.port };
+  // Each request interruptible, its stop bounded (../shared/http-serve.ts); before it interrupts them, what is held
+  // for a change is refused at once.
+  return yield* serveInterruptibly(handle, {
+    server: () => createServer(),
+    port,
+    host,
+    name: "the node agent's API",
+    stopWaitMs,
+    stopping: Deferred.succeed(stopping, undefined).pipe(Effect.asVoid),
+  });
 });
 
 /**
