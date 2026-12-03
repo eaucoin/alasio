@@ -18,6 +18,9 @@ mkdir -p "$BENCH_DIR/logs"
     awk '$3 !~ /^(loop|ram)/ && $3 !~ /[0-9]$/ || $3 ~ /nvme[0-9]+n[0-9]+$/ {print "disk", $3, $6, $10, $13}' /proc/diskstats
   done
 ) >"$BENCH_DIR/logs/pressure.log" &
+# Each group of the runner's processes' CPU time every 0.2 s (kubelet in k3s, containerd, the shim, the gofer, the
+# sentry, the store, its proxy), to tell which keeps its CPUs busy as a restore waits.
+python3 bench/alasio/proc-cpu.py >"$BENCH_DIR/logs/proc-cpu.log" &
 # The runner's writeback held to 256 MiB dirty, 64 MiB before it starts: a save of 3 GiB left gigabytes dirty on the
 # disk the store and the node's cache share with k3s, and the stall of the fsyncs behind them ended k3s ("Transaction
 # commit failed"). Said in logs/writeback.txt.
