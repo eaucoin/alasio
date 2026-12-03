@@ -225,12 +225,12 @@ export async function probeStore(node: string): Promise<Record<string, number>> 
  * `node`, with the agent's key and bucket, the store by its Service's address, and the agent's
  * token, as the agent's own client of the bucket and the gateway's of the agent: from the node, as
  * a program run in the agent's container is charged to its memory, which the agent's own work
- * fills (one such, 137, ended the agent under a save). Its last line printed.
+ * fills (one such, 137, ended the agent under a save). `environment` besides. Its last line printed.
  */
-export async function inAgentNetwork(node: string, argv: readonly string[]): Promise<string> {
+export async function inAgentNetwork(node: string, argv: readonly string[], environment: Readonly<Record<string, string>> = {}): Promise<string> {
   const pid = await agentPid(node);
-  const environment = (await onNode(node, `tr '\\0' '\\n' < /proc/${pid}/environ`)).split("\n");
-  const of = (name: string) => environment.find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
+  const agents = (await onNode(node, `tr '\\0' '\\n' < /proc/${pid}/environ`)).split("\n");
+  const of = (name: string) => agents.find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
   const given = {
     S3_ENDPOINT: `http://${await storeAddress()}:8333`,
     S3_REGION: of("S3_REGION"),
@@ -238,6 +238,7 @@ export async function inAgentNetwork(node: string, argv: readonly string[]): Pro
     AWS_ACCESS_KEY_ID: of("AWS_ACCESS_KEY_ID"),
     AWS_SECRET_ACCESS_KEY: of("AWS_SECRET_ACCESS_KEY"),
     [NODE_AGENT_TOKEN_VARIABLE]: of(NODE_AGENT_TOKEN_VARIABLE),
+    ...environment,
   };
   const assignments = Object.entries(given).map(([name, value]) => `${name}='${value}'`).join(" ");
   const printed = await onNode(node, `nsenter --target ${pid} --net env ${assignments} ${process.execPath} ${argv.map((arg) => `'${arg}'`).join(" ")}`);

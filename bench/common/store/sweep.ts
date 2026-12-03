@@ -5,7 +5,8 @@
  *   node sweep.ts sweep [--prefix bench-sweep/] [--object-mib 1024] [--connections 1,4,8,16,32,64] [--ranges-mib 4,16,64]
  *     an object of --object-mib put once, then, for each range size and connection count, the
  *     whole of it read in ranged GETs of that size, that many at once, and as many PUTs of that
- *     size put as parts of a multipart upload, that many at once: each cell's MB/s; and the
+ *     size put as parts of a multipart upload, that many at once: each cell's MB/s, and the CPU
+ *     seconds each part of the store used in its GETs and in its PUTs (BENCH_STORE_CGROUPS); and the
  *     first bytes of 200 GETs of 4 KiB, one at a time, their distribution.
  *   node sweep.ts conditional [--prefix bench-conditional/] [--races 20] [--racers 16] [--times 100]
  *     what the store answers to conditional PUTs (If-Match, If-None-Match), whether of racers
@@ -15,6 +16,7 @@
  * Each prints one JSON object.
  */
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Agent } from "node:http";
 import { parseArgs } from "node:util";
 
@@ -37,6 +39,32 @@ import { clientConfig, storeFromEnvironment } from "./s3.ts";
 const MIB = 1024 ** 2;
 const seconds = (from: bigint) => Number(process.hrtime.bigint() - from) / 1e9;
 const ms = (from: bigint) => seconds(from) * 1000;
+
+/**
+ * The CPU the store's parts have used from now, in seconds by part, as `since` reads it: each part's
+ * cgroup's cpu.stat, as BENCH_STORE_CGROUPS names them ({"<part>": "<path of its cpu.stat>"}), read
+ * where the sweep runs, on the node. None where it names none; a part whose file cannot be read, null.
+ */
+function storeCpu(): { readonly since: () => Record<string, number | null> } {
+  const files = JSON.parse(process.env["BENCH_STORE_CGROUPS"] ?? "{}") as Record<string, string>;
+  const usage = (file: string): number | null => {
+    try {
+      const line = readFileSync(file, "utf8").split("\n").find((each) => each.startsWith("usage_usec "));
+      return line === undefined ? null : Number(line.slice("usage_usec ".length));
+    } catch {
+      return null;
+    }
+  };
+  const before = Object.fromEntries(Object.entries(files).map(([part, file]) => [part, usage(file)]));
+  return {
+    since: () =>
+      Object.fromEntries(Object.entries(files).map(([part, file]) => {
+        const now = usage(file);
+        const then = before[part];
+        return [part, now === null || then === null || then === undefined ? null : (now - then) / 1e6];
+      })),
+  };
+}
 
 /** A client of `connections` sockets at most. */
 const clientOf = (connections: number): S3Client =>
@@ -74,6 +102,7 @@ export async function sweep(prefix: string, objectMib: number, connections: read
       const client = clientOf(atOnce);
       const range = rangeMib * MIB;
       const parts = Math.ceil(size / range);
+      let cpu = storeCpu();
       let started = process.hrtime.bigint();
       await inParallel(parts, atOnce, async (index) => {
         const start = index * range;
@@ -82,11 +111,14 @@ export async function sweep(prefix: string, objectMib: number, connections: read
         if (got?.length !== end - start + 1) throw new Error(`${object} ${start}-${end} gave ${got?.length} bytes`);
       });
       const getMbS = size / 1e6 / seconds(started);
+      const getCpuS = cpu.since();
+      cpu = storeCpu();
       started = process.hrtime.bigint();
       await multipart(client, bucket, `${prefix}put-${rangeMib}-${atOnce}`, body, Math.max(5 * MIB, range), atOnce);
       const putMbS = size / 1e6 / seconds(started);
+      const putCpuS = cpu.since();
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: `${prefix}put-${rangeMib}-${atOnce}` }));
-      cells.push({ range_mib: rangeMib, connections: atOnce, get_mb_s: getMbS, put_mb_s: putMbS });
+      cells.push({ range_mib: rangeMib, connections: atOnce, get_mb_s: getMbS, put_mb_s: putMbS, get_cpu_s: getCpuS, put_cpu_s: putCpuS });
       client.destroy();
     }
   }
