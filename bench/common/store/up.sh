@@ -13,7 +13,8 @@
 # - bridge: the parts on a network of their own, each in its own network namespace, reached through
 #   a bridge, as pods are on a node, rather than on the host's;
 # - sysctls: the gateway's kernel buffers per connection alasio's (GATEWAY_SYSCTLS; needs bridge);
-# - memlimit: each part's memory limit alasio's, and the gateway's Go memory limit (GOMEMLIMIT);
+# - memlimit: each part's memory limit alasio's, and the gateway's Go memory limit (GOMEMLIMIT); with
+#   volume<N>g, the volume server's N GiB rather than alasio's 2 GiB;
 # - tls: the store's gRPC mutual TLS, each part presenting a certificate of its own, of one
 #   authority, and taking only its peers' (security.toml), and the filers' JWT signing keys.
 # toxiproxy listens on :28333, as SeaweedFS takes its S3 port plus 10000 for the gateway's gRPC.
@@ -32,6 +33,9 @@ SEAWEEDFS=chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186
 TOXIPROXY=ghcr.io/shopify/toxiproxy:2.13.0
 NETWORK=bench-store
 has() { [[ $settings == *",$1,"* ]]; }
+# The volume server's memory limit with memlimit: alasio's 2 GiB, or the size of a word volume<N>g.
+volume_memory=2g
+[[ $settings =~ ,volume([0-9]+)g, ]] && volume_memory=${BASH_REMATCH[1]}g
 if [ "$settings" != ",," ] && [ "$topology" != split ]; then
   echo "settings are split's alone" >&2
   exit 2
@@ -109,7 +113,7 @@ part() {
   if has memlimit; then
     case "$name" in
       master | filer) options+=(--memory 1g) ;;
-      volume) options+=(--memory 2g) ;;
+      volume) options+=(--memory "$volume_memory") ;;
       s3) options+=(--memory 2g --env GOMEMLIMIT=1228MiB) ;;
     esac
   fi

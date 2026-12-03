@@ -6,7 +6,7 @@
  *     an object of --object-mib put once, then, for each range size and connection count, the
  *     whole of it read in ranged GETs of that size, that many at once, and as many PUTs of that
  *     size put as parts of a multipart upload, that many at once: each cell's MB/s, and the CPU
- *     seconds each part of the store used in its GETs and in its PUTs (BENCH_STORE_CGROUPS); and the
+ *     seconds each part of the store used in its GETs and in its PUTs, and its memory (BENCH_STORE_CGROUPS); and the
  *     first bytes of 200 GETs of 4 KiB, one at a time, their distribution.
  *   node sweep.ts conditional [--prefix bench-conditional/] [--races 20] [--racers 16] [--times 100]
  *     what the store answers to conditional PUTs (If-Match, If-None-Match), whether of racers
@@ -66,6 +66,58 @@ function storeCpu(): { readonly since: () => Record<string, number | null> } {
   };
 }
 
+/** The memory.stat counters the sweep reads of each part's cgroup: its page cache's reclaim and refaults. */
+const RECLAIM = ["pgscan", "pgsteal", "workingset_refault_file"] as const;
+
+/**
+ * The memory of the store's parts from now, as `stop` reads it, from the cgroup beside each cpu.stat
+ * BENCH_STORE_CGROUPS names: each part's working set as kubelet counts it (memory.current less
+ * inactive_file), its most over the time sampled every 250 ms and at the end, memory.current at the
+ * end, and its page cache's reclaim meanwhile (RECLAIM). A part whose files cannot be read, null.
+ */
+function storeMemory(): { readonly stop: () => Record<string, Record<string, number> | null> } {
+  const files = JSON.parse(process.env["BENCH_STORE_CGROUPS"] ?? "{}") as Record<string, string>;
+  const read = (file: string): Record<string, number> | null => {
+    try {
+      const dir = file.slice(0, file.lastIndexOf("/"));
+      const stat = Object.fromEntries(readFileSync(`${dir}/memory.stat`, "utf8").trim().split("\n").map((line) => line.split(" ")).map(([key = "", value = "0"]) => [key, Number(value)]));
+      const current = Number(readFileSync(`${dir}/memory.current`, "utf8").trim());
+      return { ...stat, current, working_set: current - (stat["inactive_file"] ?? 0) };
+    } catch {
+      return null;
+    }
+  };
+  const before = Object.fromEntries(Object.entries(files).map(([part, file]) => [part, read(file)]));
+  const most: Record<string, number> = {};
+  const sample = () => {
+    for (const [part, file] of Object.entries(files)) {
+      const now = read(file);
+      if (now !== null) most[part] = Math.max(most[part] ?? 0, now["working_set"] ?? 0);
+    }
+  };
+  sample();
+  const timer = setInterval(sample, 250);
+  return {
+    stop: () => {
+      clearInterval(timer);
+      sample();
+      return Object.fromEntries(Object.entries(files).map(([part, file]) => {
+        const now = read(file);
+        const then = before[part];
+        if (now === null || then === null || then === undefined) return [part, null];
+        return [part, {
+          working_set_most: most[part] ?? 0,
+          working_set: now["working_set"] ?? 0,
+          current: now["current"] ?? 0,
+          active_file: now["active_file"] ?? 0,
+          inactive_file: now["inactive_file"] ?? 0,
+          ...Object.fromEntries(RECLAIM.map((key) => [key, (now[key] ?? 0) - (then[key] ?? 0)])),
+        }];
+      }));
+    },
+  };
+}
+
 /** A client of `connections` sockets at most. */
 const clientOf = (connections: number): S3Client =>
   new S3Client({ ...clientConfig(), requestHandler: new NodeHttpHandler({ httpAgent: new Agent({ keepAlive: true, maxSockets: connections }) }) });
@@ -103,6 +155,7 @@ export async function sweep(prefix: string, objectMib: number, connections: read
       const range = rangeMib * MIB;
       const parts = Math.ceil(size / range);
       let cpu = storeCpu();
+      let memory = storeMemory();
       let started = process.hrtime.bigint();
       await inParallel(parts, atOnce, async (index) => {
         const start = index * range;
@@ -112,13 +165,16 @@ export async function sweep(prefix: string, objectMib: number, connections: read
       });
       const getMbS = size / 1e6 / seconds(started);
       const getCpuS = cpu.since();
+      const getMemory = memory.stop();
       cpu = storeCpu();
+      memory = storeMemory();
       started = process.hrtime.bigint();
       await multipart(client, bucket, `${prefix}put-${rangeMib}-${atOnce}`, body, Math.max(5 * MIB, range), atOnce);
       const putMbS = size / 1e6 / seconds(started);
       const putCpuS = cpu.since();
+      const putMemory = memory.stop();
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: `${prefix}put-${rangeMib}-${atOnce}` }));
-      cells.push({ range_mib: rangeMib, connections: atOnce, get_mb_s: getMbS, put_mb_s: putMbS, get_cpu_s: getCpuS, put_cpu_s: putCpuS });
+      cells.push({ range_mib: rangeMib, connections: atOnce, get_mb_s: getMbS, put_mb_s: putMbS, get_cpu_s: getCpuS, put_cpu_s: putCpuS, get_memory: getMemory, put_memory: putMemory });
       client.destroy();
     }
   }
