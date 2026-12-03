@@ -252,7 +252,7 @@ describe("configuration", () => {
       deltaAfterColdRestore: true,
       restoreWritesCache: false,
       restoreReads: "proxy",
-      nodeAgent: { resources: { requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "512Mi" } } },
+      nodeAgent: { resources: { requests: { cpu: "250m", memory: "160Mi" }, limits: { memory: "512Mi" } } },
     });
   });
 
@@ -2707,7 +2707,7 @@ describe("node agents", () => {
     ]);
     assert.deepEqual(container?.ports, [{ name: "api", containerPort: 8484 }]);
     assert.deepEqual(container?.readinessProbe, { httpGet: { path: "/healthz", port: "api" }, periodSeconds: 10 });
-    assert.deepEqual(container?.resources, { requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "512Mi" } });
+    assert.deepEqual(container?.resources, { requests: { cpu: "250m", memory: "160Mi" }, limits: { memory: "512Mi" } });
     // First, as the pod starts, it says the node's CPU features under the current release, as runsc does, with the paths runsc reads.
     const [features, ...others] = pod?.initContainers ?? [];
     assert.deepEqual(others, []);
