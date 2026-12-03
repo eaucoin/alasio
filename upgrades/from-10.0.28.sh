@@ -428,29 +428,36 @@ store_vacuum_paused_after() {
 # While the upgrade runs: the compaction paused as soon as the upgrade has rolled the masters, each ready at the revision it rolled
 # them to, which forget the pause as they start, before their first compaction, some 14 minutes after they start, which an
 # upgrade that goes on longer would let through; looked for every POLL_SECONDS, for PAUSE_WATCH_SECONDS at most, beside the
-# upgrade, which ends it once it is through. Masters it does not roll keep the pause they have.
+# upgrade, which ends it once it is through. Masters it does not roll keep the pause they have. Told to end, it looks no more,
+# but a pause it has begun is ended, and said, first: bash runs its TERM trap only once the command it runs then has ended.
 store_vacuum_watched() {
-  local waited=0 before rolled current count updated ready
+  local waited=0 ended= before rolled current count updated ready
+  trap 'ended=1' TERM
   before=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}' 2>/dev/null || true)
-  while [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
+  while [ -z "$ended" ] && [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
     # Its revision to roll to, the one it runs, its count, and those updated and ready.
-    IFS=/ read -r rolled current count updated ready < <(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true)
-    if [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ] &&
+    # kubectl ends its jsonpath with no newline, so read says it met the end: what it read is kept all the same.
+    IFS=/ read -r rolled current count updated ready < <(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true) || true
+    if [ -z "$ended" ] && [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ] &&
       store_vacuum_pause 2>/dev/null; then
       log "the object store's compaction paused on $(seaweedfs_of "$(store_image)") as the upgrade rolled its masters, while it runs on"
       return 0
     fi
-    sleep "$POLL_SECONDS"
+    # The wait between two looks, which being told to end cuts short.
+    sleep "$POLL_SECONDS" &
+    wait $! || kill $! 2>/dev/null || true
     waited=$((waited + POLL_SECONDS))
   done
 }
-# The watch of the compaction's pause beside the upgrade, where it was started, ended.
+# The watch of the compaction's pause beside the upgrade, where it was started, ended: told to, and waited for, a pause it began
+# ended and said.
 store_vacuum_unwatched() {
   [ -n "${watcher:-}" ] || return 0
-  kill "$watcher" 2>/dev/null || true
+  kill -TERM "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
   watcher=
 }
+
 # The store's compaction paused (volume.vacuum.disable), and the ConfigMap told from when, which `alasio status` reads it by;
 # saying which failed. As the cut-over pauses it, and pause.sh again, where a master started anew has forgotten it.
 store_vacuum_pause() {

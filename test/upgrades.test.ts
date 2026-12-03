@@ -98,6 +98,8 @@ function machine() {
   const configMaps = join(root, "config-maps");
   const named = join(root, "named");
   const configMapsFail = join(root, "config-maps-fail");
+  const patchHold = join(root, "patch-hold");
+  const patchHeld = join(root, "patch-held");
   const changes = join(root, "changes");
   const masterImage = join(root, "master-image");
   const masterRevision = join(root, "master-revision");
@@ -136,7 +138,7 @@ case "$*" in
   "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.spec.template.spec.containers[?(@.name==\\"master\\")].image}") cat '${masterImage}' 2>/dev/null || printf '%s' '${IMAGE}' ;;
   "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.status.updateRevision}") cat '${masterRevision}' 2>/dev/null || echo first ;;
   "-n alasio get statefulset alasio-seaweedfs-master -o jsonpath={.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}")
-    revision=$(cat '${masterRevision}' 2>/dev/null || echo first); echo "$revision/$revision/1/1/1" ;;
+    revision=$(cat '${masterRevision}' 2>/dev/null || echo first); printf '%s' "$revision/$revision/1/1/1" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.replicas}")
     count=$(cat '${counts}'/"$5" 2>/dev/null || echo 1); echo "$count/$count" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}/{.status.readyReplicas}"|"-n alasio get deployment alasio-seaweedfs -o jsonpath={.spec.replicas}/{.status.readyReplicas}")
@@ -147,7 +149,10 @@ case "$*" in
   "-n alasio exec -i deployment/alasio-seaweedfs -c buckets -- sh -c weed shell -master=alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio:9333 -filer=alasio-seaweedfs-filer:8888")
     cat >>'${shell}'; [ ! -e '${shellFails}' ] || echo "error: the shell fails, as the test asks" ;;
   "-n alasio get configmap ${STORE_SNAPSHOT_CONFIGMAP} -o jsonpath={.data.path} --ignore-not-found") cat '${named}' 2>/dev/null || true ;;
-  "-n alasio patch configmap ${STORE_SNAPSHOT_CONFIGMAP} --type merge -p "*) echo "$*" >>'${configMaps}' ;;
+  "-n alasio patch configmap ${STORE_SNAPSHOT_CONFIGMAP} --type merge -p "*)
+    # The first patch once the test's hold is there held a second, as an API server slow to answer holds it, said by its mkdir.
+    if [ -e '${patchHold}' ] && mkdir '${patchHeld}' 2>/dev/null; then sleep 1; fi
+    echo "$*" >>'${configMaps}' ;;
   "-n alasio scale statefulset "*" --replicas="*)
     ! grep -qx "$5" '${scaleFails}' 2>/dev/null || exit 1
     count=\${6#--replicas=}
@@ -289,6 +294,9 @@ esac
     masterImage: (image: string) => writeFileSync(masterImage, image),
     masterImageFile: masterImage,
     masterRevisionFile: masterRevision,
+    /** Holds the ConfigMap's next patch a second once this file is there, saying it is held by `patchHeldDirectory`. */
+    patchHoldFile: patchHold,
+    patchHeldDirectory: patchHeld,
     /** Makes the scale of the StatefulSet `part` fail, or, given none, every one's succeed. */
     scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
     /** Makes the owner's group another account's too. */
@@ -776,12 +784,36 @@ test("the cut-over pauses the store's compaction as soon as the upgrade has roll
   const at = machine();
   try {
     at.store();
+    at.shell();
     // An upgrade that rolls the masters onto this release's SeaweedFS, and waits, ten seconds at most, for the compaction's pause.
     const upgrade = `sleep 1.5; printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; echo second >'${at.masterRevisionFile}'; for i in $(seq 100); do [ "$(grep -c vacuum.disable '${at.shellFile}')" -ge 2 ] && echo paused-as-it-runs >>'${join(at.snapshot, "..", "..", "ran")}' && exit 0; sleep 0.1; done`;
     const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1" });
     assert.equal(run.code, 0, run.said);
     assert.deepEqual(at.ran(), ["check", "paused-as-it-runs"]);
     assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as the upgrade rolled its masters, while it runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    // Paused three times: as the snapshot was taken, then, the ConfigMap told, as the masters rolled and once the upgrade was through.
+    assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 3);
+    assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 2);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over whose upgrade ends as the masters' compaction is being paused lets that pause end, said, before it goes on", () => {
+  const at = machine();
+  try {
+    at.store();
+    at.shell();
+    // An upgrade that rolls the masters once the watch beside it has read the revision they run, and ends as soon as the
+    // watch is telling the ConfigMap of its pause, which the API server holds a second: the cut-over ends the watch in
+    // the middle of its pause.
+    const upgrade = `: >'${at.patchHoldFile}'; sleep 1.5; printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; echo second >'${at.masterRevisionFile}'; for i in $(seq 200); do [ -d '${at.patchHeldDirectory}' ] && exit 0; sleep 0.05; done; exit 1`;
+    const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1" });
+    assert.equal(run.code, 0, run.said);
+    // The pause the watch began, ended and said before the cut-over goes on to pause it again once the upgrade is through.
+    assert.match(run.said, /upgrading, from the cut-over[^\n]*\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54 as the upgrade rolled its masters, while it runs on\n[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 3);
+    assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 2);
   } finally {
     at.remove();
   }
