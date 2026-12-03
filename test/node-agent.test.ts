@@ -293,6 +293,8 @@ interface NodeOptions {
   readonly restores?: Restores;
   /** Whether its agent's restores from the bucket keep their image's pages metadata for the next delta (NodeAgentOptions deltaAfterColdRestore). */
   readonly deltaAfterColdRestore?: boolean;
+  /** How long its agent's releases' uploads yield to restores reading, in ms (NodeAgentOptions releaseYieldMs): none unless given, as tests of a release's own timing ask. */
+  readonly releaseYieldMs?: number;
 }
 
 /**
@@ -306,7 +308,7 @@ async function withBucket(
   const root = mkdtempSync(join(tmpdir(), "alasio-node-agent-"));
   const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
   const bucket = makeS3Bucket({ endpoint: s3.endpoint, region: "us-east-1", bucket: "snapshots", ...CREDENTIALS, ...resends });
-  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, restores }: NodeOptions = {}) =>
+  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores }: NodeOptions = {}) =>
     Effect.gen(function*() {
       const releases = fakeReleases(join(root, name), installed);
       const cacheDir = join(root, name, "cache");
@@ -353,6 +355,7 @@ async function withBucket(
         ...(onePassSaves === undefined ? {} : { onePassSaves }),
         ...(restores === undefined ? {} : { restores }),
         ...(deltaAfterColdRestore === undefined ? {} : { deltaAfterColdRestore }),
+        releaseYieldMs,
       });
       return { releases, cacheDir, cache, host, storeProxy, goferReads, agent: yield* restarted, restarted, pod, compacted };
     });
@@ -2070,6 +2073,33 @@ test("a live save's reads and upload yield to a restore on its node reading its 
       assert.ok(Date.now() - asked < 10_000 && liveTook < 15_000, `the live save took ${liveTook} ms`);
       assert.ok(puts() > before);
       assert.equal(released.layers.length >= 1, true);
+    })
+  ));
+
+test("a release's upload yields to a restore on its node reading its image, for as long as its budget from its upload's start at the most, then goes on; not at all where none reads", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const here = yield* node("node-1", { releaseYieldMs: 1_500 });
+      const { runscDir, prepareOther } = yield* yieldingTo(here);
+      const timedRelease = (containerId: string) => Effect.gen(function*() {
+        const started = Date.now();
+        yield* here.agent.checkpoint(request("fs-abc", containerId));
+        return Date.now() - started;
+      });
+      // No restore reads: no wait.
+      assert.ok((yield* timedRelease(CONTAINER)) < 1_500);
+      // fs-other prepared, and so read from now on, never resumed: it reads on, and the release waits its budget, its
+      // parts unsent meanwhile, then goes on all the same.
+      writeFileSync(join(runscDir, "hold-wait"), "");
+      yield* prepareOther;
+      const puts = () => s3.requests.filter((asked) => asked.startsWith("PUT main/fs-abc/layers/")).length;
+      const before = puts();
+      const releasing = yield* Effect.forkChild(timedRelease(OTHER_CONTAINER));
+      yield* Effect.sleep("1 second");
+      assert.equal(puts(), before);
+      const spent = yield* Fiber.join(releasing);
+      assert.ok(spent >= 1_500 && spent < 6_000, `it took ${spent} ms`);
+      assert.ok(puts() > before);
     })
   ));
 

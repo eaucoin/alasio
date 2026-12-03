@@ -129,6 +129,7 @@ import {
   LOADING_SAVE_FLOOR_SECONDS,
   LOADING_SAVE_LATEST_SECONDS,
   LOADING_STALL_SECONDS,
+  RELEASE_YIELD_SECONDS,
   RESTORE_RUNNING_WAIT_MS,
   restoresByUrl,
   restoresFromBucket,
@@ -883,6 +884,11 @@ export interface NodeAgentOptions {
    */
   readonly deltaAfterColdRestore?: boolean;
   /**
+   * How long, from as its upload begins, a release's upload may yield to the restores on its node that read their images,
+   * in ms: RELEASE_YIELD_SECONDS unless told.
+   */
+  readonly releaseYieldMs?: number;
+  /**
    * Records, beside the workspace's files, the compaction of its snapshot `from` this agent
    * committed, `manifest` (./workspaces.ts setCompacted): what a restore of a workspace released
    * into `from` restores instead. One that fails leaves that restore to the snapshot compacted
@@ -1416,7 +1422,7 @@ interface ParentImage {
 }
 
 /** The node agent of `options`, whose operations on a workspace run one at a time while the scope lasts. */
-export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
+export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
   /** How many calls of the cache's may have changed what it holds: what holdingsAfter waits on, and what holdings reads its listing as of. */
   const cacheChanges = yield* SubscriptionRef.make(0);
   const cache = telling(given, SubscriptionRef.update(cacheChanges, (count) => count + 1));
@@ -1473,13 +1479,14 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       () => Effect.sync(() => ((releasesWaiting.get(prefix) ?? 1) > 1 ? releasesWaiting.set(prefix, (releasesWaiting.get(prefix) ?? 1) - 1) : releasesWaiting.delete(prefix))),
     );
   /**
-   * What each part of a live save's upload of the workspace `prefix` waits for, yielding: until no restore on the
-   * node reads its image, until `deadline`, its budget's end, by the agent's clock, or until a release of the workspace
-   * waits for the lock the save holds, whichever comes first; at once past its budget or while a release waits.
+   * What each part of a save's upload of the workspace `prefix` waits for, yielding: until no restore on the node reads
+   * its image, until `deadline`, its budget's end, by the agent's clock, or, of a live save, until a release of the
+   * workspace waits for the lock the save holds, whichever comes first; at once past its budget, or, of a live save, while
+   * a release waits. A release's own (`released`) waits on no release.
    */
-  const yieldingUntil = (prefix: string, deadline: number) => async (): Promise<void> => {
+  const yieldingUntil = (prefix: string, deadline: number, released = false) => async (): Promise<void> => {
     const left = deadline - Date.now();
-    if (releasesWaiting.has(prefix) || left <= 0) return;
+    if ((!released && releasesWaiting.has(prefix)) || left <= 0) return;
     const waiters = yielding.get(prefix) ?? new Set<() => void>();
     yielding.set(prefix, waiters);
     let wake = (): void => {};
@@ -1954,8 +1961,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       yield* cache.commit(environment, workspace, snapshot, image.digest).pipe(step("alasio.node_agent.checkpoint.cache", request));
       const directory = cache.image(environment, workspace, image.digest);
       const put = "alasio.node_agent.checkpoint.upload.put";
-      // A live save's reads and uploads yield to the node's restores within its budget, as long as no release waits for it.
-      const yieldFor = live?.yieldForMs === undefined ? undefined : yieldingUntil(prefixOf(request), takenAt + live.yieldForMs);
+      // A live save's reads and uploads yield to the node's restores within its budget, as long as no release waits for it;
+      // a release's, for releaseYieldMs from now, as its upload begins.
+      const yieldFor = live === undefined
+        ? releaseYieldMs > 0 ? yieldingUntil(prefixOf(request), Date.now() + releaseYieldMs, true) : undefined
+        : live.yieldForMs === undefined ? undefined : yieldingUntil(prefixOf(request), takenAt + live.yieldForMs);
       // In one pass: each of its files hashed as it is uploaded, all at once, and what it refers to taken to be in the bucket
       // as its parent's manifest says, looked at once it is committed (checkLater). Or its files' SHA-256 first, then each
       // uploaded in turn, then its own image and those it refers to looked at together, as the prepare of a restore looks at
