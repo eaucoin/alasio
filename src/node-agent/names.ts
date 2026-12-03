@@ -497,6 +497,16 @@ export const SAVE_LOAD_WAIT_SECONDS = 5 * 60;
 export const LOAD_WAIT_WATCHDOG_MARGIN_SECONDS = 60;
 
 /**
+ * How long, from as its upload begins, a release's upload may yield to the restores on its node that read their images (from
+ * their prepare until runsc has read every page): 10 s, about how long a restore beside a release takes from its prepare to
+ * its first exec. A restore beside a release waited on the CPU the release's upload took (CPU, not the disk: its pod and the
+ * node agent's waited on it a fifth and a third of the time); a release that coincides with one is durable that much later at
+ * most, which is far within what alasio waits for a save (OPERATION_LIMIT_SECONDS) and the latest a save loading may be cut
+ * (LOADING_SAVE_LATEST_SECONDS).
+ */
+export const RELEASE_YIELD_SECONDS = 10;
+
+/**
  * How long a workspace's release saves may have been deferred, as their waits for its pages
  * still loading expired (./agent.ts SaveDeferred), before its next is bounded as one of a release
  * that does not bound it (boundWhileLoading): an hour. Its restore's token is then revoked once
