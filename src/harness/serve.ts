@@ -24,7 +24,7 @@ import { createServer } from "node:http";
 import { Deferred, Effect, Option, Result, Schema, type Scope, Stream } from "effect";
 import { HttpMiddleware, type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { HTTP_STOP_WAIT_MS, serveInterruptibly } from "../shared/http-serve.ts";
+import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
 import { GRANT_HEADER, isGrant } from "./grant.ts";
@@ -100,6 +100,23 @@ const lines = <A, E>(values: Stream.Stream<A, E>, keepAliveMs: number): HttpServ
     Stream.encodeText(Stream.map(Stream.merge(values, Stream.as(Stream.tick(keepAliveMs), { alive: true }), { haltStrategy: "left" }), (value) => `${JSON.stringify(value)}\n`)),
     { contentType: "application/x-ndjson" },
   );
+
+/**
+ * The most a call that changes something takes, as the host stops: within the 30 s grace its
+ * pod is given, so that the host stops within it, a turn under way left past it.
+ */
+export const HOST_CHANGE_BOUND_MS = 20_000;
+
+/** The calls that wait, or read: those a caller going away, or the host's stop, ends. */
+const WAITING_CALLS = new Set<string>([HOST_PATHS.reserve, HOST_PATHS.attach, HOST_PATHS.status, HOST_PATHS.backgroundWork, HOST_PATHS.drain, HOST_PATHS.goalRead, HOST_PATHS.goalTurn, "/healthz"]);
+
+/**
+ * What a call is (../shared/http-serve.ts): one that waits or reads can be interrupted; one
+ * that changes something (a turn, a steer, a goal set) runs to its end within HOST_CHANGE_BOUND_MS
+ * of the host's stop, its caller going away or not.
+ */
+export const callKind = (_method: string, url: string): RequestKind =>
+  WAITING_CALLS.has(new URL(url, "http://host").pathname) ? WAITS : changes(HOST_CHANGE_BOUND_MS);
 
 /**
  * Serves `HarnessHost` for the conversation `conversationId`, until the scope closes: the
@@ -263,11 +280,10 @@ export const serveHost = Effect.fnUntraced(function*(
     return yield* route(request.method, new URL(request.url, "http://host").pathname).pipe(Effect.catch(Effect.succeed));
   }).pipe(withLogScope("harness-host"));
 
-  // Each call interruptible, its stop bounded (../shared/http-serve.ts). What it serves ends as the host stops, its
-  // connections cut, rather than holding its stop until each caller lets go: a reservation's, which its caller holds for
-  // as long as its turn runs. Its server's span of each call continues the trace context it carries; one that carries
-  // none is in no trace.
-  return yield* serveInterruptibly(handle, { server: () => createServer(), port, host: hostname, name: "the harness host", stopWaitMs, cutConnections: true }).pipe(
+  // Its waits interruptible, its changes run to their end, its stop bounded (../shared/http-serve.ts). A reservation, which
+  // its caller holds for as long as its turn runs, ends as the host stops, rather than holding its stop until its caller
+  // lets go. Its server's span of each call continues the trace context it carries; one that carries none is in no trace.
+  return yield* serveBounded(handle, { server: () => createServer(), port, host: hostname, name: "the harness host", kindOf: callKind, stopWaitMs }).pipe(
     Effect.provideService(HttpMiddleware.TracerDisabledWhen, (request) => request.headers["traceparent"] === undefined),
     Effect.provideService(HttpMiddleware.SpanNameGenerator, (request) => `harness-host ${new URL(request.url, "http://host").pathname}`),
   );

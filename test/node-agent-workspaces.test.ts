@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, ty
 import { join, posix } from "node:path";
 import { test } from "node:test";
 
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 
 import pins from "../cluster/node/pins.json" with { type: "json" };
 import { containerdFiles } from "../cli/src/cluster/k3s.ts";
@@ -635,6 +635,38 @@ test("a workspace's record of its release is read with the compaction its node's
     // Recorded of another workspace's compaction, or of one that is not compacted from the snapshot it names, refused.
     assert.equal(await refusal(at.workspaces.setCompacted(ref, { ...compacted, manifest: { ...compacted.manifest, workspace: "fs-other" } })), 400);
     assert.equal(await refusal(at.workspaces.setCompacted({ environment: "main", workspace: "fs-never" }, { ...compacted, manifest: { ...compacted.manifest, workspace: "fs-never" } })), 404);
+  } finally {
+    at.done();
+  }
+});
+
+test("a clone that fails, or is interrupted, as it is made leaves nothing of its target, so that it is asked again as the first time", async () => {
+  const at = workspacesNode();
+  try {
+    const source = { environment: "main", workspace: "fs-source" };
+    await Effect.runPromise(at.workspaces.create(source, 1024 ** 3));
+    writeFileSync(join(at.workspacesRoot, "main", "fs-source", "files", "workspace", "kept"), "from the source");
+    const fork = { environment: "main", workspace: "fs-fork" };
+    const target = join(at.workspacesRoot, "main", "fs-fork");
+    const quotaOfFork = () => at.juicefsCalls().filter((call) => call.startsWith("quota delete redis://valkey.alasio.svc:6379/1 --path /main/fs-fork "));
+    // Failing as it has begun: nothing of the target left, its quota deleted.
+    at.clones("fails");
+    assert.ok((await Effect.runPromise(Effect.exit(at.workspaces.clone(source, fork, 1024 ** 3))))._tag === "Failure");
+    assert.equal(existsSync(target), false);
+    assert.equal(quotaOfFork().length, 1);
+    // Interrupted as it runs: nothing of the target left.
+    at.clones("holds");
+    await Effect.runPromise(Effect.gen(function*() {
+      const cloning = yield* Effect.forkChild(at.workspaces.clone(source, fork, 1024 ** 3));
+      while (!existsSync(join(target, "files"))) yield* Effect.sleep("20 millis");
+      yield* Fiber.interrupt(cloning);
+    }));
+    assert.equal(existsSync(target), false);
+    // Asked again: made whole, as the first time.
+    at.clones("succeed");
+    await Effect.runPromise(at.workspaces.clone(source, fork, 1024 ** 3));
+    assert.equal(readFileSync(join(target, "files", "workspace", "kept"), "utf8"), "from the source");
+    assert.equal((await Effect.runPromise(at.workspaces.quota(fork)))?.capacityBytes, 1024 ** 3);
   } finally {
     at.done();
   }
