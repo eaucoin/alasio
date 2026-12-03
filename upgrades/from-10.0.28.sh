@@ -167,7 +167,8 @@ STORE_SNAPSHOT_WHEN=${STORE_SNAPSHOT_WHEN:-changed}
 PAUSE_WATCH_SECONDS=${PAUSE_WATCH_SECONDS:-1800}
 # The release this one is upgraded from, as the restore says it ran the store.
 RELEASE_BEFORE=10.0.28
-# What pulls an image onto this machine, as the node's container runtime keeps it: k3s's crictl.
+# What the cut-over asks the node's container runtime through, to pull an image onto this machine or say a container's pod:
+# k3s's crictl.
 CRICTL=${CRICTL:-k3s crictl}
 HEAD_BYTES=8192
 STOP_WAIT_SECONDS=${STOP_WAIT_SECONDS:-600}
@@ -780,7 +781,7 @@ layers_mounted_anew() {
   on=$(mounted_before)
   if [ -n "$on" ]; then
     pods=$(for container in $on; do
-      k3s crictl inspect --output go-template --template '{{index .status.labels "io.kubernetes.pod.namespace"}} {{index .status.labels "io.kubernetes.pod.name"}}{{"\n"}}' "$container" 2>>"$OUT/remount.log" || true
+      $CRICTL inspect --output go-template --template '{{index .status.labels "io.kubernetes.pod.namespace"}} {{index .status.labels "io.kubernetes.pod.name"}}{{"\n"}}' "$container" 2>>"$OUT/remount.log" || true
     done | sort -u | { grep ' .' || true; })
     log "deleting the $(printf '%s\n' "$pods" | grep -c .) pods of the $(printf '%s\n' "$on" | wc -l) containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again (remount.log)"
     printf '%s\n' "$pods" | while read -r namespace name; do

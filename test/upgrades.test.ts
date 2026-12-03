@@ -236,13 +236,15 @@ esac
     namespaces: (listed: string) => writeFileSync(namespaces, listed),
     /** Makes NODE_ROOT a node of alasio's, its stargz-snapshotter's daemon running with the configuration `passthrough` says. */
     stargz: (passthrough: boolean) => stargzNode({ root, bin, node, pods, passthrough }),
+    /** Each container's pod, `<id> <namespace> <name>` a line, as the node's container runtime says them. */
+    podsFile: pods,
     /** The pods kubectl deleted, `<namespace>/<name>` each. */
     deleted: () => (existsSync(deleted) ? readFileSync(deleted, "utf8").split("\n").filter(Boolean) : []),
-    /** The cut-over, its process's own, beside what the test runs meanwhile, ended past a minute: what it came to, and what it said. */
-    cutOverAsync: async () => {
+    /** The cut-over, its process's own, with `env` besides, beside what the test runs meanwhile, ended past a minute: what it came to, and what it said. */
+    cutOverAsync: async (env: Readonly<Record<string, string>> = {}) => {
       // Its steps traced apart from what it says, on a descriptor of their own.
       const child = spawn("bash", ["-x", SCRIPT], {
-        env: { PATH: pathOf(bin), OUT: out, CONFIG: config, UPGRADE: "true", UPGRADE_CHECK: "true", NODE_ROOT: node, BASH_XTRACEFD: "3" },
+        env: { PATH: pathOf(bin), OUT: out, CONFIG: config, UPGRADE: "true", UPGRADE_CHECK: "true", NODE_ROOT: node, BASH_XTRACEFD: "3", ...env },
         stdio: ["ignore", "ignore", "pipe", "pipe"],
       });
       let said = "";
@@ -1178,6 +1180,22 @@ test("the cut-over mounts the session image's layers anew under FUSE passthrough
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(node.calls(), []);
     assert.match(again.said, /^[^\n]* the session image's layers mounted anew at \S+\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over asks the node's container runtime for the containers' pods through CRICTL, as it pulls through it", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    // A crictl of its own, which says each container's pod as k3s's does; k3s's knowing none.
+    writeFileSync(join(at.bin, "crictl"), `#!/bin/sh\n[ "$1" = inspect ] || exit 2\nfor id; do :; done; awk -v id="$id" '$1 == id { print $2, $3 }' '${at.podsFile}'\n`, { mode: 0o755 });
+    writeFileSync(join(at.bin, "k3s"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    const run = await at.cutOverAsync({ CRICTL: "crictl" });
+    assert.equal(run.code, 0, run.said);
+    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free", "alasio-sessions/sandboxes-none-standby"]);
   } finally {
     node.manager.kill();
     at.remove();
