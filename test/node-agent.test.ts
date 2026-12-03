@@ -75,7 +75,7 @@ import { makeS3Bucket, type S3Options, sigV4Authorization } from "../src/node-ag
 import { makeStoreProxy, type StoreProxy } from "../src/node-agent/store-proxy.ts";
 import { makeStoreUrls, SIGNED_BEFORE_MS } from "../src/node-agent/store-urls.ts";
 import { NODE_PINS } from "../cli/src/cluster/node.ts";
-import { backgroundReadSeconds, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_LATEST_SECONDS, NODE_AGENT_PORT, restoresFromBucket, SAVE_HOOK_SECONDS, SAVE_LOAD_WAIT_SECONDS, STORE_PROXY_PORT } from "../src/node-agent/names.ts";
+import { backgroundReadSeconds, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_LATEST_SECONDS, NODE_AGENT_PORT, RESTORE_RUNNING_WAIT_MS, restoresFromBucket, SAVE_HOOK_SECONDS, SAVE_LOAD_WAIT_SECONDS, STORE_PROXY_PORT } from "../src/node-agent/names.ts";
 import { makeOperations } from "../src/node-agent/operations.ts";
 import { podChanges, serveNodeAgent } from "../src/node-agent/server.ts";
 import type { Workspaces } from "../src/node-agent/workspaces.ts";
@@ -4970,6 +4970,42 @@ test("a resume whose look finds the node's iptables lock held, as legacy iptable
     }).pipe(Effect.provide(TestClock.layer()))
   ));
 
+test("the agent's API answers a resume whose pod does not run within RESTORE_RUNNING_WAIT_MS as its wait ends, as it can interrupt its look at the pod; and its stop interrupts one under way at once", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const changes = yield* Queue.unbounded<V1Pod | null>();
+      const here = yield* node("node-1", { pods: () => Stream.fromQueue(changes) });
+      const snapshot = released(s3);
+      const pod = { podIPs: [POD_IP], containerIds: [CONTAINER, OTHER_CONTAINER] };
+      // Made, its containers never running.
+      yield* Queue.offer(changes, restoredPod(pod, false));
+      const serving = yield* Scope.make();
+      const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: here.agent, workspaces: unusedWorkspaces }).pipe(Scope.provide(serving));
+      const resume = () =>
+        fetch(`http://127.0.0.1:${port}/resume`, {
+          method: "POST",
+          headers: { authorization: "Bearer the token", "content-type": "application/json" },
+          body: JSON.stringify(resumeRequest(snapshot)),
+        }).then(async (response) => ({ status: response.status, body: (await response.json()) as { readonly error: string } }));
+      /** What `answered` resolves to within 5 s of real time, or null. */
+      const within = <A>(answered: Promise<A>) => Effect.promise(() => Promise.race([answered, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]));
+      const answered = resume();
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      yield* TestClock.adjust(RESTORE_RUNNING_WAIT_MS);
+      const refused = yield* within(answered);
+      assert.equal(refused?.status, 504);
+      assert.match(refused?.body.error ?? "", /does not run its containers, so its sandbox is left paused: it did not within 180 s/u);
+      assert.deepEqual(here.releases.calls(RELEASE), []);
+
+      // One under way as the API stops: interrupted, and the stop waits on it no longer.
+      const pending = resume().catch(() => null);
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      const stopped = yield* Effect.forkChild(Scope.close(serving, Exit.void));
+      assert.notEqual(yield* within(new Promise((resolve) => stopped.addObserver(resolve))), null, "the API did not stop at once");
+      yield* Effect.promise(() => pending);
+    }).pipe(Effect.provide(TestClock.layer()))
+  ));
+
 test("a resume waits for its pod to run its containers with its addresses, as the API server says it, and is answered once the pod accepts connections on its bayma's port from the node, as kubelet's readiness probe would find it; one whose pod goes, or that does not accept, is refused, saying why", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
@@ -5214,6 +5250,53 @@ test("the agent's API answers what the node's memory holds where it reads it, an
       assert.equal((yield* asked(reading.port, "another token")).status, 401);
       const none = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: here.agent, workspaces: unusedWorkspaces });
       assert.deepEqual(yield* asked(none.port), { status: 501, body: { error: "this node agent reads no memory of its node" } });
+    })
+  ));
+
+test("the agent's API, as it stops, interrupts the requests under way and waits for them for its bound at most, saying by route and age any it leaves", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const here = yield* node("node-1");
+      const logged: string[] = [];
+      // A resume held where its interruption cannot reach it; another that ends as it is interrupted.
+      const reached = yield* Deferred.make<void>();
+      const held: NodeAgent = {
+        ...here.agent,
+        resume: (request) =>
+          request.workspace === "fs-held" ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never), Effect.uninterruptible) : Effect.never,
+      };
+      const call = (port: number, workspace: string) =>
+        void fetch(`http://127.0.0.1:${port}/resume`, {
+          method: "POST",
+          headers: { authorization: "Bearer the token", "content-type": "application/json" },
+          body: JSON.stringify({ ...resumeRequest("20260101T000000000Z-00000000"), workspace }),
+        }).catch(() => undefined);
+      const serving = yield* Scope.make();
+      const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: held, workspaces: unusedWorkspaces, stopWaitMs: 1_000 }).pipe(
+        Scope.provide(serving),
+        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])),
+      );
+      call(port, "fs-held");
+      yield* Deferred.await(reached);
+      const stoppedAt = Date.now();
+      yield* Scope.close(serving, Exit.void).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.die(new Error("the API did not stop within 5 s")) }));
+      const took = Date.now() - stoppedAt;
+      assert.ok(took >= 1_000 && took < 3_000, `the API stopped ${took} ms after it was told, not after its bound of 1 s`);
+      assert.match(logged.join("\n"), /the node agent's API stopped without its requests under way, which it waited 1 s for once interrupted: POST \/resume, under way for \d+ s/u);
+
+      // One that ends as it is interrupted: stopped at once, nothing said.
+      logged.length = 0;
+      const again = yield* Scope.make();
+      const second = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: held, workspaces: unusedWorkspaces, stopWaitMs: 1_000 }).pipe(
+        Scope.provide(again),
+        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])),
+      );
+      call(second.port, "fs-free");
+      yield* Effect.sleep("200 millis");
+      const againAt = Date.now();
+      yield* Scope.close(again, Exit.void);
+      assert.ok(Date.now() - againAt < 1_000, `the API stopped ${Date.now() - againAt} ms after it was told`);
+      assert.deepEqual(logged.filter((line) => line.includes("API stopped")), []);
     })
   ));
 
