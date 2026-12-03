@@ -13,9 +13,10 @@ import type { Manifest } from "../../src/node-agent/agent.ts";
 import type { NodeMemory, SandboxState } from "../../src/node-agent/memory.ts";
 import { SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
-import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
+import { NAMESPACE } from "../../cli/src/manifests/common.ts";
+import { boundPodOf, kube, nodeAgents, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { agentOk, driver, gone, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
-import { bootLog, diskReadBytes, layerCacheBytes, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
+import { bootLog, diskReadBytes, layerCacheBytes, podMemory, pressure, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
 import type { Metrics } from "./results.ts";
 import { restoreLogged } from "./runsc-log.ts";
 import { compactionAtT0, orchestration, resumeSteps, type Span } from "./spans.ts";
@@ -56,6 +57,11 @@ const RESTORE_BOUND_MS = 300_000;
 export async function restore<D = null>(node: string, workspace: string, sessionId: string, fixture: string, runId: string, manifest: Manifest, kind: "warm" | "cold", during?: () => Promise<D>) {
   const storeBefore = await storeBytes(node);
   const diskBefore = await diskReadBytes(node);
+  // Spike: the node's pressure stall time and the node agent's pod's over the restore, as it prepares and resumes it beside the save path's work.
+  const nodePressureBefore = await pressure(node);
+  const agentUid = (await kube.get<V1Pod>(ref("Pod", (await nodeAgents()).get(node) ?? "", NAMESPACE)))?.metadata?.uid ?? "";
+  const agentPressureBefore = await pressure(node, agentUid);
+  const nodePressureFrom = Date.now();
   // What the node's standbys hold idle, one of which the restore may claim, as their pods' cgroups count it: their sandboxes'
   // containers are created and none started, which runsc lists none of, so the node agent's reading has them not.
   const standbysBefore = await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: STANDBY_LABEL }).catch(() => [] as V1Pod[]);
@@ -75,6 +81,17 @@ export async function restore<D = null>(node: string, workspace: string, session
   const name = pod.metadata?.name ?? "";
   if (pod.spec?.nodeName !== node) throw new Error(`the restore's pod ${name} runs on ${pod.spec?.nodeName}, not on ${node}, whose counters the run reads`);
   const memory = await podMemory(node, pod.metadata?.uid ?? "");
+  // Spike: where the restore waited, its pod's stall time since it was made, and the node's and the agent's over the restore.
+  const podPressure = await pressure(node, pod.metadata?.uid ?? "");
+  const nodePressureAfter = await pressure(node);
+  const agentPressureAfter = await pressure(node, agentUid);
+  const pressureSaid = {
+    pod: podPressure,
+    pod_created_ms: Date.parse(pod.metadata?.creationTimestamp ? String(pod.metadata.creationTimestamp) : "") || null,
+    node: Object.fromEntries(Object.entries(nodePressureAfter).map(([name, value]) => [name, value - (nodePressureBefore[name] ?? 0)])),
+    node_window_ms: Date.now() - nodePressureFrom,
+    agent: Object.fromEntries(Object.entries(agentPressureAfter).map(([name, value]) => [name, value - (agentPressureBefore[name] ?? 0)])),
+  };
   // What the node agent reads of the node's memory (src/node-agent/memory.ts): this sandbox's, as its pod's cgroup and its Sentry
   // say it, and the node's budget of what is held ahead; none from an agent that does not answer it.
   const nodeMemory = await agentOk(node, "GET", "/memory").then((said) => JSON.parse(said) as NodeMemory, () => null);
@@ -150,7 +167,7 @@ export async function restore<D = null>(node: string, workspace: string, session
   const details = {
     client,
     pod: name, node, standby, source, prepared, restored_snapshot: restoredSnapshot, chain: manifest.layers.length, runsc_restore_ms: logged.runscRestoreMs, logged: logged.said,
-    memory_stat: memory.stat, agent_memory: agentMemory, lease: { bound: lease }, resident_error: error, logs, refusals: probed.refusals, t0_wall_ms: probed.t0_wall_ms, end_wall_ms: Date.now(),
+    memory_stat: memory.stat, pressure: pressureSaid, agent_memory: agentMemory, lease: { bound: lease }, resident_error: error, logs, refusals: probed.refusals, t0_wall_ms: probed.t0_wall_ms, end_wall_ms: Date.now(),
     ...(timeline === null ? {} : { pod_timeline: await timeline.stop(pod) }),
   };
   return { probed, metrics, details, pod: name, window, during: duringIt };
