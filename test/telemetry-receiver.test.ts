@@ -15,7 +15,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { Effect } from "effect";
+import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 import { makeRateLimiter, serveTelemetryReceiver } from "../src/sandbox/telemetry-receiver.ts";
@@ -358,4 +358,38 @@ test("a session's telemetry the collector does not take, down longer than the fo
     forwarder.close();
     await new Promise((resolve) => collector.close(resolve));
   }
+});
+
+test("the receiver's stop interrupts a request whose forward never ends at once, rather than waiting for its connection to end", async () => {
+  let forwarding: () => void = () => {};
+  const forwarded = new Promise<void>((resolve) => (forwarding = resolve));
+  const forwarder = {
+    protocols: { traces: "http/protobuf" },
+    // A collector that never answers.
+    export: (): Promise<ForwardResult> => {
+      forwarding();
+      return new Promise<ForwardResult>(() => {});
+    },
+  } satisfies Pick<OtlpForwarder, "protocols" | "export">;
+  await Effect.runPromise(Effect.gen(function*() {
+    const scope = yield* Scope.make();
+    const receiver = yield* serveTelemetryReceiver({
+      port: 0,
+      host: "127.0.0.1",
+      forwarder,
+      authenticate: (token) => Effect.succeed(token === "fs-abc123.good" ? stamped("fs-abc123") : null),
+      limiter: yield* makeRateLimiter({ rate: 1, burst: 100_000 }),
+    }).pipe(Scope.provide(scope));
+    const posted = fetch(`http://127.0.0.1:${receiver.port}/v1/traces`, {
+      method: "POST",
+      headers: { "content-type": "application/x-protobuf", authorization: "Bearer fs-abc123.good" },
+      body: traceRequest({ "service.name": "bayma" }),
+    }).catch(() => null);
+    yield* Effect.promise(() => forwarded);
+    const stoppedAt = Date.now();
+    yield* Scope.close(scope, Exit.void);
+    const took = Date.now() - stoppedAt;
+    assert.ok(took < 3_000, `the receiver stopped ${took} ms after it was told`);
+    yield* Effect.promise(() => posted);
+  }));
 });

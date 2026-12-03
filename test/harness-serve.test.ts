@@ -130,3 +130,22 @@ test("a reservation, quiet for longer than a client waits, is kept alive", { tim
     assert.ok(held.lines.filter((line) => (line as { readonly alive?: boolean }).alive === true).length >= 5);
   });
 });
+
+test("a call whose work never ends is interrupted as the host stops, which waits for it no longer", { timeout: 30_000 }, async () => {
+  let asked: () => void = () => {};
+  const reached = new Promise<void>((resolve) => (asked = resolve));
+  const host = HarnessHost.of({ ...slowHost(0, { count: 0 }), status: () => Effect.sync(() => asked()).pipe(Effect.andThen(Effect.never)) });
+  const scope = Effect.runSync(Scope.make());
+  const { port } = await Effect.runPromise(Scope.provide(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId: CONVERSATION, token: "host-token" }), HarnessHost, host), scope));
+  const call = fetch(`http://127.0.0.1:${port}${HOST_PATHS.status}`, {
+    method: "POST",
+    headers: { authorization: "Bearer host-token", "content-type": "application/json" },
+    body: JSON.stringify({ conversationId: CONVERSATION }),
+  }).catch(() => null);
+  await reached;
+  const stoppedAt = Date.now();
+  const stopped = await Promise.race([Effect.runPromise(Scope.close(scope, Exit.void)).then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000))]);
+  assert.ok(stopped, "the host did not stop within 5 s");
+  assert.ok(Date.now() - stoppedAt < 3_000, `the host stopped ${Date.now() - stoppedAt} ms after it was told`);
+  await call;
+});
