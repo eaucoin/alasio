@@ -232,6 +232,7 @@ esac
     ran: since(ran),
     /** The cut-over's markers, of what it recorded. */
     marks: () => (existsSync(out) ? readdirSync(out).filter((name) => ["point-of-no-return", "upgraded"].includes(name)).sort() : []),
+    out,
     namespaces: (listed: string) => writeFileSync(namespaces, listed),
     /** Makes NODE_ROOT a node of alasio's, its stargz-snapshotter's daemon running with the configuration `passthrough` says. */
     stargz: (passthrough: boolean) => stargzNode({ root, bin, node, pods, passthrough }),
@@ -903,6 +904,39 @@ test("the snapshot's restore that fails once it has suspended the dumps' CronJob
     at.scaleFails();
     const untold = at.restore();
     assert.doesNotMatch(untold.said, /suspended still/u);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over refuses an OUT holding another cut-over's record, as one kept from the cut-over before, before anything, its record left as it is", () => {
+  for (const [kept, said] of [
+    // An earlier cut-over's, whose script named none: every step of it marked done.
+    [{ "point-of-no-return": "2026-11-28T10:00:00Z\n", upgraded: "2026-11-28T10:05:00Z\n", remounted: "2026-11-28T10:06:00Z\n" }, /FAILED: \S+\/out holds the record of another cut-over, which says not whose \(point-of-no-return there\): give this one an OUT of its own\n$/u],
+    // A later one's, which names itself.
+    [{ "cut-over": "the cut-over from 10.0.29\n", "point-of-no-return": "2026-12-09T10:00:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.29, not of the cut-over from 10\.0\.28: give this one an OUT of its own\n$/u],
+  ] as const) {
+    const at = machine();
+    try {
+      mkdirSync(at.out);
+      for (const [name, content] of Object.entries(kept)) writeFileSync(join(at.out, name), content);
+      const refused = at.cutOver();
+      assert.notEqual(refused.code, 0, refused.said);
+      assert.match(refused.said, said);
+      assert.deepEqual(at.ran(), []);
+      assert.deepEqual(readdirSync(at.out).sort(), Object.keys(kept).sort());
+    } finally {
+      at.remove();
+    }
+  }
+  // Its own record, which a run again reads, as it says whose it is.
+  const at = machine();
+  try {
+    assert.equal(at.cutOver("after-the-upgrade").code, 1);
+    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.28\n");
+    const again = at.cutOver();
+    assert.equal(again.code, 0, again.said);
+    assert.deepEqual(at.ran(), ["check", "upgrade"]);
   } finally {
     at.remove();
   }

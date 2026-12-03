@@ -43,7 +43,8 @@
 #
 # Run again, it goes on from where it stopped: a run that failed before the point of no
 # return starts over. Once past it (OUT/point-of-no-return), a run again goes on from there,
-# and once the upgrade went through (OUT/upgraded), with what follows it alone.
+# and once the upgrade went through (OUT/upgraded), with what follows it alone. OUT is this
+# cut-over's alone, as OUT/cut-over says: one holding another cut-over's record is refused.
 set -euo pipefail
 umask 077
 : "${UPGRADE:?the upgrade of the release, run as the owner of the configuration}" "${UPGRADE_CHECK:?a command proving UPGRADE can run}" "${CONFIG:?the file of the configuration}" "${OUT:?where to record}"
@@ -774,6 +775,18 @@ layers_mounted_anew() {
   log "the session image's layers mounted anew, under FUSE passthrough, $(seconds_since "$began") s after this run of the step began"
 }
 # END the session image's layers mounted anew, under FUSE passthrough.
+
+# OUT records this cut-over's steps alone (OUT/cut-over says whose): one that holds another's, whose steps this one would take as
+# done, as an OUT kept from the cut-over before this release's, is refused before anything, its record left as it is.
+recorded=$(cat "$OUT/cut-over" 2>/dev/null || true)
+if [ -z "$recorded" ]; then
+  for marker in point-of-no-return upgraded remounted object-store-snapshotted object-store-unsnapshotted; do
+    [ ! -e "$OUT/$marker" ] || refuse "$OUT holds the record of another cut-over, which says not whose ($marker there): give this one an OUT of its own"
+  done
+  printf 'the cut-over from %s\n' "$RELEASE_BEFORE" >"$OUT/cut-over"
+elif [ "$recorded" != "the cut-over from $RELEASE_BEFORE" ]; then
+  refuse "$OUT holds the record of $recorded, not of the cut-over from $RELEASE_BEFORE: give this one an OUT of its own"
+fi
 
 command -v kubectl >/dev/null || fail "kubectl is not on root's PATH"
 [ -r "$CONFIG" ] || fail "CONFIG $CONFIG cannot be read"
