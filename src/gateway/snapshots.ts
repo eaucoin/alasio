@@ -398,8 +398,12 @@ export interface GatewaySnapshots {
   readonly releasedUnsaved: (pool: Pool, workspace: string, pod: string, memoryLimit?: string | null) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** Of the bindings of the sessions' namespace `namespace`, forgets what was kept live, and when a spend is tried again, of those of workspaces not among `bound`, as they are bound no more. */
   readonly forgetLive: (namespace: string, bound: ReadonlySet<string>) => Effect.Effect<void>;
-  /** How a bind of `workspace` of `pool`, of its sessions' internet `mode`, restores it, as the module says, its workspace attached as `attaching` says. */
-  readonly restoring: (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching) => Restoring;
+  /**
+   * How a bind of `workspace` of `pool`, of its sessions' internet `mode`, restores it, as the module says, its workspace
+   * attached as `attaching` says; on a node of `onlyOn` alone, where it is given, its bind failed where none of them can take
+   * it, as a promote's restore is held to the nodes with room for it (./promotes.ts).
+   */
+  readonly restoring: (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching, onlyOn?: ReadonlySet<string>) => Restoring;
   /**
    * Spends the snapshot `pod`, bound to `workspace` of `pool`, was restored from, in the background, where its resumed
    * condition says it is unspent (UNSPENT_REASON), as a gateway that stopped before its restore's bind spent it, or whose
@@ -986,7 +990,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     return hash === hashOf(kept.previous) ? (kept.previous as V1PodTemplateSpec) : null;
   };
 
-  const restoring = (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching): Restoring => {
+  const restoring = (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching, onlyOn?: ReadonlySet<string>): Restoring => {
     /** What this bind's maker restored, which its pod's readying resumes. */
     let restored: { readonly pod: string; readonly node: string; readonly snapshot: string; readonly bytes: number; readonly manifest: Manifest; readonly labels: Readonly<Record<string, string>>; readonly started: number; readonly stopReason: string | undefined } | null = null;
 
@@ -1020,11 +1024,14 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
           ].map((said) => `, ${said}`).join("");
           return yield* (able.success.answered ? fallBack(pool, workspace, "node", none) : deferOr(pool, workspace, "node", `${none} of the nodes whose agents answered${unasked}`));
         }
+        // Of those, the nodes it may be restored on alone, where they are given: none of them failing its bind, its snapshot kept.
+        const nodes = onlyOn === undefined ? able.success.nodes : able.success.nodes.filter((node) => onlyOn.has(node));
+        if (nodes.length === 0) return yield* new BindStepFailed({ reason: `none of the nodes that can take its pod, ${able.success.nodes.join(", ")}, is one it may be restored on now` });
         // The standbys it is restored into and kept as, where the shim of the release that took it restores into one.
         const standing = kept.standby ? standbys : null;
         // Each node tried in turn: one that cannot restore it (409) leaves the others; one whose bucket or agent fails may pass.
         const failures: (NodeAgentError | KubeApiError)[] = [];
-        for (const node of able.success.nodes) {
+        for (const node of nodes) {
           // Of one stopped as it ran out of its memory, its bayma's hook told so, for its sessions' next execs.
           const reason = into?.memoryLimit === undefined ? undefined : `it ran out of its memory (${into.memoryLimit})`;
           const stopReason = reason === undefined ? {} : { [SANDBOX_STOP_REASON_VARIABLE]: reason };

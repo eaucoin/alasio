@@ -24,7 +24,9 @@
  * bearer stops at no time, but is held to the binding of the conversation's harness the bind
  * ahead answers with, good for as long as that is held (../binder/server.ts): the pod's
  * harness, and the work it leaves going on, reach bayma for as long as the pod is bound, with no
- * turn of alasio's to renew it, and alasio asleep.
+ * turn of alasio's to renew it, and alasio asleep. Where sessions are promoted, each Telegram
+ * chat's turn in a session tells the gateway which session it runs in (hinted), for the gateway
+ * to restore it ahead of the chat's next turn (../gateway/promotes.ts).
  *
  * Each Codex turn is given a token for its environment's relay of its Codex login
  * (../codex/relay.ts), good for CODEX_LOGIN_TTL_MS, renewed every `renewMs` for as long as the
@@ -71,6 +73,9 @@ const CODEX_RELAY_ASK_MS = 2_000;
 /** How often the relay is asked again while it does not answer. */
 const CODEX_RELAY_RETRY = "1 second";
 
+/** What a Telegram conversation's id begins with, its chat's id after it (../persistence/conversation-repository.ts). */
+const TELEGRAM_CONVERSATION = "telegram:";
+
 /** How often a call of one binding is made again of the binding the conversation's harness was bound to anew instead, at most: its pod gone once, and once more as it was. */
 const MOVED_RETRIES = 2;
 
@@ -99,10 +104,12 @@ export interface PooledHostOptions {
   readonly written?: (() => void) | undefined;
   /** Whether a session conversation's session is bound as its harness is reserved (sessionBound), rather than once its turn starts: not unless given. */
   readonly bindSessionAhead?: boolean | undefined;
+  /** Whether each Telegram chat's turn tells the gateway which session it ran in, for its promotes (hinted): not unless given. */
+  readonly hintSessions?: boolean | undefined;
 }
 
 /** The host of each conversation, bound in its harness's pool, as the module says. */
-export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, written = () => {}, bindSessionAhead = false }: PooledHostOptions): Layer.Layer<HarnessHost, never, Store | CodexLoginFreshness> =>
+export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, written = () => {}, bindSessionAhead = false, hintSessions = false }: PooledHostOptions): Layer.Layer<HarnessHost, never, Store | CodexLoginFreshness> =>
   Layer.effect(
     HarnessHost,
     Effect.gen(function*() {
@@ -244,6 +251,19 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
         return !bindSessionAhead || !sandboxes || workspace?.kind !== "sessionfs" ? Effect.succeed(null) : Effect.forkScoped(Effect.exit(sandboxes.bindSession(workspace.volumeId)));
       };
 
+      /**
+       * Tells the gateway, in the background, which session the turn `start` runs in, where it is a Telegram chat's turn in a
+       * session, so the gateway promotes that session as the chat's next message comes (../gateway/promotes.ts): only a
+       * Telegram conversation has a chat the webhook intake names. What fails of it is logged: a promote is a head start alone.
+       */
+      const hinted = (start: TurnRequest): Effect.Effect<void> => {
+        const workspace = parseWorkspace(start.workingDirectory);
+        if (!hintSessions || !sandboxes || workspace?.kind !== "sessionfs" || !start.conversationId.startsWith(TELEGRAM_CONVERSATION)) return Effect.void;
+        return Effect.asVoid(Effect.forkDetach(sandboxes.hint(workspace.volumeId, start.chatId).pipe(
+          Effect.catch((error) => Effect.logWarning(`could not tell the gateway thread=${start.conversationId}'s turn ran in ${workspace.volumeId}: ${error.message}`)),
+        )));
+      };
+
       /** The bayma of the turn `start`'s workspace, brought up for it, its bearer held to the binding `held` of the conversation's harness, as the module says. */
       const baymaOf = (start: TurnRequest, held: HeldTo): Effect.Effect<TurnBayma> =>
         Effect.gen(function*() {
@@ -335,6 +355,7 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
             const [result] = yield* onBinding(start.conversationId, reservedTo, (held, bound) =>
               Effect.gen(function*() {
                 yield* store.setTurnBinding(start.conversationId, start.epoch, held.binding);
+                yield* hinted(start);
                 const bayma = yield* baymaOf(start, held);
                 const host = hostBy(token, bound);
                 if (codex) yield* Effect.forkScoped(renewing(host, start));

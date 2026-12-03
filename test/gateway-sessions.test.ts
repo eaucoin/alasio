@@ -124,6 +124,8 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       prepare: unused, copy: unused, resume: unused, holdings: unused, held: unused, workspaces: unused, spend: unused, collect: unused, abandon: unused, restoreStandby: unused,
       // Each node's memory budget for what is held ahead has room, unless a test says otherwise.
       memoryBudget: () => Effect.succeed({ budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0 }),
+      // Each node's memory has room to spare, unless a test says otherwise.
+      availableMemory: () => Effect.succeed(8 * 1024 ** 3),
       // The guard of each node's memory did nothing of its sandboxes, unless a test says otherwise.
       guarded: () => Effect.succeed([]),
       readFile: unused, writeFile: unused, createWorkspace: unused, cloneWorkspace: unused, removeWorkspace: unused, listWorkspaces: unused, listEnvironments: unused(), quota: unused, sync: unused, bindFree: unused,

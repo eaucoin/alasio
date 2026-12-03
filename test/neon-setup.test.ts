@@ -12,6 +12,7 @@ import { scramVerifier } from "../neon/control/scram.ts";
 import { clusterId, type SeaweedS3Config, type StackSecrets, type StoredSecrets } from "../neon/control/secrets.ts";
 import { makeAuthority, makePartCertificate, STORE_PARTS, VALID_DAYS as STORE_VALID_DAYS } from "../neon/control/store-security.ts";
 import { environmentKey } from "../src/binder/names.ts";
+import { promoteToken } from "../src/gateway/names.ts";
 import { poolLoginKey } from "../src/harness/names.ts";
 import { makeS3Bucket } from "../src/node-agent/s3.ts";
 import { startFakeS3 } from "./support/fake-s3.ts";
@@ -300,6 +301,9 @@ test("the stack's secrets are made once, and every service's rendered from them 
   assert.notEqual(value(kube, names.sessionsCaller, "caller-key"), root.gatewayCallerKey);
   // main's relay of its Codex login's: the key of its turns' tokens, made of main's callers' key, which it is not.
   assert.equal(value(kube, names.codexLoginKey, "key"), poolLoginKey(Buffer.from(value(kube, names.sessionsCaller, "caller-key"))).toString("hex"));
+  // The webhook intake's token for the gateway's promotes, of its caller key, which signs no caller's token.
+  assert.equal(value(kube, names.webhookPromote, "token"), promoteToken(Buffer.from(root.gatewayCallerKey)));
+  assert.notEqual(value(kube, names.webhookPromote, "token"), root.gatewayCallerKey);
 
   // A second run keeps every secret and the key, and rewrites what derives from them.
   await setupKube({ kube, config, log: () => {} });
