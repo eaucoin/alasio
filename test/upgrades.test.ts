@@ -102,6 +102,7 @@ function machine() {
   const patchHeld = join(root, "patch-held");
   const shellHang = join(root, "shell-hang");
   const shellHung = join(root, "shell-hung");
+  const claimsFail = join(root, "claims-fail");
   const changes = join(root, "changes");
   const masterImage = join(root, "master-image");
   const masterRevision = join(root, "master-revision");
@@ -132,7 +133,7 @@ function machine() {
 case "$*" in
   "get --raw=/readyz") exit 0 ;;
   "get namespace -l alasio.dev/branch -o jsonpath="*) cat '${namespaces}' ;;
-  "-n alasio get pvc -o jsonpath="*) cat '${claims}' ;;
+  "-n alasio get pvc -o jsonpath="*) [ ! -e '${claimsFail}' ] && cat '${claims}' ;;
   "get pv "*" -o jsonpath="*) printf '%s' '${volumes}'/"$3" ;;
   "-n alasio get statefulset "*" -o jsonpath={.spec.replicas}") ! grep -qx "$5" '${unreadable}' 2>/dev/null && { cat '${counts}'/"$5" 2>/dev/null || echo 1; } ;;
   "-n alasio patch cronjob "*" --type merge -p "*|"-n alasio delete job "*" --cascade=foreground --wait") echo "$*" >>'${changes}' ;;
@@ -304,6 +305,8 @@ esac
     /** Has the store's next shell answer nothing, for a minute, once this file is there, saying it hangs by `shellHungDirectory`. */
     shellHangFile: shellHang,
     shellHungDirectory: shellHung,
+    /** Has the listing of the cluster's claims fail while this file is there, as the API server just restarted may. */
+    claimsFailFile: claimsFail,
     /** Makes the scale of the StatefulSet `part` fail, or, given none, every one's succeed. */
     scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
     /** Makes the owner's group another account's too. */
@@ -842,6 +845,27 @@ test("the cut-over whose watch of the masters meets a store's shell that does no
     // Paused as the snapshot was taken and once the upgrade was through, the ConfigMap told of the second alone.
     assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 2);
     assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 1);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over whose listing of the store's claims fails once the upgrade is through stops there, saying so, and pauses the compaction when run again", () => {
+  const at = machine();
+  try {
+    at.store();
+    // An upgrade after which the API server, its k3s restarted, does not list the claims.
+    const failed = at.cutOver(undefined, { UPGRADE: `echo upgrade >>'${join(at.snapshot, "..", "..", "ran")}'; : >'${at.claimsFailFile}'` });
+    assert.notEqual(failed.code, 0, failed.said);
+    assert.match(failed.said, /FAILED: the claims of alasio could not be listed, so the object store's cannot be snapshotted\n$/u);
+    assert.doesNotMatch(failed.said, /compaction paused on SeaweedFS 4\.54, until its snapshot is deleted|through\n/u);
+    assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
+    rmSync(at.claimsFailFile);
+    at.shell();
+    const again = at.cutOver();
+    assert.equal(again.code, 0, again.said);
+    assert.match(again.said, /^[^\n]* the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    assert.deepEqual(at.shell().filter((line) => line === "volume.vacuum.disable"), ["volume.vacuum.disable"]);
   } finally {
     at.remove();
   }

@@ -427,7 +427,10 @@ store_snapshotted() {
 # Once the upgrade is through: the compaction, which the masters it started on STORE_IMAGE may not know is paused, paused again,
 # and the ConfigMap told from when, which `alasio status` reads it by.
 store_vacuum_paused_after() {
-  [ -n "$(store_wanted)" ] || return 0
+  local listed
+  # Assigned apart, so that a listing that fails stops the cut-over, as it says, rather than reads as a store not snapshotted.
+  listed=$(store_wanted)
+  [ -n "$listed" ] || return 0
   store_vacuum_pause || fail "the object store's compaction could not be paused on $(seaweedfs_of "$STORE_IMAGE"): the cut-over run again pauses it"
   log "the object store's compaction paused on $(seaweedfs_of "$STORE_IMAGE"), until its snapshot is deleted"
 }
@@ -800,7 +803,8 @@ if [ ! -e "$OUT/upgraded" ]; then
   log "upgrading, from the cut-over begun at $(cat "$OUT/point-of-no-return"): alasio restarts"
   printf '%s\n' "$UPGRADE" >"$OUT/upgrade"
   watcher=
-  if [ -n "$(store_wanted)" ]; then
+  listed=$(store_wanted)
+  if [ -n "$listed" ]; then
     store_vacuum_watched &
     watcher=$!
   fi
