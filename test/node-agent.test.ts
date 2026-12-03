@@ -471,7 +471,7 @@ const preparing = (agent: NodeAgent, { gofer, ...ref }: WorkspaceRef & { readonl
     ),
   );
 
-test("a file hashed ahead of its upload is read once, from its start, in a thread of its own, not the agent's, each part let go once the hash has read past its end, and the SHA-256 is the file's; a file that cannot be read fails both", async () => {
+test("a file hashed ahead of its upload is read once, from its start, in a process of its own, not the agent's, each part let go once the hash has read past its end, and the SHA-256 is the file's; a file that cannot be read fails both", async () => {
   const directory = mkdtempSync(join(tmpdir(), "alasio-hash-ahead-"));
   try {
     // Larger than two of the hash's reports of how far it has read, 8 MiB each.
@@ -498,10 +498,12 @@ test("a file hashed ahead of its upload is read once, from its start, in a threa
   }
 });
 
-test("the thread of hashes holds a process open no longer than its hashes: one that has hashed a file ends on its own", async () => {
+test("the process of hashes holds the agent's process open while it hashes, and no longer: one that has asked a file's hash, and awaits nothing, has it, then ends on its own", async () => {
   const agent = join(import.meta.dirname, "../src/node-agent/agent.ts");
-  const hashing = spawn(process.execPath, ["-e", `import(${JSON.stringify(agent)}).then(({ hashAhead }) => hashAhead(${JSON.stringify(agent)}).sha256)`], { stdio: ["ignore", "ignore", "pipe"] });
+  const hashing = spawn(process.execPath, ["-e", `import(${JSON.stringify(agent)}).then(({ hashAhead }) => void hashAhead(${JSON.stringify(agent)}).sha256.then((sha256) => process.stdout.write(sha256)))`], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
   let said = "";
+  hashing.stdout.on("data", (chunk: Buffer) => void (out += chunk.toString()));
   hashing.stderr.on("data", (chunk: Buffer) => void (said += chunk.toString()));
   let bound: NodeJS.Timeout | undefined;
   const ended = await Promise.race([
@@ -511,6 +513,43 @@ test("the thread of hashes holds a process open no longer than its hashes: one t
   clearTimeout(bound);
   hashing.kill("SIGKILL");
   assert.equal(ended, 0, `the process that hashed a file was ${ended === "held" ? "held open past 20 s" : `ended with ${ended}`}: ${said}`);
+  // Held open until its hash was told, not ended before.
+  assert.equal(out, sha256(readFileSync(agent)));
+});
+
+/** The agent's process of hashes, as ps sees this process's children: its pid and its niceness; none where there is none. */
+const hashesProcess = (): { readonly pid: number; readonly niceness: number } | null => {
+  const listed = execFileSync("ps", ["-o", "pid=,ni=,args=", "--ppid", String(process.pid)], { encoding: "utf8" }).split("\n");
+  const [pid, niceness] = listed.find((line) => line.includes("createHash"))?.trim().split(/\s+/u) ?? [];
+  return pid === undefined ? null : { pid: Number(pid), niceness: Number(niceness) };
+};
+
+test("a file is hashed ahead of its upload at the lowest priority, so that what the agent does for the node's restores comes first; a process of hashes that ends mid-hash fails the hashes under way, and the next is hashed by one made anew", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "alasio-hash-ahead-"));
+  try {
+    // Sparse, 4 GiB: read as fast as memory goes, long enough to end its process mid-hash.
+    const path = join(directory, "pages.img");
+    writeFileSync(path, "");
+    truncateSync(path, 4 * 1024 ** 3);
+    const ahead = hashAhead(path);
+    await ahead.through(16 * 1024 ** 2);
+    const hashing = hashesProcess();
+    assert.ok(hashing !== null, "no process of hashes runs beside the agent");
+    assert.equal(hashing.niceness, 19);
+    // Ended as it hashes, as one killed for the node's memory is: each hash under way fails, its parts not let go.
+    process.kill(hashing.pid, "SIGKILL");
+    await assert.rejects(ahead.sha256, /the hashes' process ended with SIGKILL/u);
+    await assert.rejects(ahead.through(4 * 1024 ** 3), /the hashes' process ended with SIGKILL/u);
+    // The next is hashed by a process made anew, as low.
+    const small = join(directory, "small.img");
+    writeFileSync(small, Buffer.from("pages"));
+    assert.equal(await hashAhead(small).sha256, sha256(Buffer.from("pages")));
+    const again = hashesProcess();
+    assert.ok(again !== null && again.pid !== hashing.pid, "no process of hashes made anew");
+    assert.equal(again.niceness, 19);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("a runtime's options file gives runsc its shim's flags", () => {
