@@ -109,3 +109,36 @@ test("a server's stop interrupts the waits under way, waits for a change under w
   assert.equal(logged.length, 1, logged.join(" | "));
   assert.match(logged[0] ?? "", /the test's server stopped without its requests under way, which it waited for their bounds: POST \/change, a change bound to 0\.1 s, under way for \d+ s/u);
 });
+
+test("a server's stop that leaves a request closes its idle connections no more once it has, holding the process open by nothing of its own", async (t) => {
+  const calls = new AbortController();
+  t.after(() => calls.abort());
+  // The node server, counting each time its idle connections are closed.
+  let closes = 0;
+  const server = () => {
+    const made = createServer();
+    const close = made.closeIdleConnections.bind(made);
+    made.closeIdleConnections = () => {
+      closes += 1;
+      close();
+    };
+    return made;
+  };
+  await Effect.runPromise(Effect.gen(function*() {
+    const scope = yield* Scope.make();
+    const stuck = yield* Deferred.make<void>();
+    const handle = Deferred.succeed(stuck, undefined).pipe(Effect.andThen(Effect.never));
+    const { port } = yield* serveBounded(handle, { server, port: 0, host: "127.0.0.1", name: "the test's server", kindOf: () => changes(500), stopWaitMs: 100 }).pipe(
+      Scope.provide(scope),
+      Effect.provide(Logger.layer([])),
+    );
+    void fetch(`http://127.0.0.1:${port}/change`, { method: "POST", signal: calls.signal }).catch(() => null);
+    yield* Deferred.await(stuck);
+    yield* Scope.close(scope, Exit.void);
+    // Its connections closed while it waited, and no more after.
+    assert.ok(closes > 0, "the stop closed no idle connection as it waited");
+    const left = closes;
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    assert.equal(closes, left, "the stop went on closing idle connections after it left the request");
+  }));
+});

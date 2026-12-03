@@ -86,7 +86,12 @@ export const serveBounded = <E, R>(
         const until = Math.max(now + stopWaitMs, ...[...underWay.values()].map(({ kind, at }) => (kind.waits ? 0 : at + kind.boundMs)));
         const closing = yield* Effect.forkDetach(Scope.close(serving, exit));
         const stopped = yield* Effect.callback<boolean>((resume) => {
-          const timer = setTimeout(() => resume(Effect.succeed(false)), Math.max(0, until - Date.now()));
+          const timer = setTimeout(() => {
+            // Given up on, what it leaves left as it is: its connections closed by it no more.
+            clearInterval(idle);
+            unobserved();
+            resume(Effect.succeed(false));
+          }, Math.max(0, until - Date.now()));
           // A connection whose request has been answered closed as soon, which the server's own stop, closing those idle
           // as it begins, does not do of one idle after.
           const idle = setInterval(() => listening.closeIdleConnections(), IDLE_CLOSE_MS);
