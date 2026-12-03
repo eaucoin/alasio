@@ -5253,49 +5253,62 @@ test("the agent's API answers what the node's memory holds where it reads it, an
     })
   ));
 
-test("the agent's API, as it stops, interrupts the waits under way and waits for them for its bound at most, saying by route and age any it leaves", () =>
+test("the agent's API, as it stops, waits for a wait its interruption cannot reach until it ends, or until its bound has passed, then saying it by route and age; and stops at once on one it interrupts", () =>
   withBucket(({ node }) =>
     Effect.gen(function*() {
       const here = yield* node("node-1");
       const logged: string[] = [];
-      // A resume held where its interruption cannot reach it; another that ends as it is interrupted.
-      const reached = yield* Deferred.make<void>();
-      const held: NodeAgent = {
-        ...here.agent,
-        resume: (request) =>
-          request.workspace === "fs-held" ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never), Effect.uninterruptible) : Effect.never,
-      };
-      const call = (port: number, workspace: string) =>
+      const call = (port: number) =>
         void fetch(`http://127.0.0.1:${port}/resume`, {
           method: "POST",
           headers: { authorization: "Bearer the token", "content-type": "application/json" },
-          body: JSON.stringify({ ...resumeRequest("20260101T000000000Z-00000000"), workspace }),
+          body: JSON.stringify(resumeRequest("20260101T000000000Z-00000000")),
         }).catch(() => undefined);
-      const serving = yield* Scope.make();
-      const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: held, workspaces: unusedWorkspaces, stopWaitMs: 1_000 }).pipe(
-        Scope.provide(serving),
-        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])),
+      /** The API serving `resume` as the agent's, its stop given `stopWaitMs`: its port, and its scope, which stops it. */
+      const serve = (resume: NodeAgent["resume"], stopWaitMs: number) =>
+        Effect.gen(function*() {
+          const scope = yield* Scope.make();
+          const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: { ...here.agent, resume }, workspaces: unusedWorkspaces, stopWaitMs }).pipe(
+            Scope.provide(scope),
+            Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])),
+          );
+          return { port, scope };
+        });
+
+      // Held where its interruption cannot reach it until let go, its bound far off: the stop ends only once it has, nothing said.
+      const reached = yield* Deferred.make<void>();
+      const letGo = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const first = yield* serve(
+        () => Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(letGo)), Effect.andThen(Deferred.succeed(ended, undefined)), Effect.asVoid, Effect.uninterruptible),
+        60_000,
       );
-      call(port, "fs-held");
+      call(first.port);
       yield* Deferred.await(reached);
-      const stoppedAt = Date.now();
-      yield* Scope.close(serving, Exit.void).pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.die(new Error("the API did not stop within 5 s")) }));
-      const took = Date.now() - stoppedAt;
-      assert.ok(took >= 900 && took < 3_000, `the API stopped ${took} ms after it was told, not after its bound of 1 s`);
+      const stopping = yield* Effect.forkChild(Scope.close(first.scope, Exit.void));
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      assert.equal(stopping.pollUnsafe(), undefined, "the stop ended before the resume it waits for");
+      yield* Deferred.succeed(letGo, undefined);
+      yield* Fiber.join(stopping);
+      assert.ok(yield* Deferred.isDone(ended), "the stop ended before the resume it waits for");
+      assert.deepEqual(logged.filter((line) => line.includes("API stopped")), []);
+
+      // Never let go, its bound short: the stop ends all the same, saying it left it.
+      const stuck = yield* Deferred.make<void>();
+      const never = yield* Deferred.make<void>();
+      const second = yield* serve(() => Deferred.succeed(stuck, undefined).pipe(Effect.andThen(Deferred.await(never)), Effect.uninterruptible), 100);
+      call(second.port);
+      yield* Deferred.await(stuck);
+      yield* Scope.close(second.scope, Exit.void);
       assert.match(logged.join("\n"), /the node agent's API stopped without its requests under way, which it waited for their bounds: POST \/resume, a wait, under way for \d+ s/u);
 
-      // One that ends as it is interrupted: stopped at once, nothing said.
+      // One that ends as it is interrupted: stopped, its bound far off, nothing more said.
       logged.length = 0;
-      const again = yield* Scope.make();
-      const second = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: held, workspaces: unusedWorkspaces, stopWaitMs: 1_000 }).pipe(
-        Scope.provide(again),
-        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])),
-      );
-      call(second.port, "fs-free");
-      yield* Effect.sleep("200 millis");
-      const againAt = Date.now();
-      yield* Scope.close(again, Exit.void);
-      assert.ok(Date.now() - againAt < 1_000, `the API stopped ${Date.now() - againAt} ms after it was told`);
+      const free = yield* Deferred.make<void>();
+      const third = yield* serve(() => Deferred.succeed(free, undefined).pipe(Effect.andThen(Effect.never)), 60_000);
+      call(third.port);
+      yield* Deferred.await(free);
+      yield* Scope.close(third.scope, Exit.void);
       assert.deepEqual(logged.filter((line) => line.includes("API stopped")), []);
     })
   ));
