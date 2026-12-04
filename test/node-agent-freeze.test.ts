@@ -9,16 +9,18 @@ import { added } from "./support/metrics.ts";
 import { endedSpan } from "./support/spans.ts";
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, test } from "node:test";
 
 import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerWritableStream } from "@grpc/grpc-js";
 import { Effect, Exit, Fiber, Scope } from "effect";
 
 import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
-import { FREEZES, type FreezesCluster, frozenOf, makeFreezes } from "../src/node-agent/freeze.ts";
+import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes } from "../src/node-agent/freeze.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
@@ -187,7 +189,11 @@ test("a freeze pauses each task of the pod's sandbox once, through containerd's 
   // Frozen already: nothing more asked.
   await Effect.runPromise(node.freezes.freeze(asked));
   assert.equal(node.asked.length, 2);
-  const thawed = await added(FREEZES, () => Effect.runPromise(node.freezes.thaw(asked).pipe(Effect.provide(TracingLayer))));
+  // Its events counted as they come, in the background.
+  const thawed = await added(FREEZES, async () => {
+    await Effect.runPromise(node.freezes.thaw(asked).pipe(Effect.provide(TracingLayer)));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
   assert.deepEqual(node.asked.slice(2), ["Resume bayma in k8s.io", "Resume pause in k8s.io"]);
   assert.deepEqual(thawed, { "alasio.node_agent.freeze.action=thaw,alasio.node_agent.freeze.events=seen": 1 });
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
@@ -257,7 +263,7 @@ test("an agent that ended mid-freeze leaves its record freezing, its pod paused:
 });
 
 test("the sweep ends outright, never thawing it, a pod frozen whose pod has been deleting for its while, no gateway having thawed it; thaws one frozen whose binding's Lease says it runs, or holds it no more, once stale; removes the record of a pod gone; and leaves one its Lease says is frozen", async () => {
-  const cluster = { deleting: "running" as number | "running", lease: { name: "binding-a", version: "7", holder: POD as string | null, frozen: true } };
+  const cluster = { deleting: "running" as number | "running" | "evicted", lease: { name: "binding-a", version: "7", holder: POD as string | null, frozen: true } };
   const ended: string[] = [];
   const node = await freezingNode({
     cluster: {
@@ -310,11 +316,16 @@ test("a freeze of its binding's Lease is refused, nothing paused, where the Leas
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
 });
 
-test("events containerd does not tell within their wait are counted unseen, the freeze and thaw through all the same", async () => {
+test("events containerd does not tell within their wait are counted unseen, the freeze and thaw through all the same; the thaw through as containerd answers its resumes, never waiting on their events, which it counts after", async () => {
   const node = await freezingNode({ silent: true });
   const counted = await added(FREEZES, async () => {
     await Effect.runPromise(node.freezes.freeze(asked));
+    const began = Date.now();
     await Effect.runPromise(node.freezes.thaw(asked));
+    const thawedMs = Date.now() - began;
+    assert.ok(thawedMs < 400, `the thaw waited ${thawedMs} ms, on events that never come`);
+    // Its events' wait, of 500 ms, through in the background.
+    await new Promise((resolve) => setTimeout(resolve, 700));
   });
   assert.deepEqual(counted, {
     "alasio.node_agent.freeze.action=freeze,alasio.node_agent.freeze.events=unseen": 1,
@@ -339,4 +350,58 @@ test("the agent's API freezes and thaws a pod's sandbox as POST /freeze and POST
   assert.equal(await post(port, "/freeze", { namespace: NAMESPACE, pod: "sandboxes-none-9zzz" }), 404);
   assert.equal(await post(port, "/freeze", { namespace: NAMESPACE }), 400);
   assert.equal(await post(none, "/freeze", asked), 501);
+});
+
+test("a pod's deletion began the grace its deletion was given before its deletionTimestamp, a shorter one than its spec's where a delete or an eviction asked one, else its spec's, else 30 s", () => {
+  const at = 600_000;
+  const ends = new Date(at).toISOString();
+  assert.equal(deletionBeganAt({ metadata: { deletionTimestamp: ends, deletionGracePeriodSeconds: 20 }, spec: { terminationGracePeriodSeconds: 90 } }), at - 20_000);
+  assert.equal(deletionBeganAt({ metadata: { deletionTimestamp: ends }, spec: { terminationGracePeriodSeconds: 90 } }), at - 90_000);
+  assert.equal(deletionBeganAt({ metadata: { deletionTimestamp: ends } }), at - 30_000);
+  assert.equal(deletionBeganAt({ metadata: {}, spec: { terminationGracePeriodSeconds: 90 } }), null);
+});
+
+test("the node agent's server, as an agent that freezes none loads it, loads neither containerd's client nor gRPC's; the client, loaded, loads gRPC", async () => {
+  /** What of gRPC's, and of containerd's client, a process of its own loads as it imports `file`. */
+  const loads = async (file: string): Promise<readonly string[]> => {
+    const hooked = [
+      `import { registerHooks } from "node:module";`,
+      `const seen = new Set();`,
+      `registerHooks({ resolve(specifier, context, next) { const resolved = next(specifier, context); seen.add(resolved.url); return resolved; } });`,
+      `await import(process.argv[1]);`,
+      `console.log(JSON.stringify([...seen].filter((url) => url.includes("/@grpc/") || url.endsWith("/containerd.ts"))));`,
+    ].join("\n");
+    const child = spawn(process.execPath, ["--input-type=module", "-e", hooked, pathToFileURL(file).href], { stdio: ["ignore", "pipe", "pipe"] });
+    closing.push(() => void child.kill("SIGKILL"));
+    let said = "";
+    child.stdout.on("data", (chunk: Buffer) => void (said += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => void (said += chunk.toString()));
+    const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
+    assert.equal(code, 0, said);
+    return JSON.parse(said.trim().split("\n").at(-1) ?? "[]") as string[];
+  };
+  const root = join(import.meta.dirname, "..", "src", "node-agent");
+  assert.deepEqual(await loads(join(root, "server.ts")), []);
+  assert.ok((await loads(join(root, "containerd.ts"))).some((url) => url.includes("/@grpc/grpc-js/")));
+});
+
+test("a frozen pod kubelet is ending, as its eviction does, with no deletion, is ended by the sweep at once, never thawed: kubelet's DisruptionTarget condition, or its phase Failed, says so", async () => {
+  const ended: string[] = [];
+  let state: "running" | "evicted" = "running";
+  const node = await freezingNode({
+    cluster: { leases: () => Effect.succeed([{ name: "binding-a", version: "7", holder: POD, frozen: true }]), deleting: () => Effect.sync(() => state), end: (namespace, pod) => Effect.sync(() => void ended.push(`${namespace}/${pod}`)) },
+  });
+  await Effect.runPromise(node.freezes.freeze({ ...asked, lease: { name: "binding-a", version: "7" } }));
+  assert.deepEqual(await Effect.runPromise(node.agent(60_000).sweep), { thawed: [], ended: [], removed: [] });
+  state = "evicted";
+  assert.deepEqual(await Effect.runPromise(node.agent(60_000).sweep), { thawed: [], ended: [`${NAMESPACE}/${POD}`], removed: [] });
+  assert.deepEqual(node.asked.filter((each) => each.startsWith("Resume")), []);
+  assert.deepEqual(
+    [
+      evicting({ status: { phase: "Running", conditions: [{ type: "DisruptionTarget", status: "True" }] } }),
+      evicting({ status: { phase: "Failed" } }),
+      evicting({ status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] } }),
+    ],
+    [true, true, false],
+  );
 });

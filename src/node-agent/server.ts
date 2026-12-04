@@ -208,8 +208,7 @@ import {
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
-import { makeContainerdTasks } from "./containerd.ts";
-import { FreezeRequest, type Freezes, makeFreezes, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
+import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
@@ -848,7 +847,8 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const freezes = freezing
     ? makeFreezes({
       runsc,
-      tasks: yield* makeContainerdTasks({ socket: CONTAINERD_SOCKET }),
+      // containerd's client, and gRPC's with it, loaded only where the agent freezes: one that freezes none loads neither.
+      tasks: yield* Effect.flatMap(Effect.promise(() => import("./containerd.ts")), ({ makeContainerdTasks }) => makeContainerdTasks({ socket: CONTAINERD_SOCKET })),
       dir: frozenDir(runDir),
       cluster: {
         leases: (namespace) =>
@@ -856,13 +856,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
             listed?.map((lease) => ({ name: lease.metadata?.name ?? "", version: lease.metadata?.resourceVersion ?? "", holder: lease.spec?.holderIdentity ?? null, frozen: frozenLease(lease) })) ?? null),
         deleting: (namespace, pod) =>
           kube.read("v1", "Pod", namespace, pod).pipe(
-            Effect.map((read) => {
-              const deleted = (read as V1Pod | null)?.metadata?.deletionTimestamp;
-              if (read === null) return "gone" as const;
-              if (deleted === undefined) return "running" as const;
-              // Its deletion began its grace before the time it says, which is the end of that grace.
-              return new Date(deleted).getTime() - ((read as V1Pod).spec?.terminationGracePeriodSeconds ?? 30) * 1000;
-            }),
+            Effect.map((read) => (read === null ? ("gone" as const) : (deletionBeganAt(read as V1Pod) ?? (evicting(read as V1Pod) ? ("evicted" as const) : ("running" as const))))),
             Effect.orElseSucceed(() => null),
           ),
         // Its processes killed as an abandoned restore's are, by its pod's uid and its session's workspace.
