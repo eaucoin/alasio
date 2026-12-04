@@ -54,9 +54,11 @@
  * the workspace restored elsewhere until then.
  *
  * Where its gateway freezes sessions (`freeze`), a session found idle as one is released is frozen
- * instead, where its last save is in the store and newer than anything it changed since
- * (SessionsFreeze `saved`): its binding's Lease says so first (../binder/bindings.ts
- * TIER_ANNOTATION), and its gateway waits `settleMs` for every front's watch of the Leases to
+ * instead, where its last save that reached the store holds it as it is now: one is taken as it
+ * idles, `idleSaveAfterMs` into its idle period (./snapshots.ts keepLive), and its freeze waits
+ * for it; one whose save failed, or is of none, as of a session not snapshotted, is released as
+ * today, as is one on a node cordoned, as a drain cordons it. Its binding's Lease says so first
+ * (../binder/bindings.ts TIER_ANNOTATION), and its gateway waits `settleMs` for every front's watch of the Leases to
  * hear of it, so none routes a request to it but through a bind, which thaws it; then its node's
  * agent pauses its sandbox (../node-agent/freeze.ts), unless something moved meanwhile, which
  * leaves it running: a request of it came, or is under way, through the gateway's front, its
@@ -68,19 +70,21 @@
  * again, whatever route the front knew. A bind of it, as a request of it or its promote
  * asks one, thaws it before it serves (place's `thaw`). One frozen that no bind thaws within
  * `releaseAfterMs` of its last request is released as an idle one is, thawed first so its save
- * runs, as one released by its caller, or ending, is. One its agent could not freeze is released
- * as today; and where nothing says its last save is durable, none is frozen.
+ * runs, as one released by its caller, or ending, is; so is one frozen on a node cordoned, as a
+ * drain cordons it first, as the gateway next looks at its ending pods (drain), rather than once
+ * its time frozen is through, which the drain would wait for. One its agent could not freeze is
+ * released as today.
  *
  * Its metrics: how long each attach and detach took (ATTACH_DURATION, DETACH_DURATION), and
  * each binding released, by why (./releases.ts RELEASES): `idle`, released by its sweep; `asked`, by its
- * caller; `lost`, its pod gone while it was bound; `deleted`, its pod ended by other than the
- * gateway, as a drain ends one, saved first where its bayma holds its stop (./snapshots.ts
+ * caller; `drained`, frozen on a node being drained; `lost`, its pod gone while it was bound;
+ * `deleted`, its pod ended by other than the gateway, as a drain ends one, saved first where its bayma holds its stop (./snapshots.ts
  * saveStopping), its workspace detached once its containers stopped (drain). Each of its pool's
  * namespace.
  */
 import { lookup } from "node:dns/promises";
 
-import type { V1Pod } from "@kubernetes/client-node";
+import type { V1Node, V1Pod } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
@@ -134,18 +138,17 @@ export const FROZEN_RELEASE_AFTER_MS = 30 * 60_000;
 /** How long after a session's Lease says it is frozen its gateway waits to freeze it, unless the gateway's freezes say: for every front's watch of the Leases to hear of it. */
 export const FREEZE_SETTLE_MS = 1_000;
 
+/** How long before an idle session may be frozen, at `releaseAfterMs`, it is saved, unless the gateway's freezes say: room for its save to reach the store. */
+export const IDLE_SAVE_LEAD_MS = 60_000;
+
 /** How the gateway freezes idle sessions, as the module says. */
 export interface SessionsFreeze {
-  /**
-   * Whether the last save of the session `key` of `pool`, bound to `pod` by `lease`, is in the
-   * store and newer than anything it changed since: what a freeze of it waits for, so that losing
-   * a frozen session loses nothing a release would have kept.
-   */
-  readonly saved: (pool: Pool, key: string, lease: BindingLease, pod: V1Pod) => Effect.Effect<boolean>;
   /** The freezes of the gateway's pods, which its front passes requests by (../binder/freezes.ts): each freeze and thaw runs by them. */
   readonly freezes: Freezes;
   readonly settleMs?: number | undefined;
   readonly releaseAfterMs?: number | undefined;
+  /** How long a session's bayma is idle before it is saved, as its freeze waits for: IDLE_SAVE_LEAD_MS before `releaseAfterMs` unless given. */
+  readonly idleSaveAfterMs?: number | undefined;
 }
 
 /** What the gateway's sessions are given: its environments, each pool's name by its internet, and when a pod is released. */
@@ -241,7 +244,10 @@ export interface Sessions {
   readonly pools: Effect.Effect<readonly Pool[]>;
   /** Releases each bound pod of the gateway's pools that is idle by `now`, as the module says, and says which, counting each. */
   readonly sweep: Effect.Effect<readonly string[], KubeApiError>;
-  /** Releases each bound pod of the gateway's pools that is ending though the gateway did not end it, as the module says, in the background: which keys, of those it began. */
+  /**
+   * Releases each bound pod of the gateway's pools that is ending though the gateway did not end it, and each frozen on a node
+   * being drained, as the module says, in the background: which keys, of those it began.
+   */
   readonly drain: Effect.Effect<readonly string[], KubeApiError>;
   /** Looks at each bound pod for one whose bayma ended, and of each that runs spends the snapshot it was restored from and keeps the snapshot taken of it live true to it, as the module says. */
   readonly live: Effect.Effect<void, KubeApiError>;
@@ -264,7 +270,15 @@ export const makeSessions = Effect.fnUntraced(function*(
   binder: Binder["Service"],
 ): Effect.fn.Return<Sessions, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
-  const snapshots = yield* makeGatewaySnapshots({ agents, snapshots: snapshotsConfig, mainNamespace, port: podPort, ...(standbyAfterMs === undefined ? {} : { standbyAfterMs }) });
+  const snapshots = yield* makeGatewaySnapshots({
+    agents,
+    snapshots: snapshotsConfig,
+    mainNamespace,
+    port: podPort,
+    ...(standbyAfterMs === undefined ? {} : { standbyAfterMs }),
+    // Saved as they idle, where they are frozen, so a freeze waits for a save that holds them.
+    idleSaveAfterMs: freeze ? freeze.idleSaveAfterMs ?? Math.max(0, releaseAfterMs - IDLE_SAVE_LEAD_MS) : undefined,
+  });
   const pools = Effect.map(environments.current, (current) => current.flatMap(({ namespace }) => (Object.values(poolNames) as string[]).map((name): Pool => ({ name, namespace }))));
   /** The address `host` resolves to. */
   const addressOf = (host: string): Effect.Effect<string, BindStepFailed> =>
@@ -445,6 +459,10 @@ export const makeSessions = Effect.fnUntraced(function*(
       })).pipe(Effect.map(() => outcome));
   };
 
+  /** Whether the node `name` is cordoned, as a drain cordons it first, or gone: none is frozen on it, and those frozen on it are released. */
+  const cordoned = (name: string): Effect.Effect<boolean, KubeApiError> =>
+    Effect.map(kube.read("v1", "Node", "", name), (node) => node === null || (node as V1Node).spec?.unschedulable === true);
+
   const idle = baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey });
 
   // The idle release is the sweep's alone, on asks of its own, which the look at bound pods' asks, however seldom, never
@@ -470,7 +488,11 @@ export const makeSessions = Effect.fnUntraced(function*(
             const idle = yield* statusOf(lease, pod);
             if (idle === null) return false;
             if (idle.execsRunning > 0 || idle.execsQueued > 0 || idle.idleSinceMs === null) return true;
-            if (!(yield* freeze.saved(pool, key, lease, pod))) return false;
+            // Frozen only once its last save that reached the store holds it as it is now, its save as it idles waited for;
+            // released as today where none does, and on a node being drained.
+            const durable = snapshots.durableNow(pool, volumeIdOfKey(key) ?? "", idle);
+            if (durable === "unsaved" || (yield* cordoned(pod.spec?.nodeName ?? ""))) return false;
+            if (durable === "saving") return true;
             return (yield* frozenNow(pool, key, lease, pod, idle, freeze)) !== "failed";
           }).pipe(Effect.catch((error) => Effect.as(Effect.logWarning(`freezing ${key} failed: ${error.message}`), true))),
       }
@@ -529,6 +551,43 @@ export const makeSessions = Effect.fnUntraced(function*(
     }
     // Those gone, forgotten.
     for (const uid of draining) if (!listed.has(uid)) draining.delete(uid);
+    if (freeze) started.push(...yield* drainFrozen);
+    return started;
+  });
+
+  /** The bindings frozen on a node being drained whose release runs, by their Lease's uid: one is released once at a time. */
+  const drainingFrozen = new Set<string>();
+  /**
+   * Releases, in the background, each binding frozen on a node cordoned, as a drain cordons it first, or gone: thawed, saved
+   * and ended as an idle one is (savedThenEnded), counted released as `drained`, rather than kept frozen for as long as its
+   * time frozen, which the drain, its eviction refused while it is bound, would wait for. Which keys it began.
+   */
+  const drainFrozen: Effect.Effect<readonly string[], KubeApiError> = Effect.gen(function*() {
+    const started: string[] = [];
+    const nodes = new Map<string, boolean>();
+    for (const pool of yield* pools) {
+      for (const lease of yield* Effect.provideService(heldLeases(pool), KubeClient, kube)) {
+        const uid = lease.metadata?.uid ?? "";
+        const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
+        const workspace = volumeIdOfKey(key);
+        const name = lease.spec?.holderIdentity ?? "";
+        if (!frozen(lease) || !workspace || drainingFrozen.has(uid)) continue;
+        const pod = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
+        const node = pod?.spec?.nodeName;
+        if (!pod || !node || pod.metadata?.deletionTimestamp !== undefined) continue;
+        const drained = nodes.get(node) ?? (yield* cordoned(node));
+        nodes.set(node, drained);
+        if (!drained) continue;
+        drainingFrozen.add(uid);
+        started.push(key);
+        yield* Effect.logInfo(`releasing ${key}, frozen on ${node}, which is being drained: thawed, saved, then ended`);
+        yield* Effect.forkDetach(binder.release(pool, key, savedThenEnded(pool, workspace, released(pool, "drained")), name).pipe(
+          Effect.catch((error) => Effect.logWarning(`releasing ${key}, frozen on ${node}, which is being drained, failed: ${error.message}`)),
+          // Asked of again as it is next looked at, where it is frozen still.
+          Effect.ensuring(Effect.sync(() => void drainingFrozen.delete(uid))),
+        ));
+      }
+    }
     return started;
   });
 

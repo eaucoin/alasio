@@ -14,11 +14,11 @@ import { meter } from "../telemetry/index.ts";
 export const RELEASES = "alasio.gateway.releases";
 const releases = meter.createCounter(RELEASES, {
   description:
-    "Bindings released, by pool and why: idle, asked by their caller, lost as their pod went, deleted as their pod was ended by other than the gateway, broken, oom, as its main process was killed for its memory, or unclaimed, a promote's that no bind claimed in time",
+    "Bindings released, by pool and why: idle, asked by their caller, lost as their pod went, deleted as their pod was ended by other than the gateway, broken, oom, as its main process was killed for its memory, unclaimed, a promote's that no bind claimed in time, or drained, frozen on a node being drained",
 });
 
 /** Why a binding was released. */
-export type ReleaseReason = "idle" | "asked" | "lost" | "deleted" | "broken" | "oom" | "unclaimed";
+export type ReleaseReason = "idle" | "asked" | "lost" | "deleted" | "broken" | "oom" | "unclaimed" | "drained";
 
 /** Counts a binding of `pool` released, for `reason`. */
 export const released = (pool: Pool, reason: ReleaseReason): Effect.Effect<void> =>
