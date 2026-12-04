@@ -359,6 +359,7 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     // The policy that admits the nodes to the bundled store, which it writes, where restores read the store from the nodes' networks.
     storeFromNodes: nodesAdmittedToStore(config) ? { namespace: NAMESPACE, name: STORE_FROM_NODES_POLICY, storeLabels: selectorLabels("seaweedfs") } : null,
     promote: config.sessions.promote,
+    freeze: config.sessions.freeze,
   };
 }
 

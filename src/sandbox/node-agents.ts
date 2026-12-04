@@ -223,6 +223,10 @@ export interface NodeAgents {
    * container; refused as a stop is.
    */
   readonly sync: (node: string, request: SyncRequest) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /** Freezes the sandbox of the pod `pod` of `namespace`, on `node` (../node-agent/freeze.ts); one frozen already is left so. */
+  readonly freeze: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /** Thaws it; one not frozen is left so. */
+  readonly thaw: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** The pods of `node` a workspace is attached into, each by whether what is attached is reachable still. */
   readonly attachments: (node: string) => Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean }[], NodeAgentError | KubeApiError>;
   /** The snapshot the workspace was last released into, as any agent reads its record of it; null where none is recorded. */
@@ -510,6 +514,8 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     attachments: (node) =>
       ask(node, "say what is attached on it", { method: "GET", path: "/attachments", timeout: SHORT_CALL }, Attachments).pipe(Effect.map(({ attachments }) => attachments)),
     stop: (node, request) => send(node, `tell ${request.namespace}/${request.pod}'s bayma to go on with its stop`, { method: "POST", path: "/stop", body: request, timeout: SHORT_CALL }).pipe(Effect.asVoid),
+    freeze: (node, namespace, pod) => send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod }, timeout: SHORT_CALL }).pipe(Effect.asVoid),
+    thaw: (node, namespace, pod) => send(node, `thaw ${namespace}/${pod}`, { method: "POST", path: "/thaw", body: { namespace, pod }, timeout: SHORT_CALL }).pipe(Effect.asVoid),
     sync: (node, request) =>
       send(node, `have ${request.namespace}/${request.pod}'s sandbox write its files through`, { method: "POST", path: "/sync", body: request, timeout: SYNC_CALL }).pipe(Effect.asVoid),
     released: (workspace) =>

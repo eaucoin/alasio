@@ -15,12 +15,14 @@
  * is gone before its first list has sent every Lease there was, or once nothing of it has been
  * heard for `knownForMs`, the API server unreachable: what takes the token refuses it
  * meanwhile, to be asked again. One the namespaces do not know has no binding. A binding
- * under way, its pod not yet named, is no binding a token is minted for, and is not held.
+ * under way, its pod not yet named, is no binding a token is minted for, and is not held. One
+ * frozen, as its Lease's tier says (./bindings.ts frozen), is held, but frozen: its token works
+ * as a held one's, and a route to its pod is not taken until it is thawed.
  */
 import { Clock, Context, Effect, FiberMap, Layer, Schedule, Stream } from "effect";
 
 import { hasStatus, INITIAL_EVENTS_END, KubeClient, WATCH_SILENCE_MS } from "../kube/client.ts";
-import { type BindingLease } from "./bindings.ts";
+import { type BindingLease, frozen } from "./bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION } from "./names.ts";
 
 /** How long a watch that failed waits before it watches again. */
@@ -35,14 +37,14 @@ const REFRESH_MS = 30_000;
  */
 const KNOWN_FOR_MS = WATCH_SILENCE_MS;
 
-/** A namespace's bindings, by their Leases' uids, as of when its watch last heard of them. */
+/** A namespace's bindings, by their Leases' uids: each one's key, and whether it is frozen; as of when its watch last heard of them. */
 interface Known {
-  readonly bindings: Map<string, string>;
+  readonly bindings: Map<string, { readonly key: string; readonly frozen: boolean }>;
   heard: number;
 }
 
-/** Whether a binding is held now: held; gone, as its namespace's watch says; or not known, its watch not caught up. */
-export type Held = "held" | "gone" | "unknown";
+/** Whether a binding is held now: held, and running or frozen; gone, as its namespace's watch says; or not known, its watch not caught up. */
+export type Held = "held" | "frozen" | "gone" | "unknown";
 
 /** The namespaces there may be bindings in: those there are now, and whether one is, as asked anew where it is not known. */
 export interface BindingNamespaces {
@@ -52,7 +54,7 @@ export interface BindingNamespaces {
 
 export class LiveBindings extends Context.Service<LiveBindings, {
   /**
-   * Whether `binding`, a Lease's uid in `namespace`, is a binding of `key` now: not known, where
+   * Whether `binding`, a Lease's uid in `namespace`, is a binding of `key` now, and frozen: not known, where
    * it has not been seen and its namespace's watch has heard nothing since `since`, as a binding
    * made then may not have been heard of yet.
    */
@@ -78,12 +80,13 @@ export class LiveBindings extends Context.Service<LiveBindings, {
           const once = Effect.suspend(() => {
             const listing = from === undefined;
             // Where a list is under way, the bindings it sends, said once it has sent them all; the bindings known, where it is watched again from `from`.
-            const bindings = listing ? new Map<string, string>() : live.get(namespace)?.bindings ?? new Map<string, string>();
+            const bindings = listing ? new Map<string, { readonly key: string; readonly frozen: boolean }>() : live.get(namespace)?.bindings ?? new Map<string, { readonly key: string; readonly frozen: boolean }>();
             let caughtUp = !listing;
             return kube.watch("coordination.k8s.io/v1", "leases", namespace, BINDING_LABEL, from).pipe(
               Stream.runForEach(({ type, object }) =>
                 Effect.gen(function*() {
-                  const { metadata, spec } = object as BindingLease;
+                  const lease = object as BindingLease;
+                  const { metadata, spec } = lease;
                   const now = yield* Clock.currentTimeMillis;
                   if (type === "BOOKMARK") {
                     if (listing && metadata?.annotations?.[INITIAL_EVENTS_END] === "true") {
@@ -94,7 +97,7 @@ export class LiveBindings extends Context.Service<LiveBindings, {
                     const uid = metadata?.uid ?? "";
                     const key = metadata?.annotations?.[KEY_ANNOTATION];
                     if (type === "DELETED" || !key || !spec?.holderIdentity) bindings.delete(uid);
-                    else bindings.set(uid, key);
+                    else bindings.set(uid, { key, frozen: frozen(lease) });
                   }
                   if (!caughtUp) return;
                   from = metadata?.resourceVersion ?? from;
@@ -140,7 +143,8 @@ export class LiveBindings extends Context.Service<LiveBindings, {
               }
               const known = live.get(namespace);
               if (!known || (yield* Clock.currentTimeMillis) - known.heard >= knownForMs) return "unknown";
-              if (known.bindings.get(binding) === key) return "held";
+              const held = known.bindings.get(binding);
+              if (held?.key === key) return held.frozen ? "frozen" : "held";
               return since !== undefined && known.heard < since ? "unknown" : "gone";
             }),
         });

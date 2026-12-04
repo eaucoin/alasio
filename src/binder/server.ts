@@ -43,7 +43,7 @@
  *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most
  *   (413 past it).
  * - anything else: passed to the pod the token's key is bound to, the key bound first where
- *   it is not (./proxy.ts), but for a request that says it must bind nothing (NO_BIND_HEADER
+ *   it is not, or where its binding is frozen, as the watched Leases say, which its bind thaws (./proxy.ts), but for a request that says it must bind nothing (NO_BIND_HEADER
  *   `never`), as one that reads what a binding has, answered 409 `{ "bound": false }` where the
  *   key has no binding serving, its Lease untaken and no pod claimed; with the binding's token for the caller's, the key's Lease
  *   stamped active as it names its pod, as each bind of it is through and as its requests that may bind come, now and
@@ -275,8 +275,9 @@ export interface BinderServerOptions {
    * Whether the binding `binding` of `key`, its Lease's uid in `namespace`, is held now, as the
    * bindings' Leases are watched (./live.ts): a route the front knew of a binding gone, as
    * another replica released it, is forgotten before a request is passed by it, and the key
-   * bound anew. None where routes are trusted until a request finds their pod unreached. Not
-   * known, for one not seen, where nothing has been heard of the bindings since `since`.
+   * bound anew; and one frozen is bound again, as a bind thaws it. None where routes are trusted
+   * until a request finds their pod unreached. Not known, for one not seen, where nothing has been
+   * heard of the bindings since `since`.
    */
   readonly routeHeld?: (key: string, binding: string, namespace: string, since?: number) => Effect.Effect<Held>;
   /**
@@ -390,9 +391,10 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
     Effect.gen(function*() {
       const { pool, held, settled, port, ...placed } = yield* poolOf(key, options);
       const known = anew ? undefined : routes.get(slot(pool, key));
-      // One whose binding is gone, as its watch says, is bound anew; one not yet known of is used as it is, no routing of
-      // its own to trace.
-      if (known && (!routeHeld || (yield* routeHeld(key, known.binding, known.pool.namespace)) !== "gone")) return { route: known, known: true };
+      // One whose binding is gone, as its watch says, is bound anew, and one frozen bound again, which thaws it; one not yet
+      // known of is used as it is, no routing of its own to trace.
+      const holding = known && routeHeld ? yield* routeHeld(key, known.binding, known.pool.namespace) : "held";
+      if (known && holding !== "gone" && holding !== "frozen") return { route: known, known: true };
       return yield* Effect.gen(function*() {
         routes.delete(slot(pool, key));
         if (!unbound && held) {

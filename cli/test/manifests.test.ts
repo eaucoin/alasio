@@ -55,7 +55,7 @@ import { UNTIL_TERM } from "../src/manifests/image-holder.ts";
 import { carriedFrom, decodeInstallConfig, type InstallConfig, manifests, NOTHING_CARRIED, NOTHING_KEPT } from "../src/manifests/index.ts";
 import { filerStoreRestore } from "../src/manifests/object-store.ts";
 import { oneAtATime } from "../src/manifests/volume-lock.ts";
-import { goferOf, restoresIntoStandby, STORE_PROXY_PORT } from "../../src/node-agent/names.ts";
+import { CONTAINERD_SOCKET, goferOf, restoresIntoStandby, STORE_PROXY_PORT } from "../../src/node-agent/names.ts";
 import { admitting } from "../../src/gateway/store-admission.ts";
 import { hostPathOf, readUnder } from "../../src/node-agent/volume.ts";
 import { apiServerUnconfined } from "../src/install.ts";
@@ -2378,6 +2378,17 @@ describe("the webhook intake", () => {
     assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: undefined });
   });
 
+  test("where idle sessions are frozen, the gateway is told to freeze them, and the node agents reach containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen by default", () => {
+    const freezeOf = (objects: readonly KubernetesObject[]) => (JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly freeze?: boolean }).freeze;
+    assert.equal(freezeOf(install({ sessions: { freeze: true } })), true);
+    assert.equal(freezeOf(install()), false);
+    const agent = one<V1DaemonSet>(install({ sessions: { freeze: true } }), "DaemonSet", "alasio-node-agent").spec?.template.spec;
+    const run = agent?.volumes?.find(({ hostPath }) => hostPath?.path === "/run");
+    const mount = agent?.containers[0]?.volumeMounts?.find(({ name }) => name === run?.name);
+    assert.ok(CONTAINERD_SOCKET.startsWith("/run/"), CONTAINERD_SOCKET);
+    assert.deepEqual([mount?.mountPath, mount?.readOnly, mount?.mountPropagation], ["/run", undefined, "HostToContainer"]);
+  });
+
   test("on this machine's public address, takes its port from Telegram's ranges alone, or the sources it is given, as the machine's firewall never sees what is forwarded to it", () => {
     const sources = (webhook: Record<string, unknown>) =>
       (one<NetworkPolicyObject>(install({ webhook }), "NetworkPolicy", "alasio-webhook").spec.ingress ?? [])[0]?.from?.map(({ ipBlock }) => ipBlock);
@@ -4008,6 +4019,8 @@ describe("the sandbox service", () => {
       },
       // No chat's session promoted, as by default.
       promote: false,
+      // No idle session frozen, as by default.
+      freeze: false,
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

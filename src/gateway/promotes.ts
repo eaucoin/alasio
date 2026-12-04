@@ -19,7 +19,8 @@
  *   finds it bound, or, while the restore runs, waits for it under its Lease, as a bind of a key
  *   another binder has under way does (../binder/binder.ts), and restores nothing again. A
  *   session with no snapshot to restore is bound by none, as a free pod's attach gains its turn
- *   little; one bound already, or being released, is left as it is: a release holds its Lease
+ *   little; one bound and frozen (./sessions.ts) is thawed, as a bind of it thaws it, so its turn
+ *   finds it running; one bound already otherwise, or being released, is left as it is: a release holds its Lease
  *   marked releasing (markReleasing) until its save is through, so no promote restores a session
  *   while it is being saved, and one that reaches the Lease after a release began waits for it.
  * - The hold. A promoted session no bind claimed within PROMOTE_HOLD_MS is released again, as an
@@ -35,7 +36,8 @@
  * within its hold; `wasted`, released unclaimed; `no-hint`; `refused-<why>`, refused by a limit
  * or as its session is bound already, or being released (`session`, `restores`, `pressure`,
  * `room`, `bound`, `releasing`); `unrestorable`, its session having no snapshot to restore;
- * `failed`, its bind failing; and `gone`, its binding released by another before its hold ended.
+ * `thawed`, its session frozen and thawed for it; `failed`, its bind or thaw failing; and `gone`,
+ * its binding released by another before its hold ended.
  */
 import { timingSafeEqual } from "node:crypto";
 
@@ -43,7 +45,7 @@ import type { V1Node, V1Pod, V1PodSpec } from "@kubernetes/client-node";
 import { Cause, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
-import { activeAt, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
+import { activeAt, frozen, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
 import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
@@ -60,7 +62,7 @@ import type { NetMode, Sessions } from "./sessions.ts";
 /** The count of promotes, by how each came out, as the module says. */
 export const PROMOTES = "alasio.gateway.promotes";
 const promotes = meter.createCounter(PROMOTES, {
-  description: "Promotes of chats' sessions ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why>, unrestorable, failed or gone",
+  description: "Promotes of chats' sessions ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why>, unrestorable, thawed, failed or gone",
 });
 
 /** How many chats' hints the gateway keeps at most: far more chats than a node's sessions, each a few dozen bytes. */
@@ -101,6 +103,7 @@ export type PromoteOutcome =
   | "no-hint"
   | `refused-${"session" | "restores" | "pressure" | "room" | "bound" | "releasing"}`
   | "unrestorable"
+  | "thawed"
   | "failed"
   | "gone";
 
@@ -224,6 +227,12 @@ export const makePromotes = Effect.fnUntraced(function*(
         const { pool } = yield* sessions.place(key, options);
         const lease = yield* readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
         if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("refused-releasing");
+        // Frozen, thawed, as a bind of it thaws it, its binding left as it is.
+        if (lease?.spec?.holderIdentity && frozen(lease)) {
+          const thawedNow = yield* binder.bind(pool, key, yield* sessions.place(key, options)).pipe(Effect.exit);
+          if (thawedNow._tag === "Failure") yield* Effect.logInfo(`the promote of ${key} could not thaw it: ${Cause.pretty(thawedNow.cause)}`);
+          return yield* counted(thawedNow._tag === "Success" ? "thawed" : "failed");
+        }
         if (lease?.spec?.holderIdentity) return yield* counted("refused-bound");
         // The nodes it may be restored on: under no memory pressure, with room for its pod's request.
         const { nodes } = yield* agents.releaseNodes;
