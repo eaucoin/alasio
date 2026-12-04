@@ -275,7 +275,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     // Spike: where the installation keeps pages compressed, each run's cold restore made twice, of the same images, paired: as
     // alasio stored them, and as it would have kept them as they are, each pages file put beside by the bench from the node's
     // cache; the order turning each run.
-    const raw = process.env["BENCH_PAGES_COMPRESSION"] === "zstd" ? await rawManifestOf(node, workspace, manifest) : null;
+    const raw = process.env["BENCH_PAGES_COMPRESSION"] === "lz4" ? await rawManifestOf(node, workspace, manifest) : null;
     const arms = raw === null ? ["as-installed"] : run % 2 === 0 ? ["stored", "raw"] : ["raw", "stored"];
     for (const arm of arms) {
       const restored = arm === "raw" && raw !== null ? raw : manifest;
