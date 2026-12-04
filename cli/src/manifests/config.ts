@@ -526,6 +526,11 @@ const Sessions = Schema.Struct({
    * asks the gateway for it, alasio telling the gateway which session each chat's last turn ran in (src/gateway/promotes.ts).
    */
   promote: defaulted(Schema.Boolean, false),
+  /**
+   * Whether an idle session is frozen rather than released, its sandbox paused on its node, kept with all it holds and its
+   * pod's request, and thawed as it is asked of again, once its last save is in the store (src/gateway/sessions.ts).
+   */
+  freeze: defaulted(Schema.Boolean, false),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
   receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });

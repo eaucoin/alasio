@@ -13,12 +13,12 @@ import { TestClock } from "effect/testing";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
-import { type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, touchLease } from "../src/binder/bindings.ts";
+import { type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { freeLabels, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
-import { ATTACH_DURATION, DETACH_DURATION, makeSessions, type SessionsOptions, STATUS_POLL } from "../src/gateway/sessions.ts";
+import { ATTACH_DURATION, DETACH_DURATION, FREEZES, makeSessions, type SessionsOptions, STATUS_POLL } from "../src/gateway/sessions.ts";
 import { makeStandbys, STANDBY_MEMORY_BYTES, type Standbys } from "../src/gateway/standbys.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import type { CheckpointRequest, Manifest } from "../src/node-agent/agent.ts";
@@ -129,6 +129,9 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // The guard of each node's memory did nothing of its sandboxes, unless a test says otherwise.
       guarded: () => Effect.succeed([]),
       readFile: unused, writeFile: unused, createWorkspace: unused, cloneWorkspace: unused, removeWorkspace: unused, listWorkspaces: unused, listEnvironments: unused(), quota: unused, sync: unused, bindFree: unused,
+      // A sandbox frozen and thawed by its node's agent.
+      freeze: (node, namespace, pod) => Effect.sync(() => void asked.push(`freeze ${node} ${namespace}/${pod}`)),
+      thaw: (node, namespace, pod) => Effect.sync(() => void asked.push(`thaw ${node} ${namespace}/${pod}`)),
       checkpoint: (node, request) =>
         Effect.gen(function*() {
           asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
@@ -451,6 +454,73 @@ test("a bound gVisor pod idle for its wait is saved whole by its node's agent fi
     assert.deepEqual(saved?.hook, ["node", "--no-memory-reducer", "--expose-gc", "/opt/bayma/bayma.js", "sandbox-hook", "--state-dir", "/attach/ws/home/.bayma"]);
     assert.equal((saved?.podTemplate as { spec?: { runtimeClassName?: string } }).spec?.runtimeClassName, "gvisor");
     assert.equal(saved?.ending, undefined);
+  } finally {
+    stand.close();
+  }
+});
+
+test("where idle sessions are frozen and the last save is durable, one idle for its wait is frozen rather than released, its Lease saying so before its node's agent freezes it, its bayma asked nothing while frozen; a bind of it thaws it before it serves; and, frozen past its time, it is released, thawed first so its save runs", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const saved: string[] = [];
+    const freeze = { saved: (_pool: Pool, key: string) => Effect.sync(() => (saved.push(key), true)), settleMs: 50, releaseAfterMs: 1_500 };
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, recorded.agents);
+    const key = sessionKey("fs-frozen");
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    const sweep = () => Effect.runPromise(Effect.provide(sessions.sweep, Layer.fresh(KubeClient.layer)));
+    const froze = await added(FREEZES, async () => assert.deepEqual(await sweep(), []));
+    assert.deepEqual(froze, { "alasio.gateway.freeze.action=frozen": 1 });
+    assert.deepEqual([saved, recorded.asked], [[key], [`freeze node-a ${env.namespace}/${bound.pod}`]]);
+    assert.equal((await run(readLease(env.none, key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
+    // Frozen, its bayma not asked whether it is idle, nor released before its time frozen.
+    const asked = stand.asked.length;
+    await pause(150);
+    assert.deepEqual(await sweep(), []);
+    assert.equal(stand.asked.length, asked);
+    // Bound again: thawed before it serves, its Lease running again.
+    assert.deepEqual(await Effect.runPromise(binder.bind(placement.pool, key, placement)), bound);
+    assert.deepEqual(recorded.asked.slice(1), [`thaw node-a ${env.namespace}/${bound.pod}`]);
+    assert.equal((await run(readLease(env.none, key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+    // Idle again, as it is next asked: frozen again; then, past its time frozen since its last request, released, thawed
+    // before its save.
+    await pause(1_600);
+    assert.deepEqual(await sweep(), []);
+    assert.equal(recorded.asked[2], `freeze node-a ${env.namespace}/${bound.pod}`);
+    await pause(150);
+    assert.deepEqual(await sweep(), [key]);
+    await letGo(env.none, key);
+    assert.deepEqual(recorded.asked.slice(3, 5), [`thaw node-a ${env.namespace}/${bound.pod}`, `checkpoint node-a ${bound.pod}`]);
+  } finally {
+    stand.close();
+  }
+});
+
+test("an idle session whose last save is not durable, or of a gateway that freezes none, is released as today, never frozen; and one its node's agent cannot freeze is released so too, running", async () => {
+  const env = await environment(3, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const cases = [
+      ["fs-unsaved", { saved: () => Effect.succeed(false), settleMs: 50 }, recorded.agents],
+      ["fs-unfrozen", undefined, recorded.agents],
+      ["fs-refused", { saved: () => Effect.succeed(true), settleMs: 50 }, { ...recorded.agents, freeze: (node: string) => Effect.fail(new NodeAgentError({ node, call: "freeze", status: 409, reason: "its container is paused, not running" })) }],
+    ] as const;
+    for (const [workspace, freeze, nodeAgents] of cases) {
+      const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, ...(freeze ? { freeze } : {}) }, nodeAgents);
+      const key = sessionKey(workspace);
+      const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+      const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+      stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+      assert.deepEqual(await Effect.runPromise(Effect.provide(sessions.sweep, Layer.fresh(KubeClient.layer))), [key], workspace);
+      await letGo(env.none, key);
+      assert.ok(recorded.asked.includes(`checkpoint node-a ${bound.pod}`), workspace);
+    }
+    assert.deepEqual(recorded.asked.filter((each) => /^(freeze|thaw) /u.test(each)), []);
   } finally {
     stand.close();
   }

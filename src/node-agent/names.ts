@@ -34,6 +34,8 @@ export const NODE_AGENT_RUN_DIR = "/run/alasio/node-agent";
 export const NODE_AGENT_RUN_DIR_VARIABLE = "ALASIO_NODE_AGENT_RUN_DIR";
 /** The socket a node agent serves the snapshots bucket on, on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
 export const storeSocket = (runDir: string): string => `${runDir}/store.sock`;
+/** The directory a node agent records the sandboxes it froze in (./freeze.ts), on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
+export const frozenDir = (runDir: string): string => `${runDir}/frozen`;
 /** The file a node agent keeps its restores' tokens in, on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
 export const storeTokensFile = (runDir: string): string => `${runDir}/tokens.json`;
 /** The file a node agent keeps the restores it follows the reads of by their gofers' counts in (./gofer-reads.ts), on its node, in `runDir`. */
@@ -132,6 +134,8 @@ export const GVISOR_RELEASE_VARIABLE = "ALASIO_GVISOR_RELEASE";
 /** The variable that gives the node agent the first gVisor release that restores straight from the bucket (restoresFromBucket). */
 export const RESTORES_FROM_BUCKET_SINCE_VARIABLE = "ALASIO_GVISOR_RESTORES_FROM_BUCKET_SINCE";
 
+/** Where k3s's containerd serves its API, under the node's /run, which the agent has at the same path (cli/src/manifests/node-agent.ts). */
+export const CONTAINERD_SOCKET = "/run/k3s/containerd/containerd.sock";
 /** Where k3s's containerd reads its template, and runsc its options. */
 export const CONTAINERD = "/var/lib/rancher/k3s/agent/etc/containerd";
 

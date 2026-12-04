@@ -76,6 +76,8 @@ export const restarted = (pod: V1Pod): boolean =>
  * container started before the pod could serve only every probe period, either of which a bind
  * would otherwise wait on. Its containers unready since, as of the same second or later, as the
  * API server keeps a condition's time, as a probe that fails after makes them, it serves no more.
+ * What it says is the pod's alone: a pod of a binding frozen (frozen) serves it not, whatever this
+ * says, as kubelet calls it Ready all the same; ./binder.ts asks both.
  */
 export const serving = (pod: V1Pod): boolean => {
   const conditions = pod.status?.conditions ?? [];
@@ -180,6 +182,29 @@ export const activeAt = (lease: BindingLease): number | null => {
   const at = Number(lease.metadata?.annotations?.[ACTIVE_ANNOTATION]);
   return Number.isFinite(at) && at > 0 ? at : null;
 };
+
+/**
+ * The annotation of a binding's Lease that says its tier: `T1` while its pod is frozen, its
+ * sandbox paused with all it holds, which kubelet still calls running and Ready, so it serves its
+ * binding only once thawed; `T0` once it runs again. A Lease that says none runs, as one never
+ * frozen does. Its version, as the Lease's, is the version of what it says.
+ */
+export const TIER_ANNOTATION = "alasio.dev/tier";
+
+/** A binding's tier, as TIER_ANNOTATION says it. */
+export type Tier = "T0" | "T1";
+
+/** Whether the binding `lease` is frozen, as its tier says. */
+export const frozen = (lease: BindingLease): boolean => lease.metadata?.annotations?.[TIER_ANNOTATION] === "T1";
+
+/** Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version: the Lease, or null where it changed meanwhile. */
+export const markTier = Effect.fnUntraced(function*(lease: BindingLease, tier: Tier): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
+  const kube = yield* KubeClient;
+  // Of a Lease as a list gives it too, which says no kind.
+  return yield* kube.replace({ ...lease, apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { ...lease.metadata, annotations: { ...lease.metadata?.annotations, [TIER_ANNOTATION]: tier } } }).pipe(
+    Effect.catchIf((error) => hasStatus(409)(error) || hasStatus(404)(error), () => Effect.succeed(null)),
+  );
+});
 
 /** The bindings of `pool` whose pods are named, as their Leases hold them. */
 export const heldLeases = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<readonly BindingLease[], KubeApiError, KubeClient> {

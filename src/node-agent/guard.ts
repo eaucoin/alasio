@@ -20,8 +20,11 @@
  * sandbox that grows past its limit is ended by its own cgroup's OOM, whole. Where each one's
  * share is more, none is limited, as none grows by as much between two looks, and a limit costs
  * what it holds: the kernel bounds what a cgroup may dirty of the page cache by its limit, which
- * slowed a sandbox's stop's save of 3 GiB by some 200 ms under a limit of GiBs. A sandbox not
- * bound, a pool's free pod or a standby, holds little and is left as kubelet makes it. What it
+ * slowed a sandbox's stop's save of 3 GiB by some 200 ms under a limit of GiBs. A frozen sandbox
+ * (./freeze.ts) is limited as a bound one is, its share counted among theirs, as it holds as much
+ * and runs again once thawed; but it is never the one the guard ends, as it cannot grow while
+ * frozen. A sandbox not bound, a pool's free pod or a standby, holds little and is left as kubelet
+ * makes it. What it
  * last set of each, and what it ended, it keeps (GuardRecords), for the gateway to tell a session
  * that ran out of memory what it ran out of.
  *
@@ -142,7 +145,8 @@ export interface GuardPlan {
  * what the room lost over ATTRIBUTION_WINDOW_MS, its most then less what it is now.
  */
 export function guardPlan(room: number, lastRoom: number, sandboxes: readonly Guarded[], ending: boolean, lost: number): GuardPlan {
-  const bound = sandboxes.filter(({ state }) => state === "bound");
+  // The frozen limited as the bound are, of a share of the room as theirs.
+  const bound = sandboxes.filter(({ state }) => state === "bound" || state === "frozen");
   const share = Math.floor(Math.max(0, room) / Math.max(1, bound.length));
   // No less than its share, which is less than SANDBOX_MEMORY_HEADROOM_BYTES where it is limited, and the room.
   const headroom = Math.max(SANDBOX_MEMORY_SLACK_BYTES, Math.min(SANDBOX_MEMORY_HEADROOM_BYTES, room));
@@ -150,7 +154,8 @@ export function guardPlan(room: number, lastRoom: number, sandboxes: readonly Gu
   const sandboxesTook = sandboxes.reduce((sum, { grownRecently }) => sum + grownRecently, 0);
   const othersTook = Math.max(0, lost - sandboxesTook);
   if (lastRoom >= SANDBOX_MEMORY_SLACK_BYTES) return { limits, end: null, foreign: false, sandboxesTook, othersTook };
-  const grower = sandboxes.filter(({ grown }) => grown >= GROWN_BYTES).toSorted((a, b) => b.grown - a.grown)[0];
+  // Never a frozen one, which cannot grow: what its cgroup gained as it froze is none of the node's want now.
+  const grower = sandboxes.filter(({ state, grown }) => state !== "frozen" && grown >= GROWN_BYTES).toSorted((a, b) => b.grown - a.grown)[0];
   // None grew into it, or the other pods take the most of what the node is losing: theirs the want.
   if (grower === undefined || othersTook > sandboxesTook) return { limits, end: null, foreign: true, sandboxesTook, othersTook };
   // The room no longer falling: none ended for it, until it falls again or the one grown is past the window.
@@ -303,7 +308,7 @@ export class Restores {
  * holds that the kernel reclaims (reclaimableIn unless given); where it keeps what it does; and the
  * sandboxes being restored (none unless given).
  */
-export interface GuardOptions extends Pick<MemoryOptions, "runsc" | "nodeRoot" | "attachRoot"> {
+export interface GuardOptions extends Pick<MemoryOptions, "runsc" | "nodeRoot" | "attachRoot" | "frozenDir"> {
   readonly everyMs?: number;
   readonly reclaimable?: (dir: string) => Promise<number>;
   readonly records?: GuardRecords;
@@ -324,11 +329,11 @@ export interface GuardState {
 export const newGuardState = (): GuardState => ({ seen: new Map(), rooms: [], endedCgroups: new Set(), lastEndAt: 0, lastForeignAt: 0, unguarded: new Set() });
 
 /** One look of the guard's, as the module says, with what it keeps from look to look. */
-export const guardOnce = ({ runsc, nodeRoot, attachRoot, reclaimable = reclaimableIn, records = new GuardRecords(), restores = new Restores() }: GuardOptions, state: GuardState): Effect.Effect<void> =>
+export const guardOnce = ({ runsc, nodeRoot, attachRoot, frozenDir, reclaimable = reclaimableIn, records = new GuardRecords(), restores = new Restores() }: GuardOptions, state: GuardState): Effect.Effect<void> =>
   Effect.gen(function*() {
     const now = Date.now();
     const cgroups = join(nodeRoot, "sys", "fs", "cgroup");
-    const listed = (yield* sandboxesOf({ runsc, nodeRoot, attachRoot }, false)).filter((sandbox): sandbox is SandboxCgroup & { readonly cgroup: string } => sandbox.cgroup !== null);
+    const listed = (yield* sandboxesOf({ runsc, nodeRoot, attachRoot, frozenDir }, false)).filter((sandbox): sandbox is SandboxCgroup & { readonly cgroup: string } => sandbox.cgroup !== null);
     // Each sandbox's own cgroup; one whose pod has none such left be, said once.
     const sandboxes: (SandboxCgroup & { readonly cgroup: string; readonly scope: string })[] = [];
     for (const sandbox of listed) {

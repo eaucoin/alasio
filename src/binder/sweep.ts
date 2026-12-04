@@ -1,8 +1,9 @@
 /**
  * Releasing bindings once they are idle, for whatever binds through the binder: each held
  * Lease of the pools there are now looked at, its pod asked whether it is idle as `idleness`
- * says, and released, as `release` does, once it is; a pod that is not is asked again only
- * once the time it gives has come, so a sweep run often asks each pod seldom.
+ * says, and released, as `release` does, once it is, unless `park` parks it instead, as a
+ * session's is frozen; a pod that is not, or is parked, is asked again only once the time it
+ * gives has come, so a sweep run often asks each pod seldom.
  *
  * How bayma says it is idle (baymaIdleness): its `GET /status`, with the binding's token, at
  * most once every `idlePollMs` a pod, and not before it could be idle for long enough, as the
@@ -96,15 +97,22 @@ export const baymaIdleness = ({ podPort, releaseAfterMs, idlePollMs = IDLE_POLL_
     });
 };
 
-/** What makeSweep is given: the pools there are now, how a bound pod is found idle, and how a binding is released, and how that went. */
+/**
+ * What makeSweep is given: the pools there are now, how a bound pod is found idle, and how a binding is released, and how
+ * that went; and, where idle bindings may be parked rather than released, what parks one found idle, and whether it did,
+ * none parked unless given.
+ */
 export interface SweepOptions<E> {
   readonly pools: Effect.Effect<readonly Pool[]>;
   readonly idleness: (lease: BindingLease, pod: V1Pod | null, now: number) => Effect.Effect<Idleness>;
   readonly release: (pool: Pool, key: string, lease: BindingLease) => Effect.Effect<Released, E>;
+  readonly park?: ((pool: Pool, key: string, lease: BindingLease, pod: V1Pod | null) => Effect.Effect<boolean>) | undefined;
+  /** How long after it is parked a binding is asked again whether it is idle: IDLE_POLL_MS unless given. */
+  readonly parkedPollMs?: number | undefined;
 }
 
-/** A sweep, as the module says: run, it releases each binding idle now, and says which keys; a release that fails is logged, and asked of again at the next. */
-export const makeSweep = Effect.fnUntraced(function*<E extends { readonly message: string }>({ pools, idleness, release }: SweepOptions<E>): Effect.fn.Return<Effect.Effect<readonly string[], KubeApiError>, never, KubeClient> {
+/** A sweep, as the module says: run, it releases each binding idle now, but those it parks, and says which keys it released; a release that fails is logged, and asked of again at the next. */
+export const makeSweep = Effect.fnUntraced(function*<E extends { readonly message: string }>({ pools, idleness, release, park, parkedPollMs = IDLE_POLL_MS }: SweepOptions<E>): Effect.fn.Return<Effect.Effect<readonly string[], KubeApiError>, never, KubeClient> {
   const kube = yield* KubeClient;
   /** When each binding is next asked whether it is idle, by its Lease's uid. */
   const due = new Map<string, number>();
@@ -122,6 +130,10 @@ export const makeSweep = Effect.fnUntraced(function*<E extends { readonly messag
         const asked = yield* idleness(lease, pod, now);
         if (!asked.idle) {
           due.set(binding, asked.askAt);
+          continue;
+        }
+        if (park && (yield* park(pool, key, lease, pod))) {
+          due.set(binding, now + parkedPollMs);
           continue;
         }
         due.delete(binding);
