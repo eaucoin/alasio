@@ -216,6 +216,13 @@ jobs:
             [[ $setting =~ ^BENCH_[A-Z0-9_]+=[A-Za-z0-9_./:,-]*$ ]] || { echo "::error::$setting is no BENCH_NAME=value"; exit 1; }
             echo "$setting" | tee --append "$GITHUB_ENV"
           done
+      # Spike: the CPU of the processes that carry a restore's pages, and the queues of their
+      # connections to the store, sampled every 50 ms for the whole benchmark (bench/alasio/sampler.py).
+      - name: Sample the restores' processes and connections
+        if: contains(inputs.settings, 'BENCH_SAMPLE=1')
+        run: |
+          mkdir -p "$BENCH_DIR/logs"
+          sudo nohup sh -c "python3 bench/alasio/sampler.py | gzip >'$BENCH_DIR/logs/sampler.jsonl.gz'" >/dev/null 2>&1 &
       - name: Run the benchmark
         run: bench/alasio/run.sh
         env:
@@ -234,7 +241,10 @@ jobs:
       # Spike: every sandbox's boot log, as runsc wrote it (bench/alasio/node.ts bootLogs).
       - name: Keep the boot logs
         if: always()
-        run: sudo tar -C /var/log -cf - runsc 2>/dev/null | zstd -q >"$BENCH_DIR/logs/runsc-boot-logs.tar.zst" || true
+        run: |
+          sudo pkill -f bench/alasio/sampler.py || true
+          sleep 1
+          sudo tar -C /var/log -cf - runsc 2>/dev/null | zstd -q >"$BENCH_DIR/logs/runsc-boot-logs.tar.zst" || true
       - name: Upload the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
