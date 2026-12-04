@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { gapBin, gapCounts, SAMPLE_IDLE_GAPS, SEED_GAPS, seeded } from "../src/gateway/gaps.ts";
-import { holdOf, type HoldInputs, longerThan, makeTierInputs, MAX_PRESSURE, overBudget, pressureOf, SEED_WASTED_SHARE, T1_THAW_MS, T3_RESTORE_MS, TRIGGER_BYTES, WAIT_WORTH } from "../src/gateway/tiers.ts";
+import { holdOf, type HoldInputs, makeTierInputs, MAX_PRESSURE, overBudget, pressureOf, SEED_WASTED_SHARE, T1_THAW_MS, T3_RESTORE_MS, TRIGGER_BYTES, WAIT_WORTH } from "../src/gateway/tiers.ts";
 
 // The gateway's tier policy, as numbers: what a frozen session's hold comes to of its memory, its conversation's gaps, its
 // node's memory and its promotes.
@@ -11,10 +11,9 @@ const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 const minutes = (ms: number) => Math.round((ms / 60_000) * 10) / 10;
 
-/** A 512 MiB frozen session's inputs, idle for 5 min already, its conversation's gaps the seed alone, on a node with room to spare, promoting none. */
+/** A 512 MiB frozen session's inputs, its floor 5 min, on a node with room to spare, promoting none. */
 const inputs = (given: Partial<HoldInputs> = {}): HoldInputs => ({
   bytes: 512 * MiB,
-  gaps: seeded(null),
   floorMs: 5 * 60_000,
   releasedWaitMs: T3_RESTORE_MS,
   pressure: 1,
@@ -30,39 +29,35 @@ test("a conversation's idle gaps are counted in the bins of 5, 15 and 30 min, 1,
   assert.equal(SAMPLE_IDLE_GAPS.reduce((sum, count) => sum + count, 0), 129);
   const seed = seeded(null);
   assert.equal(Math.round(seed.reduce((sum, count) => sum + count, 0)), SEED_GAPS);
-  assert.equal(Math.round(longerThan(seed, 5 * 60_000) * 100), 67);
-  assert.equal(Math.round(longerThan(seed, 6 * 3_600_000) * 100), 26);
+  assert.deepEqual(seed.map((count) => Math.round(count * 10) / 10), [6.5, 2.2, 1.2, 1.7, 1.2, 2, 4.2, 0.9]);
   // A conversation's own gaps outweigh the seed once it has had as many.
   assert.deepEqual(seeded([0, 100, 0, 0, 0, 0, 0, 0]).map(Math.round), [7, 102, 1, 2, 1, 2, 4, 1]);
 });
 
-test("a frozen session's hold comes of the ski-rental break-even point, its memory's rent against a restore's wait, and of its conversation's gaps: with the seed alone, a large session is released at its floor, as its gaps past 5 min mostly run long; a small one is held into the 5-30 min valley; one whose own gaps are mostly 5-15 min is held past them", () => {
-  // The break-even point of a 512 MiB session, as WAIT_WORTH is calibrated: half an hour.
+test("a frozen session is held exactly until its idle time passes the break-even point, its memory's rent against a restore's wait, absent pressure, the 2-competitive rule; however its conversation's gaps run, which no hold of the rule shortens", () => {
+  // The break-even point of a 512 MiB session, as WAIT_WORTH is calibrated: half an hour, and held so, though the sample's gaps
+  // past 5 min mostly run past half an hour.
   const large = holdOf(inputs());
-  assert.equal(minutes(large.breakEvenMs), 30);
   assert.equal(large.buy, WAIT_WORTH * (T3_RESTORE_MS - T1_THAW_MS));
-  // The seed: of gaps past 5 min, 75 % run past 30 min, so holding a 512 MiB session costs more than it gains.
-  assert.equal(minutes(large.holdMs), 5);
-  // A 128 MiB session's break-even point is 2 h: held to the end of the valley's 15-30 min bin, short of it.
-  const small = holdOf(inputs({ bytes: 128 * MiB }));
-  assert.equal(minutes(small.breakEvenMs), 120);
-  assert.ok(small.holdMs > 15 * 60_000 && small.holdMs <= 30 * 60_000, `held ${minutes(small.holdMs)} min`);
-  // A conversation whose own gaps are mostly 5-15 min: its 512 MiB session held past them, within its break-even point.
-  const habitual = holdOf(inputs({ gaps: seeded([0, 100, 0, 0, 0, 0, 0, 0]) }));
-  assert.ok(habitual.holdMs >= 15 * 60_000 && habitual.holdMs <= habitual.breakEvenMs, `held ${minutes(habitual.holdMs)} min`);
+  assert.equal(large.breakEvenMs, (large.buy / large.rent) * 1000);
+  assert.deepEqual([minutes(large.breakEvenMs), minutes(large.holdMs)], [30, 30]);
+  // Its rent against its memory: a quarter of it, four times as long.
+  assert.deepEqual([minutes(holdOf(inputs({ bytes: 128 * MiB })).holdMs), minutes(holdOf(inputs({ bytes: 1024 * MiB })).holdMs)], [120, 15]);
   // Released cold, its next turn waits longer: held longer.
-  assert.ok(holdOf(inputs({ bytes: 128 * MiB, releasedWaitMs: 3_440 })).breakEvenMs > small.breakEvenMs);
+  assert.equal(minutes(holdOf(inputs({ releasedWaitMs: 3_440 })).holdMs), 49.4);
 });
 
-test("a frozen session is never held for less than its floor, releaseAfter, however its node's pressure or its gaps say", () => {
+test("a frozen session is never held for less than its floor, releaseAfter, however its node's pressure says", () => {
   for (const pressure of [1, 4, MAX_PRESSURE]) {
     for (const bytes of [64 * MiB, 512 * MiB, 4 * GiB]) {
-      const hold = holdOf(inputs({ bytes, pressure, gaps: seeded([0, 0, 0, 0, 0, 0, 0, 1_000]) }));
-      assert.ok(hold.holdMs >= 5 * 60_000, `${bytes} bytes at pressure ${pressure} held ${minutes(hold.holdMs)} min`);
+      const hold = holdOf(inputs({ bytes, pressure }));
+      assert.equal(hold.holdMs, Math.max(5 * 60_000, hold.breakEvenMs), `${bytes} bytes at pressure ${pressure}`);
+      assert.ok(hold.holdMs >= 5 * 60_000);
     }
   }
-  // A floor of none, as a test's, holds it for its break-even point at most.
-  assert.ok(holdOf(inputs({ floorMs: 0, bytes: 4 * GiB, pressure: MAX_PRESSURE })).holdMs <= 60_000);
+  // A floor of none, as a test's, holds it for its break-even point.
+  const none = holdOf(inputs({ floorMs: 0, bytes: 4 * GiB, pressure: MAX_PRESSURE }));
+  assert.equal(none.holdMs, none.breakEvenMs);
 });
 
 test("a node's memory raises the rent as its budget fills and as its available memory nears the trigger above kubelet's soft eviction threshold; a node over its budget, or under the trigger, is over budget", () => {
