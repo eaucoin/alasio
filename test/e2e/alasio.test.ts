@@ -111,6 +111,7 @@ import {
   ref,
   restartNodeContainer,
   RELEASE_AFTER_SECONDS,
+  FROZEN_HOLD_MAX_SECONDS,
   LIVE_EVERY_SECONDS,
   runCronJob,
   SESSIONS,
@@ -2950,6 +2951,164 @@ if (inShard("snapshots")) {
       // A session made now is on the new template.
       const made = await newSession("none");
       assert.equal(cpuOf((await sessionPod(made)).spec), after);
+    });
+  });
+}
+
+if (inShard("tiers")) {
+  describe("sessions frozen as they idle, and promoted as their chat's messages come, each step keeping the session's state", () => {
+    /** The session the steps run on, its key, its REPL's id, what the REPL holds and the digest of the workspace's file each step must keep. */
+    let session: string;
+    let key: string;
+    let sessionId: string;
+    let value: string;
+    let digest: string;
+    const FILE = "/workspace/tiers/kept";
+    /** How long an idle session takes to be frozen at most: releaseAfter, a sweep, its idle save and its settle. */
+    const FROZEN_WITHIN_MS = (RELEASE_AFTER_SECONDS + 240) * 1000;
+
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      await tg.say("/service codex");
+      await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+    });
+
+    after(() => {
+      telegram?.close();
+    });
+
+    /**
+     * That the session's REPL still holds what it was set to, and its workspace's file its bytes, after `step`: read through the
+     * gateway, which binds the session, thawing or restoring it as it must, then said.
+     */
+    async function kept(t: TestContext, step: string): Promise<void> {
+      const seen = await repl.read(session, sessionId);
+      assert.equal(seen.live, value, `after ${step}, the session's REPL holds ${JSON.stringify(seen.live)}`);
+      const read = await inSession(session, digestOf(FILE));
+      assert.equal(read, digest, `after ${step}, the session's workspace file is not as it was written`);
+      t.diagnostic(`after ${step}: its REPL holds ${JSON.stringify(seen.live)}${seen.notice ? `, bayma saying: ${seen.notice.split("\n")[0]}` : ""}; its file's SHA-256 ${read}`);
+    }
+
+    /** The lines the gateway logged that `matches`, every replica's. */
+    const logged = async (matches: (line: string) => boolean) => (await gatewayLogs()).filter(matches);
+    /** A line the gateway logs that `matches`, past the `seen` it had logged before, waited for within `timeoutMs`: from its message on. */
+    const loggedNext = (what: string, matches: (line: string) => boolean, seen: number, timeoutMs: number) =>
+      until(what, async () => {
+        const lines = await logged(matches);
+        const line = lines.length > seen ? lines.at(-1) : undefined;
+        return line === undefined ? undefined : line.slice(Math.max(0, line.indexOf("message=")));
+      }, timeoutMs);
+    /** Whether a line is of the session's pod `pod` frozen. */
+    const frozeOf = (pod: string) => (line: string) => line.includes(`froze ${key}'s pod ${pod}, idle`);
+
+    /** The tier the session's binding's Lease says now; null where it has none. */
+    const tierOf = async () => (await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] ?? null;
+
+    test("a session of gVisor, its REPL set and a file of its workspace written, runs a chat's turn, which tells the gateway the chat's session and its gaps", async (t) => {
+      session = await newSession("none");
+      key = sessionKey(session);
+      const pod = await sessionPod(session);
+      assert.ok(pod.spec?.runtimeClassName?.startsWith("gvisor"), `its pod runs under ${pod.spec?.runtimeClassName ?? "runc"}, of whose sandboxes the node agent freezes none`);
+      value = `kept by ${session} through its tiers`;
+      ({ sessionId } = await repl.set(session, value));
+      digest = await inSession(session, writeRandom(FILE));
+      await tg.calls();
+      await tg.say("hello from the tiers");
+      await tg.waitFor((call) => call.method === "sendRichMessage" && call.payload.rich_message?.markdown === ANSWER);
+      await kept(t, "the turn");
+    });
+
+    test("an idle session is saved live as it idles, its save in the store before any freeze", async (t) => {
+      const said = await loggedNext(`the idle save of ${session}`, (line) => line.includes(`snapshotting ${SESSIONS}/${session} live, idle since `), 0, 180_000);
+      t.diagnostic(said);
+      const saved = await until(`${session}'s idle save in the store`, async () => {
+        const snapshot = await snapshotOf(session);
+        return snapshot?.live === undefined ? undefined : snapshot;
+      }, 180_000);
+      t.diagnostic(`saved live as ${saved.snapshot}, ${saved.bytes} bytes`);
+      await kept(t, "the idle save");
+    });
+
+    test("a request racing the freeze, asked the moment the session's Lease says it is frozen, is answered at once, the session left running or thawed at once", async (t) => {
+      const token = await mainToken(session);
+      // Its Lease marked frozen as its freeze begins, a second before its pause: a bind asked then, as the gateway's front takes it.
+      for (const deadline = Date.now() + FROZEN_WITHIN_MS; (await tierOf()) !== "T1"; await sleep(100)) assert.ok(Date.now() < deadline, `${session}'s freeze never began`);
+      const asked = Date.now();
+      const raced = await gatewayCall(token, "POST", "/bind");
+      const answeredMs = Date.now() - asked;
+      assert.equal(raced.status, 200, raced.said);
+      assert.ok(answeredMs < 15_000, `the request racing the freeze was answered in ${answeredMs} ms`);
+      await until(`${session} running after the race`, async () => ((await tierOf()) === "T0" ? true : undefined), 30_000);
+      const [thawedAtOnce] = await logged((line) => line.includes(`thawed ${key}'s pod `) && line.includes("at once, as it was asked of while it was frozen"));
+      t.diagnostic(`the bind racing the freeze answered ${answeredMs} ms after it was asked; ${thawedAtOnce ? thawedAtOnce.slice(Math.max(0, thawedAtOnce.indexOf("message="))) : "its freeze given up before its pause, or its bind thawed it"}`);
+      await kept(t, "the request racing the freeze");
+    });
+
+    test("an idle session is frozen, its pod kept and its Lease saying T1; a bind thaws it, the same pod answering with its state", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      const froze = await loggedNext(`the freeze of ${session}`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS);
+      t.diagnostic(froze);
+      assert.equal(await tierOf(), "T1");
+      assert.equal((await boundPodOf(session))?.name, pod);
+      // Thawed by a bind, as its next exec binds it through the gateway: the same pod, running again.
+      const asked = Date.now();
+      await kept(t, "the freeze, and the bind that thawed it");
+      t.diagnostic(`thawed by its bind, and answered, ${Date.now() - asked} ms after it was asked`);
+      assert.equal((await boundPodOf(session))?.name, pod);
+      assert.equal(await tierOf(), "T0");
+    });
+
+    test("a session frozen on a node being drained, cordoned first, is thawed, saved and released into its snapshot", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      t.diagnostic(await loggedNext(`${session} frozen again`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const node = (await sessionPod(session)).spec?.nodeName ?? "";
+      const since = Date.now();
+      await kube.patch(ref("Node", node), { spec: { unschedulable: true } });
+      try {
+        t.diagnostic(await loggedNext(`the drain of ${session}`, (line) => line.includes(`releasing ${key}, frozen on ${node}, which is being drained`), 0, 120_000));
+        await untilReleased(session, since, { savingMs: 300_000 });
+        assert.ok(await snapshotOf(session), `${session} was drained into no snapshot`);
+      } finally {
+        await kube.patch(ref("Node", node), { spec: { unschedulable: false } });
+      }
+    });
+
+    test("a message of the session's chat, delivered to the webhook intake as Telegram delivers it, promotes the session: restored ahead of any turn, its next bind joining it, which restores nothing again", async (t) => {
+      assert.equal(await boundPodOf(session), null);
+      // A command, which runs no turn: the session promoted for the chat's message alone.
+      const promotedLine = (line: string) => line.includes(`promoted ${key}, of chat `);
+      const seenBefore = (await logged(promotedLine)).length;
+      await tg.calls();
+      await tg.say("/service");
+      const promoted = await loggedNext(`the promote of ${session}`, promotedLine, seenBefore, 180_000);
+      t.diagnostic(promoted);
+      const into = /, into ([a-z0-9-]+)/u.exec(promoted)?.[1];
+      assert.ok(into, promoted);
+      await until(`${session} bound by its promote`, async () => ((await boundPodOf(session))?.name === into ? true : undefined), 120_000);
+      // Its next bind joins the promote's binding: the same pod, its sandbox restored whole once.
+      const seen = await repl.read(session, sessionId);
+      assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
+      assert.equal((await boundPodOf(session))?.name, into);
+      await kept(t, "the drain, and the promote that restored it");
+    });
+
+    test("a frozen session no bind thaws is released once its hold is through, as the tier policy holds it, within releaseAfter and frozenHoldMax, and comes back from its snapshot", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      const holdingLine = (line: string) => line.includes(`holding ${key} frozen: held `);
+      const holdsBefore = (await logged(holdingLine)).length;
+      t.diagnostic(await loggedNext(`${session} frozen once more`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      const frozenAt = Date.now();
+      t.diagnostic(await loggedNext(`the hold of ${session}`, holdingLine, holdsBefore, 120_000));
+      const released = await loggedNext(`the release of ${session} past its hold`, (line) => line.includes(`releasing ${key}, frozen past its hold: held `), 0, (FROZEN_HOLD_MAX_SECONDS + 120) * 1000);
+      t.diagnostic(released);
+      const held = Number(/frozen past its hold: held (\d+) s idle/u.exec(released)?.[1]);
+      assert.ok(held >= RELEASE_AFTER_SECONDS && held <= FROZEN_HOLD_MAX_SECONDS, `held ${held} s, not within releaseAfter and frozenHoldMax`);
+      await untilReleased(session, frozenAt, { savingMs: 300_000 });
+      assert.ok(await snapshotOf(session), `${session} was released into no snapshot`);
+      await kept(t, "the release past its hold");
     });
   });
 }
