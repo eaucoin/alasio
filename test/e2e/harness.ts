@@ -122,7 +122,7 @@ export function targetOf(value: string | undefined): "host" | "docker" {
 }
 
 /** The shards of the suites, each run on a cluster of its own. */
-export const SHARDS = ["sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "upgrade", "agents", "wake", "bench"] as const;
+export const SHARDS = ["sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "tiers", "upgrade", "agents", "wake", "bench"] as const;
 export type Shard = (typeof SHARDS)[number];
 
 /** The shard `value` names, or none, when it is unset or empty. */
@@ -141,18 +141,20 @@ export function shardOf(value: string | undefined): Shard | undefined {
  * with Grafana highly available; `agents`, conversations' harnesses in pools of their own,
  * on an installation that releases an idle one within HARNESS_RELEASE_AFTER_SECONDS;
  * `snapshots`, sessions released into whole-sandbox snapshots and restored from them, on an
- * installation that releases them within RELEASE_AFTER_SECONDS; `upgrade`, what alasio keeps upgraded from the release before;
+ * installation that releases them within RELEASE_AFTER_SECONDS; `tiers`, sessions frozen as they idle and promoted as their
+ * chat's messages come, on an installation that freezes them after RELEASE_AFTER_SECONDS and holds them frozen for
+ * FROZEN_HOLD_MAX_SECONDS at most; `upgrade`, what alasio keeps upgraded from the release before;
  * `wake`, a press waking alasio from none, its gate's own at the default scale, sleeping within the run; or `bench`, the
  * memory-snapshot benchmark of alasio (bench/alasio/bench.test.ts), its sessions as large as its fixtures; every suite
- * but those five shards' unless set, as each needs an installation of its own.
+ * but those six shards' unless set, as each needs an installation of its own.
  * Each shard runs the command line's suite, and uninstall's, as well.
  */
 export const SHARD = shardOf(process.env["ALASIO_E2E_SHARD"]);
 
 /** The shards whose suites need an installation of their own, run only when selected. */
-const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "upgrade", "agents", "wake", "bench"];
+const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "upgrade", "agents", "wake", "bench"];
 
-/** Whether a run of the shard `selected`, or of none, runs the suites of `shard`: the snapshots, upgrade, agents, wake and bench shards' only when selected. */
+/** Whether a run of the shard `selected`, or of none, runs the suites of `shard`: the snapshots, tiers, upgrade, agents, wake and bench shards' only when selected. */
 export const runsShard = (selected: Shard | undefined, shard: Shard): boolean => selected === shard || (selected === undefined && !OWN_INSTALLATION.includes(shard));
 
 /** Whether the run runs the suites of `shard`. */
@@ -164,8 +166,10 @@ export const PREVIOUS = process.env["ALASIO_E2E_PREVIOUS"] || undefined;
 /** How long a conversation's harness of the agents shard does nothing before the gateway releases it. */
 export const HARNESS_RELEASE_AFTER_SECONDS = 45;
 
-/** How long a session of the snapshots and upgrade shards runs no exec, and no turn, before alasio releases it. */
+/** How long a session of the snapshots and upgrade shards runs no exec, and no turn, before alasio releases it; of the tiers shard, before it freezes it. */
 export const RELEASE_AFTER_SECONDS = 60;
+/** How long a session of the tiers shard is held frozen at most, past its last request, before it is released, whatever the tier policy says. */
+export const FROZEN_HOLD_MAX_SECONDS = 150;
 /** How often a session of the snapshots shard whose execs run is saved live as they run. */
 export const LIVE_EVERY_SECONDS = 30;
 /** How much a REPL of the snapshots shard holds live, whose snapshots it times. */
@@ -784,12 +788,14 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       snapshots: SHARD === "bench"
         ? { releaseAfter: "24h", liveEvery: "24h", nodeCache: "16Gi" }
         : {
-          releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
+          releaseAfter: SHARD === "snapshots" || SHARD === "tiers" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.
           ...(SHARD === "snapshots" ? { liveEvery: `${LIVE_EVERY_SECONDS}s` } : {}),
         },
       // On one agent, but in the snapshots shard, where a session runs on any node, as it may be restored on another than it was saved on.
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
+      // Frozen as they idle, held so FROZEN_HOLD_MAX_SECONDS at most, and promoted as their chat's messages come, in the tiers shard.
+      ...(SHARD === "tiers" ? { freeze: true, promote: true, frozenHoldMax: `${FROZEN_HOLD_MAX_SECONDS}s` } : {}),
     },
     // Three, where the run proves the log a quorum: each node's access applier writes the
     // credentials through whichever is KRaft's active controller, and its node is ready.
