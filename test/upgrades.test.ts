@@ -347,6 +347,8 @@ esac
     /** What the store's shell was given, since the last time it was asked, a line each. */
     shell: since(shell),
     shellFails: (fails: boolean) => (fails ? writeFileSync(shellFails, "") : rmSync(shellFails, { force: true })),
+    /** Has the store's shell fail while this file is there. */
+    shellFailsFile: shellFails,
     /** The images pulled onto the machine, since the last time it was asked. */
     pulled: since(pulled),
     pullFails: (fails: boolean) => (fails ? writeFileSync(pullFails, "") : rmSync(pullFails, { force: true })),
@@ -869,6 +871,25 @@ test("the cut-over whose watch of the masters meets a store's shell that does no
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     assert.equal(at.shell().filter((line) => line === "volume.vacuum.disable").length, 2);
     assert.equal(at.configMaps().filter((line) => line.includes("vacuumPausedAt")).length, 1);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over says, on the terminal and in its log, each way its watch of the masters failed to pause the compaction, once each", () => {
+  const at = machine();
+  try {
+    at.store();
+    at.shell();
+    // An upgrade that rolls the masters while the store's shell fails, for some looks of the watch, then lets it answer.
+    const upgrade = `: >'${at.shellFailsFile}'; sleep 1.5; printf '%s' '${STORE_IMAGE}' >'${at.masterImageFile}'; echo second >'${at.masterRevisionFile}'; sleep 3.5; rm -f '${at.shellFailsFile}'`;
+    const run = at.cutOver(undefined, { UPGRADE: upgrade, POLL_SECONDS: "1" });
+    assert.equal(run.code, 0, run.said);
+    const failed = "the object store's compaction is not paused yet as the upgrade rolled its masters: the store's shell did not pause its compaction (volume.vacuum.disable); it is paused once the upgrade is through, if not before\n";
+    for (const said of [run.said, readFileSync(join(at.out, "events.log"), "utf8")]) {
+      assert.equal(said.split(failed).length - 1, 1, said);
+      assert.match(said, /the object store's compaction paused on SeaweedFS 4\.54, until its snapshot is deleted\n/u);
+    }
   } finally {
     at.remove();
   }

@@ -452,7 +452,7 @@ store_vacuum_paused_after() {
 # upgrade, which ends it once it is through. Masters it does not roll keep the pause they have. Told to end, it looks no more,
 # but a pause it has begun is ended, and said, first: bash runs its TERM trap only once the command it runs then has ended.
 store_vacuum_watched() {
-  local waited=0 ended= before rolled current count updated ready said
+  local waited=0 ended= before rolled current count updated ready said said_before=
   trap 'ended=1' TERM
   before=$(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}' 2>/dev/null || true)
   while [ -z "$ended" ] && [ "$waited" -lt "$PAUSE_WATCH_SECONDS" ]; do
@@ -460,15 +460,16 @@ store_vacuum_watched() {
     # kubectl ends its jsonpath with no newline, so read says it met the end: what it read is kept all the same.
     IFS=/ read -r rolled current count updated ready < <(k get statefulset alasio-seaweedfs-master -o jsonpath='{.status.updateRevision}/{.status.currentRevision}/{.spec.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}' 2>/dev/null || true) || true
     if [ -z "$ended" ] && [ -n "$rolled" ] && [ "$rolled" != "$before" ] && [ "$current" = "$rolled" ] && [ -n "$count" ] && [ "$updated" = "$count" ] && [ "$ready" = "$count" ]; then
+      # What the pause says of its failure kept, to be said here, on the terminal and in the log, as the cut-over says all.
       if said=$(store_vacuum_pause 2>&1); then
         log "the object store's compaction paused on $(seaweedfs_of "$(store_image)") as the upgrade rolled its masters, while it runs on"
         return 0
       fi
-      # A shell that did not answer said, as it held the watch, and the cut-over's end with it, that long; other failures are
-      # looked at again.
-      case "$said" in
-        *"did not answer within"*) log "the object store's compaction is not paused yet as the upgrade rolled its masters: ${said%%$'\n'*}; it is paused once the upgrade is through, if not before" ;;
-      esac
+      # Each failure said once, as it is looked at again every POLL_SECONDS.
+      if [ "${said%%$'\n'*}" != "$said_before" ]; then
+        said_before=${said%%$'\n'*}
+        log "the object store's compaction is not paused yet as the upgrade rolled its masters: ${said_before:-its pause failed, saying nothing}; it is paused once the upgrade is through, if not before"
+      fi
     fi
     # The wait between two looks, which being told to end cuts short.
     sleep "$POLL_SECONDS" &
