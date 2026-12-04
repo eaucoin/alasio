@@ -17,14 +17,16 @@ import { mintToken } from "../src/binder/tokens.ts";
 import type { SessionsEnvironment } from "../src/gateway/environments.ts";
 import { makeSessions, type Sessions, type SessionsFreeze } from "../src/gateway/sessions.ts";
 import { KubeClient } from "../src/kube/client.ts";
+import type { Manifest } from "../src/node-agent/agent.ts";
 import type { NodeAgents } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
 // A session's freeze as the gateway's front passes its requests, on a real API server: its pod served at the loopback by a
 // stand-in for bayma, which, frozen by the stand-in for its node's agent, answers nothing until it is thawed, as a paused
-// sandbox does. The front's watch of the Leases stands in as one that has not heard of the freeze, so whatever route it
-// knew is the request's but for the freezes it passes requests by.
+// sandbox does; saved as it idles by that agent first, as a freeze waits for. The front's watch of the Leases stands in as
+// one that has not heard of the freeze, so whatever route it knew is the request's but for the freezes it passes requests
+// by.
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
 
@@ -43,7 +45,15 @@ before(async () => {
   await core.createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
   const node = await core.readNode({ name: "node-a" });
   await core.replaceNodeStatus({ name: "node-a", body: { ...node, status: { conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  // The RuntimeClass gVisor pods name, as the API server admits no pod of one there is not.
+  await run(Effect.flatMap(KubeClient, (kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor" }, handler: "runsc" } as never)));
 });
+
+/** A pool pod's spec, as its template gives it: gVisor's, its bayma with the state directory its hook is told. */
+const POD_SPEC: V1PodSpec = {
+  runtimeClassName: "gvisor",
+  containers: [{ name: "bayma", image: "agent", command: ["node", "/opt/bayma/bayma.js"], args: ["mcp-http", "--state-dir", "/attach/ws/home/.bayma"] }],
+};
 
 /** What bayma's /status says. */
 interface Status {
@@ -100,11 +110,24 @@ async function bayma(): Promise<Bayma> {
   return stand;
 }
 
-/** Node agents that freeze and thaw the stand-in `stand`, as `onFreeze` says beside, recording what they are asked; nothing else is asked of them. */
+/**
+ * Node agents that freeze and thaw the stand-in `stand`, as `onFreeze` says beside, and save it live, at its generation, in
+ * the store, recording what they are asked; no workspace of theirs has a snapshot to restore, and what else they are asked
+ * is not asked of them here.
+ */
 function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> = async () => {}): NodeAgents {
   const given: Partial<NodeAgents> = {
     nodes: Effect.succeed(["node-a"]),
+    current: () => Effect.succeed(null),
+    released: () => Effect.succeed(null),
+    // What is attached on its node is reachable.
+    attachments: () => Effect.succeed([]),
     attach: () => Effect.void,
+    checkpoint: (node, request) =>
+      Effect.sync(() => {
+        asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
+        return { snapshot: "s-live", release: "r1", bytes: 0, pauseMs: 0, durability: "store", live: { stateDir: request.live?.stateDir ?? "", generation: stand.status.generation, running: [] } } as unknown as Manifest;
+      }),
     freeze: (node, namespace, pod) =>
       Effect.promise(async () => {
         asked.push(`freeze ${node} ${namespace}/${pod}`);
@@ -139,7 +162,7 @@ async function environment(): Promise<SessionsEnvironment & { readonly pool: Poo
   await run(Effect.gen(function*() {
     const kube = yield* KubeClient;
     yield* kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace } });
-    yield* kube.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name: "none-0", namespace, labels: { ...freeLabels(pool) } }, spec: { nodeName: "node-a", containers: [{ name: "bayma", image: "agent" }] } as V1PodSpec });
+    yield* kube.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name: "none-0", namespace, labels: { ...freeLabels(pool) } }, spec: { nodeName: "node-a", ...POD_SPEC } });
     yield* kube.patchPodStatus(namespace, "none-0", {
       status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }], containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: true, restartCount: 0, containerID: "containerd://c-0", state: { running: {} } }] },
     });
@@ -149,7 +172,7 @@ async function environment(): Promise<SessionsEnvironment & { readonly pool: Poo
 
 /**
  * A session of a fresh environment bound through the gateway's front, its first request passed, so the front knows its
- * route; its pod's bayma idle since long ago; and its sweep, which freezes it, its last save durable, as `settleMs` and
+ * route; its pod's bayma idle since long ago, and saved as it idles; and its sweep, which freezes it, as `settleMs` and
  * `onFreeze` say.
  */
 async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?: number; readonly onFreeze?: (request: () => Promise<Answered>) => Promise<void> } = {}) {
@@ -169,7 +192,7 @@ async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?:
     return fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: "{}", signal: AbortSignal.timeout(ANSWERED_WITHIN_MS * 2) })
       .then((response) => ({ status: response.status, tookMs: Date.now() - sent }), (error: unknown) => ({ status: 0, tookMs: Date.now() - sent, error: String(error) }));
   };
-  const freeze: SessionsFreeze = { saved: () => Effect.succeed(true), freezes, settleMs };
+  const freeze: SessionsFreeze = { freezes, settleMs, idleSaveAfterMs: 0 };
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const sessions = yield* makeSessions({
@@ -180,7 +203,12 @@ async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?:
       podPort: stand.port,
       bindingKey: BINDING_KEY,
       quotaBytes: 1024 ** 3,
-      snapshots: null,
+      // Main's, snapshotted, of its pool's template.
+      snapshots: {
+        liveEverySeconds: 600,
+        releases: [{ release: "r1", runtimeClassName: "gvisor-r1", gofer: { transport: "socket", pagesRetry: true }, standby: false }],
+        templates: { none: { current: { spec: POD_SPEC }, previous: null }, full: { current: { spec: POD_SPEC }, previous: null } },
+      },
       mainNamespace: env.namespace,
       freeze,
     }, agentsOf(stand, asked, onFreeze ? () => onFreeze(request) : undefined), binder).pipe(Scope.provide(scope));
@@ -192,6 +220,11 @@ async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?:
   // Bound through the front, its route known to it.
   assert.equal((await request()).status, 200);
   stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000, generation: 1 };
+  // Saved as it idles, as the gateway looks at its bound pods.
+  await Effect.runPromise(Effect.provide(made.sessions.live, Layer.fresh(KubeClient.layer)));
+  for (const deadline = Date.now() + 5_000; !asked.includes(`checkpoint node-a none-0 live`); await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "it was not saved as it idled");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  asked.splice(0);
   return { env, stand, asked, key, freezes, request, sessions: made.sessions };
 }
 
