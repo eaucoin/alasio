@@ -381,6 +381,8 @@ export interface Attaching {
   readonly detach: (node: string, pod: string) => Effect.Effect<void>;
   /** Run once there is a snapshot to restore, before a node is chosen for it, as its pod is to be made: room made for it, where any is made. */
   readonly restoring?: Effect.Effect<void> | undefined;
+  /** The PriorityClass of the pod it makes, where not its template's, as a promote's is one below a turn's (./promotes.ts). */
+  readonly priorityClassName?: string | undefined;
 }
 
 /** The gateway's snapshots; see makeGatewaySnapshots. */
@@ -1162,6 +1164,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
               // its pod from being deleted.
               restartPolicy: "Never",
               runtimeClassName: kept.runtimeClassName,
+              ...(attaching.priorityClassName ? { priorityClassName: attaching.priorityClassName } : {}),
               readinessGates: [...(base.spec?.readinessGates ?? []), { conditionType: RESUMED_CONDITION }],
               affinity: { ...base.spec?.affinity, nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] }] } } },
             },

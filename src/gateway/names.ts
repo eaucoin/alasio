@@ -267,6 +267,10 @@ export const GatewayConfig = Schema.Struct({
   freeze: Schema.Boolean,
   /** The longest a frozen session is held, whatever the tier policy says (./tiers.ts): none where null. */
   frozenHoldMaxSeconds: Schema.NullOr(Schema.Number),
+  /** The PriorityClass of a promote's restore's pod (./promotes.ts), one below a turn's; none where null, as where none is promoted. */
+  promotePriorityClass: Schema.NullOr(Schema.String),
+  /** What the pods of a node outside alasio's namespaces request of its memory, as a node's room counts it (./room.ts). */
+  otherPodsReserveBytes: Schema.Number,
   /** Each pool's name, by its sessions' internet. */
   pools: Schema.Struct({ none: Schema.String, full: Schema.String }),
   /** Where the node agents are, and the gateway's release, whose agents alone restore (../sandbox/node-agents.ts). */
