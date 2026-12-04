@@ -481,11 +481,11 @@ export const makeSessions = Effect.fnUntraced(function*(
       const gaps = inputs.gapsOf(namespace, volumeId);
       const pressure = pressureOf(view);
       const wastedShare = promoteHoldMs === undefined ? null : inputs.wastedShareOf(namespace, volumeId);
-      const hold = holdOf({ bytes, gaps, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 });
+      const hold = holdOf({ bytes, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 });
       const holdMs = Math.max(releaseAfterMs, Math.min(hold.holdMs, holdMaxMs ?? Number.POSITIVE_INFINITY));
       const s = (ms: number) => `${Math.round(ms / 1000)} s`;
       const said = [
-        `held ${s(holdMs)} idle (break-even ${s(hold.breakEvenMs)}, of least expected cost ${s(hold.expectedMs)}, at least ${s(releaseAfterMs)}${holdMaxMs === undefined ? "" : `, at most ${s(holdMaxMs)}`})`,
+        `held ${s(holdMs)} idle (break-even ${s(hold.breakEvenMs)}, at least ${s(releaseAfterMs)}${holdMaxMs === undefined ? "" : `, at most ${s(holdMaxMs)}`})`,
         `its memory ${bytes} bytes on ${node || "no node"}`,
         view ? `which has ${view.availableBytes} bytes available, a budget of ${view.budgetBytes} bytes, ${view.budgetedBytes} held ahead` : "whose memory is unknown",
         `pressure ${pressure}`,
