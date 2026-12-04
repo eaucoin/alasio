@@ -76,6 +76,18 @@ const MemoryBudget = Schema.Struct({ budgetBytes: Schema.Number, budgetedBytes: 
 export type MemoryBudget = typeof MemoryBudget.Type;
 /** What of a node's memory is available, as its kernel says it (MemAvailable), as its agent says (../node-agent/memory.ts nodeMemory). */
 const MemoryAvailable = Schema.Struct({ availableBytes: Schema.Number });
+/**
+ * What a node's memory holds, as the tier policy reads it (../gateway/tiers.ts), as its agent says (../node-agent/memory.ts
+ * nodeMemory): what is available, the budget of what is held ahead and what is, and each sandbox's memory, as its pod's
+ * cgroup counts it, null where it was not found.
+ */
+const NodeMemoryView = Schema.Struct({
+  availableBytes: Schema.Number,
+  budgetBytes: Schema.Number,
+  budgetedBytes: Schema.Number,
+  sandboxes: Schema.Array(Schema.Struct({ namespace: Schema.String, pod: Schema.String, bytes: Schema.NullOr(Schema.Number) })),
+});
+export type NodeMemoryView = typeof NodeMemoryView.Type;
 
 /** What a node's guard of its memory did of a sandbox of late, as its agent says (../node-agent/guard.ts GuardRecord). */
 const Guarded = Schema.Struct({ namespace: Schema.String, pod: Schema.String, limitBytes: Schema.NullOr(Schema.Number), endedBytes: Schema.NullOr(Schema.Number) });
@@ -170,6 +182,8 @@ export interface NodeAgents {
   readonly memoryBudget: (node: string) => Effect.Effect<MemoryBudget, NodeAgentError | KubeApiError>;
   /** How many bytes of `node`'s memory are available, as its agent says now. */
   readonly availableMemory: (node: string) => Effect.Effect<number, NodeAgentError | KubeApiError>;
+  /** What `node`'s memory holds, its sandboxes' and the budget of what is held ahead, as its agent says now. */
+  readonly memory: (node: string) => Effect.Effect<NodeMemoryView, NodeAgentError | KubeApiError>;
   /** What the guard of `node`'s memory did of its sandboxes of late, the limit in force it set and what one it ended held, as its agent says now. */
   readonly guarded: (node: string) => Effect.Effect<readonly Guarded[], NodeAgentError | KubeApiError>;
   /**
@@ -604,6 +618,7 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     holdings: (node) => ask(node, "say what it holds", { method: "GET", path: "/holdings", timeout: SHORT_CALL }, Holdings),
     memoryBudget: (node) => ask(node, "say what its node's memory holds", { method: "GET", path: "/memory", timeout: SHORT_CALL }, MemoryBudget),
     availableMemory: (node) => ask(node, "say what of its node's memory is available", { method: "GET", path: "/memory", timeout: SHORT_CALL }, MemoryAvailable).pipe(Effect.map(({ availableBytes }) => availableBytes)),
+    memory: (node) => ask(node, "say what its node's memory holds", { method: "GET", path: "/memory", timeout: SHORT_CALL }, NodeMemoryView),
     guarded: (node) => ask(node, "say what the guard of its node's memory did", { method: "GET", path: "/memory/guard", timeout: SHORT_CALL }, GuardedSandboxes).pipe(Effect.map(({ sandboxes }) => sandboxes)),
     held: (node) =>
       Effect.suspend(() => {

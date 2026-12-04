@@ -358,6 +358,8 @@ export interface Restoring {
 export interface Attaching {
   readonly attach: (node: string, pod: string, binding: string, env: Readonly<Record<string, string>>, made: boolean) => Effect.Effect<void, BindStepFailed>;
   readonly detach: (node: string, pod: string) => Effect.Effect<void>;
+  /** Run once there is a snapshot to restore, before a node is chosen for it, as its pod is to be made: room made for it, where any is made. */
+  readonly restoring?: Effect.Effect<void> | undefined;
 }
 
 /** The gateway's snapshots; see makeGatewaySnapshots. */
@@ -1003,6 +1005,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         if (record._tag === "Failure") return yield* (passing(record.failure) ? deferOr : fallBack)(pool, workspace, "unreadable", record.failure.message);
         const into = record.success;
         if (!into) return null;
+        if (attaching.restoring) yield* attaching.restoring;
         const { manifest } = into;
         const kept = snapshots.releases.find(({ release }) => release === manifest.release);
         if (!kept) return yield* fallBack(pool, workspace, "release", `gVisor ${manifest.release}, which took it, is no longer kept`);

@@ -16,7 +16,8 @@
  * (./snapshots.ts collect); and, where restores read the bundled store from the nodes' networks,
  * the policy that admits the nodes to it is kept to the cluster's nodes (./store-admission.ts);
  * and, where its configuration says so, chats' sessions are promoted ahead of their turns as the
- * webhook intake asks (./promotes.ts), and idle sessions frozen rather than released (./sessions.ts). What stops it is logged.
+ * webhook intake asks (./promotes.ts), and idle sessions frozen rather than released, held frozen for as long as the tier
+ * policy says (./sessions.ts, ./tiers.ts). What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
@@ -51,9 +52,11 @@ import {
 } from "./names.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
-import { makePromotes, memoryRequestOf } from "./promotes.ts";
+import { makePromotes, PROMOTE_HOLD_MS } from "./promotes.ts";
+import { memoryRequestOf } from "./room.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 import { keepNodesAdmitted } from "./store-admission.ts";
+import { makeTierInputs } from "./tiers.ts";
 
 /** How often bound pods are looked at for one to release: each pod's bayma is asked no oftener than its poll (./sessions.ts). */
 const SWEEP_MS = 5_000;
@@ -104,6 +107,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     const baymaTelemetry = sandboxBaymaTelemetryEnv();
     // The freezes of the sessions' pods, where they are frozen, which the front passes its requests by (../binder/freezes.ts).
     const freezes = config.freeze ? makeFreezes() : undefined;
+    // What the tier policy reads of each session, as alasio's hints and the promotes tell it (./tiers.ts), where sessions are frozen.
+    const tierInputs = makeTierInputs();
     const sessions = yield* makeSessions(
       {
         environments,
@@ -118,13 +123,21 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         telemetry: config.receiver && Object.keys(baymaTelemetry).length > 0 ? { ...config.receiver, env: baymaTelemetry } : undefined,
         // Idle sessions frozen rather than released, where the installation freezes them, once a save of theirs as they idled is in
         // the store and holds them as they are.
-        freeze: freezes ? { freezes } : undefined,
+        freeze: freezes
+          ? {
+            freezes,
+            inputs: tierInputs,
+            holdMaxMs: config.frozenHoldMaxSeconds === null ? undefined : config.frozenHoldMaxSeconds * 1000,
+            promoteHoldMs: config.promote ? PROMOTE_HOLD_MS : undefined,
+          }
+          : undefined,
       },
       agents,
       binder,
     );
-    // Chats' sessions promoted ahead of their turns, where the installation promotes them (./promotes.ts).
-    const promotes = config.promote
+    // Chats' sessions promoted ahead of their turns, where the installation promotes them (./promotes.ts); and alasio's hints
+    // heard, with its conversations' gaps, where it promotes them or freezes idle ones.
+    const promotes = config.promote || config.freeze
       ? yield* makePromotes({
         environments,
         sessions,
@@ -132,6 +145,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         agents,
         token: promoteToken(callerKey),
         requestBytes: (mode) => memoryRequestOf((config.snapshots?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec),
+        inputs: tierInputs,
       })
       : null;
     // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).
@@ -235,7 +249,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
           : promotes && /^\/hints(\/|$)/u.test(operation.path)
           ? promotes.operate(claims, operation)
           : sessions.operate(claims, operation),
-      ...(promotes ? { promote: promotes.promote } : {}),
+      ...(promotes && config.promote ? { promote: promotes.promote } : {}),
       routeHeld: live.holds,
       freezes,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.

@@ -43,6 +43,7 @@ import { Clock, Effect, Fiber, Layer, Option, Result, Schedule, Schema } from "e
 import { type HeldTo, mintToken } from "../binder/tokens.ts";
 import { codexConfiguration } from "../codex/configuration.ts";
 import { type CodexLoginRefused, CodexLoginFreshness } from "../codex/login-refresh.ts";
+import { gapCounts } from "../gateway/gaps.ts";
 import { harnessKey } from "../gateway/names.ts";
 import { BusyPods } from "../kube/busy.ts";
 import { HostBayma } from "../mcp/bayma.ts";
@@ -75,6 +76,9 @@ const CODEX_RELAY_RETRY = "1 second";
 
 /** What a Telegram conversation's id begins with, its chat's id after it (../persistence/conversation-repository.ts). */
 const TELEGRAM_CONVERSATION = "telegram:";
+
+/** How many of a conversation's latest idle gaps each of its turns' hints tells the gateway, binned: its recent habits, not its whole history. */
+const GAPS_TOLD = 500;
 
 /** How often a call of one binding is made again of the binding the conversation's harness was bound to anew instead, at most: its pod gone once, and once more as it was. */
 const MOVED_RETRIES = 2;
@@ -254,12 +258,14 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
       /**
        * Tells the gateway, in the background, which session the turn `start` runs in, where it is a Telegram chat's turn in a
        * session, so the gateway promotes that session as the chat's next message comes (../gateway/promotes.ts): only a
-       * Telegram conversation has a chat the webhook intake names. What fails of it is logged: a promote is a head start alone.
+       * Telegram conversation has a chat the webhook intake names; and its conversation's latest GAPS_TOLD idle gaps, binned,
+       * which its tier policy reads (../gateway/tiers.ts). What fails of it is logged: a promote is a head start alone.
        */
       const hinted = (start: TurnRequest): Effect.Effect<void> => {
         const workspace = parseWorkspace(start.workingDirectory);
         if (!hintSessions || !sandboxes || workspace?.kind !== "sessionfs" || !start.conversationId.startsWith(TELEGRAM_CONVERSATION)) return Effect.void;
-        return Effect.asVoid(Effect.forkDetach(sandboxes.hint(workspace.volumeId, start.chatId).pipe(
+        const told = Effect.flatMap(store.conversationGaps(start.conversationId, GAPS_TOLD), (gaps) => sandboxes.hint(workspace.volumeId, start.chatId, gapCounts(gaps)));
+        return Effect.asVoid(Effect.forkDetach(told.pipe(
           Effect.catch((error) => Effect.logWarning(`could not tell the gateway thread=${start.conversationId}'s turn ran in ${workspace.volumeId}: ${error.message}`)),
         )));
       };
