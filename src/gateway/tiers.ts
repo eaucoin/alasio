@@ -4,33 +4,38 @@
  * freezes idle sessions. It replaces the fixed time a frozen session was kept, and never releases a
  * session sooner than a gateway that freezes none would: never before `releaseAfter`.
  *
- * - The rule: ski rental, priced in byte-seconds. Holding a frozen session costs its memory, as its
- *   pod's cgroup counts it, for as long as it is held (rent, `bytes × pressure` a second); releasing
- *   it costs its next turn the wait of a restore rather than a thaw (buy), WAIT_WORTH for each
- *   millisecond of it, and, where the gateway promotes sessions, the memory a promote of it holds
- *   for nothing as often as a promote of the conversation's is wasted: its session restored and held
- *   for PROMOTE_HOLD_MS, no bind claiming it (./promotes.ts). A session is held until its idle time
- *   passes the break-even point, buy / rent, and released then: whenever its next turn comes, the
- *   rule pays at most twice what one told that time ahead would (2-competitive, and tight), never
- *   less than `releaseAfter` (the floor) nor more than `frozenHoldMax` where that is given.
+ * - The rule: ski rental, priced in byte-seconds. Holding a frozen session costs what it holds of
+ *   its node for as long as it is held (rent, `bytes × pressure` a second): its memory, as its pod's
+ *   cgroup counts it, or its pod's memory request where that is more, as the request is the node's
+ *   room no other pod may take (./sessions.ts). Releasing it costs its next turn the wait of a
+ *   restore rather than a thaw (buy), WAIT_WORTH for each millisecond of it, and, where the gateway
+ *   promotes sessions, the memory a promote of it holds for nothing as often as a promote of the
+ *   conversation's is wasted: its session restored and held for PROMOTE_HOLD_MS, no bind claiming it
+ *   (./promotes.ts). A session is held until its idle time passes the break-even point, buy / rent,
+ *   and released then, never less than `releaseAfter` (the floor) nor more than `frozenHoldMax`.
+ *   At a rent that holds still, whenever its next turn comes, the rule pays at most twice what one
+ *   told that time ahead would (2-competitive, and tight). The bound is of that rent alone: the
+ *   break-even point is reckoned anew at the rent of each look, not of the rent accrued, so a rent
+ *   that moves as its node's pressure does bounds it no more as stated; and its idle time counts
+ *   from its last request, the minutes it ran idle before its freeze among it.
  * - Node memory raises the rent: the agent of the session's node says what is available, and the
  *   budget of what is held ahead of a session's need (half the memory running sessions leave)
  *   and what is (GET /memory). The rent grows as the budget fills, and as what is
  *   available nears TRIGGER_BYTES, above kubelet's soft eviction threshold, so the break-even point
- *   comes sooner, within the rule.
+ *   comes sooner.
  * - Where memory runs short, the budget overrides the rule: a node over its budget, or with less
  *   than TRIGGER_BYTES available, has its oldest frozen session released at once, however long its
  *   break-even point is yet, so the policy demotes before kubelet evicts; and a bind that finds no
- *   node with room for its pod's request has the oldest frozen session released first
- *   (./sessions.ts). Those releases are the memory constraint's, not the ski rental's, and void its
- *   bound for the sessions they take.
+ *   node with room for its pod's request, or a pod Pending for want of memory, has the oldest
+ *   frozen session released first (./sessions.ts). Those releases are the memory constraint's, not
+ *   the ski rental's, and void its bound for the sessions they take.
  * - The gaps: each conversation's idle gaps, as alasio counts them and tells the gateway with its
  *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, are logged with each decision:
  *   kept for the decision log, from which a learned policy may later be fitted; no hold depends on them.
  *
  * Each decision is logged with what it was made of, and counted by its tier and what it did
  * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `release`, `budget` (released as
- * its node is over its budget) and `room` (released for a bind's room).
+ * its node is over its budget) and `room` (released for a pod's room).
  */
 import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
 import { meter } from "../telemetry/index.ts";

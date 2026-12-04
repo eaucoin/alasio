@@ -5,8 +5,8 @@
  *
  * - The hints. As a turn binds its conversation's session, alasio tells the gateway which
  *   session the chat's turn ran in (`PUT /hints/<environment>/<chat>`, with a caller's token of
- *   the session's key, which names its internet too: 204), and, in its body, where it says any,
- *   its conversation's idle gaps, counted in bins (`{ gaps }`, ./gaps.ts), which the tier policy
+ *   the session's key, which names its internet too: 204), and, in its body, where it says any, as
+ *   it does where idle sessions are frozen, its conversation's idle gaps, counted in bins (`{ gaps }`, ./gaps.ts), which the tier policy
  *   logs with its decisions (./tiers.ts), kept for the decision log, from which a learned policy
  *   may later be fitted; no hold depends on them: how long each gap between its turns was, binned,
  *   and nothing else of them; 400 for another body. The gateway keeps one per chat, the
@@ -23,32 +23,43 @@
  *   finds it bound, or, while the restore runs, waits for it under its Lease, as a bind of a key
  *   another binder has under way does (../binder/binder.ts), and restores nothing again. A
  *   session with no snapshot to restore is bound by none, as a free pod's attach gains its turn
- *   little; one bound and frozen (./sessions.ts) is thawed, as a bind of it thaws it, so its turn
- *   finds it running; one bound already otherwise, or being released, is left as it is: a release holds its Lease
- *   marked releasing (markReleasing) until its save is through, so no promote restores a session
- *   while it is being saved, and one that reaches the Lease after a release began waits for it.
- * - The hold. A promoted session no bind claimed within PROMOTE_HOLD_MS is released again, as an
- *   idle one is (./sessions.ts releaseUnclaimed): saved where it changed, then ended. A bind
- *   claims it as the front stamps its Lease active once it is through (../binder/server.ts),
- *   after the promote's own bind stamped it.
+ *   little; one bound and frozen (./sessions.ts) is thawed, as a bind of it thaws it, then stamped
+ *   active and held for its turn as a restored one is, so the sweep does not freeze it again
+ *   before its turn comes; one bound already otherwise, or being bound by another, as a turn's bind
+ *   may be, or being released, is left as it is: a release holds its Lease marked releasing
+ *   (markReleasing) until its save is through, so no promote restores a session while it is being
+ *   saved, and one that reaches the Lease after a release began waits for it. A promote whose bind
+ *   found the session bound by another after all, its own make never run, holds nothing.
+ * - The hold. A promoted session is held for its turn for PROMOTE_HOLD_MS, none frozen meanwhile
+ *   (./sessions.ts holdTurn), then, where no bind claimed it, released again, as an idle one is
+ *   (./sessions.ts releaseUnclaimed): saved where it changed, then ended. A bind claims it as the
+ *   front stamps its Lease active once it is through (../binder/server.ts), after the promote's
+ *   own bind stamped it, as its bind says it did (../binder/binder.ts Bound heldAt): the release
+ *   is of the Lease with no other stamp, read as it is marked releasing, by its version; and
+ *   never of a session whose bayma runs an exec or has one asked, as a turn's requests are
+ *   stamped no oftener than the front's throttle.
  * - The limits, each refusing a promote outright, nothing bound: one promote at a time of a
  *   session (PROMOTES_PER_SESSION); PROMOTE_RESTORES_AT_ONCE restores of promotes at once; none
- *   on a node under memory pressure (PROMOTE_PRESSURE_BELOW_BYTES), nor on one without the room
- *   a sandbox's pod requests, so a promote never keeps a bind's pod from being scheduled.
+ *   while a bind of its pool waits for a pod; none on a node under memory pressure
+ *   (PROMOTE_PRESSURE_BELOW_BYTES), nor on one without the room its pod requests, the pods of the
+ *   other promotes' restores under way, and a sandbox's request to spare beside; and its restore
+ *   releases no frozen session for its room (./sessions.ts place), nor does its pod while it waits
+ *   for one (./sessions.ts promoting). So a promote takes room to spare alone, and never keeps a
+ *   turn's pod from being scheduled.
  *
  * Each promote is counted by how it came out (PROMOTES): `bound`, its session claimed by a bind
  * within its hold; `wasted`, released unclaimed; `no-hint`; `refused-<why>`, refused by a limit
- * or as its session is bound already, or being released (`session`, `restores`, `pressure`,
- * `room`, `bound`, `releasing`); `unrestorable`, its session having no snapshot to restore;
+ * or as its session is bound already, or being bound or released (`session`, `restores`,
+ * `pressure`, `room`, `waiting`, `bound`, `releasing`); `unrestorable`, its session having no snapshot to restore;
  * `thawed`, its session frozen and thawed for it; `failed`, its bind or thaw failing; and `gone`,
  * its binding released by another before its hold ended.
  */
 import { timingSafeEqual } from "node:crypto";
 
-import { Cause, Effect, Schema, type Scope } from "effect";
+import { Cause, Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
-import { activeAt, frozen, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
+import { activeAt, BINDING_TIMEOUT_MS, frozen, readLease, RELEASING_ANNOTATION, stale, touchLease } from "../binder/bindings.ts";
 import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
@@ -67,7 +78,7 @@ import type { TierInputs } from "./tiers.ts";
 /** The count of promotes, by how each came out, as the module says. */
 export const PROMOTES = "alasio.gateway.promotes";
 const promotes = meter.createCounter(PROMOTES, {
-  description: "Promotes of chats' sessions ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why>, unrestorable, thawed, failed or gone",
+  description: "Promotes of chats' sessions ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why> (session, restores, pressure, room, waiting, bound, releasing), unrestorable, thawed, failed or gone",
 });
 
 /** How many chats' hints the gateway keeps at most: far more chats than a node's sessions, each a few dozen bytes. */
@@ -101,12 +112,12 @@ export const PROMOTE_MEMORY_MARGIN_BYTES = 512 * 1024 ** 2;
  */
 export const PROMOTE_PRESSURE_BELOW_BYTES = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES;
 
-/** How a promote came out, as PROMOTES counts it. */
+/** How a promote came out, as PROMOTES counts it: `refused-waiting` where a bind of its pool waits for a pod. */
 export type PromoteOutcome =
   | "bound"
   | "wasted"
   | "no-hint"
-  | `refused-${"session" | "restores" | "pressure" | "room" | "bound" | "releasing"}`
+  | `refused-${"session" | "restores" | "pressure" | "room" | "waiting" | "bound" | "releasing"}`
   | "unrestorable"
   | "thawed"
   | "failed"
@@ -127,13 +138,15 @@ const CHAT = /^-?[0-9]{1,20}$/u;
 /** What makePromotes is given, as the module says. */
 export interface PromotesOptions {
   readonly environments: Environments;
-  readonly sessions: Pick<Sessions, "place" | "releaseUnclaimed">;
+  readonly sessions: Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn">;
   readonly binder: Binder["Service"];
   readonly agents: NodeAgents;
   /** The webhook intake's token (./names.ts promoteToken). */
   readonly token: string;
   /** The memory a sandbox's pod of each internet requests, as its pool's template says it. */
   readonly requestBytes: (mode: NetMode) => number;
+  /** The namespaces whose pods hold a node's room, which the gateway reads (./room.ts): the pool's of each environment's sessions alone unless given. */
+  readonly roomNamespaces?: Effect.Effect<readonly string[]> | undefined;
   /** How long a promoted session is held: PROMOTE_HOLD_MS unless a test says. */
   readonly holdMs?: number;
   /** What the tier policy reads of each session, which its conversation's gaps and its promotes' outcomes are told (./tiers.ts): none told unless given. */
@@ -152,7 +165,7 @@ export interface Promotes {
 
 /** The gateway's promotes, as the module says, what they run in the background running while the scope lasts. */
 export const makePromotes = Effect.fnUntraced(function*(
-  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs }: PromotesOptions,
+  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs, roomNamespaces }: PromotesOptions,
 ): Effect.fn.Return<Promotes, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
@@ -162,19 +175,21 @@ export const makePromotes = Effect.fnUntraced(function*(
   const promoting = new Map<string, number>();
   /** How many promotes' restores run now. */
   let restoring = 0;
+  const roomIn = roomNamespaces ?? Effect.map(environments.current, (current) => current.map(({ namespace }) => namespace));
 
   const counted = (outcome: PromoteOutcome): Effect.Effect<PromoteOutcome> => Effect.sync(() => (promotes.add(1, { "alasio.gateway.promote.outcome": outcome }), outcome));
 
   /**
    * Whether `node` may take a promote's restore whose pod requests `wanted` bytes: `pressure`, its available memory under
-   * PROMOTE_PRESSURE_BELOW_BYTES; `full`, what it has for pods less what its pods that have not ended request under
-   * `wanted`; or `room`.
+   * PROMOTE_PRESSURE_BELOW_BYTES; `full`, what it has for pods less what its pods that have not ended request under what
+   * the `restores` promotes' restores under way, this one among them, whose pods may not be made yet, want, and a sandbox's
+   * request `spare` beside, so a turn's own bind finds room still; or `room`.
    */
-  const roomOn = (node: string, wanted: number): Effect.Effect<"room" | "pressure" | "full"> =>
+  const roomOn = (node: string, wanted: number, restores: number, spare: number): Effect.Effect<"room" | "pressure" | "full"> =>
     Effect.gen(function*() {
       if ((yield* agents.availableMemory(node)) < PROMOTE_PRESSURE_BELOW_BYTES) return "pressure" as const;
-      const room = yield* requestRoomOn(kube, node);
-      return room !== null && room >= wanted ? ("room" as const) : ("full" as const);
+      const room = yield* requestRoomOn(kube, node, yield* roomIn);
+      return room !== null && room >= wanted * restores + spare ? ("room" as const) : ("full" as const);
     }).pipe(
       // A node that cannot be asked is taken as having no room, as nothing says it has.
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), "full" as const)),
@@ -185,18 +200,18 @@ export const makePromotes = Effect.fnUntraced(function*(
     Effect.andThen(Effect.sync(() => inputs?.promoted(pool.namespace, volumeIdOfKey(key) ?? "", outcome === "wasted")), counted(outcome));
 
   /**
-   * Holds the binding of `key` of `pool` to `pod` for its turn's bind, for holdMs, then, where
-   * no bind claimed it, its Lease stamped active no later than `boundAt`, as the promote's own bind
-   * stamped it, releases it.
+   * Holds the binding of `key` of `pool` to `pod` for its turn's bind, for holdMs, then, where no bind claimed it, its Lease
+   * stamped active by none since the promote's own bind stamped it at `heldAt`, releases it, never where a turn's exec runs
+   * in it (./sessions.ts releaseUnclaimed).
    */
-  const hold = (pool: Pool, key: string, pod: string, boundAt: number | null): Effect.Effect<PromoteOutcome> =>
+  const hold = (pool: Pool, key: string, pod: string, heldAt: number): Effect.Effect<PromoteOutcome> =>
     Effect.gen(function*() {
       yield* Effect.sleep(holdMs);
       const lease = yield* readLease(pool, key);
       if (lease?.spec?.holderIdentity !== pod || lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("gone");
-      const stamped = activeAt(lease);
-      if (stamped !== null && (boundAt === null || stamped > boundAt)) return yield* charged(pool, key, "bound");
-      const done = yield* sessions.releaseUnclaimed(pool, key, pod);
+      if (activeAt(lease) !== heldAt) return yield* charged(pool, key, "bound");
+      const done = yield* sessions.releaseUnclaimed(pool, key, pod, heldAt);
+      if (done === "kept") return yield* charged(pool, key, "bound");
       if (done === "unbound" || done === "busy") return yield* counted("gone");
       yield* Effect.logInfo(`released ${key}, promoted ${holdMs / 1000} s ago, which no bind claimed`);
       return yield* charged(pool, key, "wasted");
@@ -223,23 +238,36 @@ export const makePromotes = Effect.fnUntraced(function*(
       return yield* Effect.gen(function*() {
         const key = sessionKey(hint.volumeId);
         const options = { environment, mode: hint.mode };
-        const { pool } = yield* sessions.place(key, options);
+        const placed = yield* sessions.place(key, options);
+        const { pool } = placed;
         const lease = yield* readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
         if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("refused-releasing");
-        // Frozen, thawed, as a bind of it thaws it, its binding left as it is.
+        // Frozen, thawed, as a bind of it thaws it, its binding left as it is; then stamped active and held for its turn, as a
+        // restore's promote holds its session, so it is not frozen again before its turn comes.
         if (lease?.spec?.holderIdentity && frozen(lease)) {
-          const thawedNow = yield* binder.bind(pool, key, yield* sessions.place(key, options)).pipe(Effect.exit);
-          if (thawedNow._tag === "Failure") yield* Effect.logInfo(`the promote of ${key} could not thaw it: ${Cause.pretty(thawedNow.cause)}`);
-          return yield* counted(thawedNow._tag === "Success" ? "thawed" : "failed");
+          const thawedNow = yield* binder.bind(pool, key, placed).pipe(Effect.exit);
+          if (thawedNow._tag === "Failure") {
+            yield* Effect.logInfo(`the promote of ${key} could not thaw it: ${Cause.pretty(thawedNow.cause)}`);
+            return yield* counted("failed");
+          }
+          const now = yield* Clock.currentTimeMillis;
+          yield* touchLease(pool, key, now).pipe(Effect.provideService(KubeClient, kube), Effect.catch((error) => Effect.logWarning(`could not stamp ${key}, thawed by its promote, active: ${error.message}`)));
+          yield* sessions.holdTurn(pool, key, now + holdMs);
+          return yield* counted("thawed");
         }
-        if (lease?.spec?.holderIdentity) return yield* counted("refused-bound");
-        // The nodes it may be restored on: under no memory pressure, with room for its pod's request.
+        // Bound already, or being bound by another, as a turn's bind may be: left to it.
+        if (lease?.spec?.holderIdentity || (lease && !stale(lease, BINDING_TIMEOUT_MS, yield* Clock.currentTimeMillis))) return yield* counted("refused-bound");
+        // None while a bind of its pool waits for a pod: a promote takes room to spare alone.
+        if ((yield* binder.waiting(pool)) > 0) return yield* counted("refused-waiting");
+        // The nodes it may be restored on: under no memory pressure, with room for its pod's request, those of the other promotes'
+        // restores under way, and a sandbox's request to spare beside, for a turn's own bind.
         const { nodes } = yield* agents.releaseNodes;
-        const rooms = yield* Effect.forEach(nodes, (node) => roomOn(node, requestBytes(hint.mode)), { concurrency: "unbounded" });
+        const wanted = requestBytes(hint.mode);
+        const rooms = yield* Effect.forEach(nodes, (node) => roomOn(node, wanted, restoring, wanted), { concurrency: "unbounded" });
         const open = new Set(nodes.filter((_, index) => rooms[index] === "room"));
         if (open.size === 0) return yield* counted(rooms.length > 0 && rooms.every((room) => room === "pressure") ? "refused-pressure" : "refused-room");
-        // Its restore alone: where there is nothing to restore, it binds nothing.
-        const placement = yield* sessions.place(key, options, open);
+        // Its restore alone, a promote's, which releases no frozen session for its room: where there is nothing to restore, it binds nothing.
+        const placement = yield* sessions.place(key, options, open, true);
         let unrestorable = false;
         const make: MakePod = (labels, annotations, binding) =>
           Effect.flatMap(placement.make?.(labels, annotations, binding) ?? Effect.succeed(null), (pod) => {
@@ -247,17 +275,19 @@ export const makePromotes = Effect.fnUntraced(function*(
             unrestorable = true;
             return Effect.fail(new BindStepFailed({ reason: "it has no snapshot to restore" }));
           });
-        const bound = yield* binder.bind(pool, key, { ...placement, make }).pipe(Effect.ensuring(restored), Effect.exit);
+        const bound = yield* sessions.promoting(pool, key, binder.bind(pool, key, { ...placement, make })).pipe(Effect.ensuring(restored), Effect.exit);
         if (bound._tag === "Failure") {
           if (unrestorable) return yield* counted("unrestorable");
           const why = Cause.squash(bound.cause);
           yield* Effect.logInfo(`the promote of ${key} bound nothing: ${why instanceof Error ? why.message : String(why)}`);
           return yield* counted("failed");
         }
+        // Bound by another, a turn's bind that took the Lease between, its own bind joining it: left to it, held by none.
+        const heldAt = bound.value.heldAt;
+        if (heldAt === undefined) return yield* counted("refused-bound");
         yield* Effect.logInfo(`promoted ${key}, of chat ${chat} of ${environment}, into ${bound.value.pod}`);
-        const after = yield* readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
-        const boundAt = after ? activeAt(after) : null;
-        return yield* hold(pool, key, bound.value.pod, boundAt);
+        yield* sessions.holdTurn(pool, key, heldAt + holdMs);
+        return yield* hold(pool, key, bound.value.pod, heldAt);
       }).pipe(
         Effect.catch((error) => Effect.andThen(Effect.logWarning(`the promote of chat ${chat} of ${environment} failed: ${error.message}`), counted("failed"))),
         Effect.ensuring(Effect.andThen(restored, Effect.sync(() => {

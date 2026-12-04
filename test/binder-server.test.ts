@@ -14,7 +14,7 @@ import { ACTIVE_ANNOTATION, activeAt, markTier, readLease, takeLease, TIER_ANNOT
 import { baymaIdleness } from "../src/binder/sweep.ts";
 import { LiveBindings } from "../src/binder/live.ts";
 import { environmentKey, freeLabels, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool } from "../src/binder/names.ts";
-import { type BinderServer, type BinderServerOptions, FIRST_TOLD_KEPT, MAX_CALLER_TOKEN_MS, MAX_OPERATION_BYTES, type Operation, peerKeyOf, type Placement, PlacementRefused, serveBinder, TOLD_BYTES } from "../src/binder/server.ts";
+import { type BinderServer, type BinderServerOptions, FIRST_TOLD_KEPT, HINT_BYTES, MAX_CALLER_TOKEN_MS, MAX_OPERATION_BYTES, type Operation, peerKeyOf, type Placement, PlacementRefused, serveBinder, TOLD_BYTES } from "../src/binder/server.ts";
 import { bindingToken, mintToken, type TokenClaims, verifyToken } from "../src/binder/tokens.ts";
 import { heldToHarness } from "../src/gateway/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
@@ -161,7 +161,7 @@ test("a caller's request binds its key and reaches the key's pod with the bindin
   }
 });
 
-test("a request of a key whose binding is frozen, as the watched Leases say, binds it again, which thaws it once before the request is passed, its Lease running again; one that binds nothing finds it unbound and thaws nothing", async () => {
+test("a request of a key whose binding is frozen, as the watched Leases say, binds it again, which thaws it before the request is passed, its Lease running again, then thaws it once more; one that binds nothing finds it unbound and thaws nothing", async () => {
   const of = await pool();
   await freePods(of, 1);
   const stand = await pods();
@@ -173,22 +173,23 @@ test("a request of a key whose binding is frozen, as the watched Leases say, bin
     assert.equal((await ask()).status, 200);
     const held = await run(readLease(of, key));
     assert.ok(await run(markTier(held!, "T1")));
-    // Asked by the route the front knows, until its watch has heard of it frozen: thawed before it is passed, once.
+    // Asked by the route the front knows, until its watch has heard of it frozen: thawed before it is passed, then once more as
+    // its Lease says it runs, by its bind.
     for (const deadline = Date.now() + 10_000; thawed.length === 0; await new Promise((resolve) => setTimeout(resolve, 50))) {
       assert.ok(Date.now() < deadline, "the frozen binding was never thawed");
       assert.equal((await ask()).status, 200);
     }
-    assert.deepEqual(thawed, [held?.spec?.holderIdentity]);
+    assert.deepEqual(thawed, [held?.spec?.holderIdentity, held?.spec?.holderIdentity]);
     const running = await run(readLease(of, key));
     assert.equal(running?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
     const sent = stand.sent.length;
     assert.equal((await ask()).status, 200);
     assert.equal(stand.sent.length, sent + 1);
-    assert.equal(thawed.length, 1);
+    assert.equal(thawed.length, 2);
     // Frozen again: a request that binds nothing finds it unbound, passes nothing, and thaws nothing.
     assert.ok(await run(markTier(running!, "T1")));
     assert.equal((await ask({ [NO_BIND_HEADER]: "never" })).status, 409);
-    assert.deepEqual([thawed.length, stand.sent.length], [1, sent + 1]);
+    assert.deepEqual([thawed.length, stand.sent.length], [2, sent + 1]);
   } finally {
     stand.close();
   }
@@ -1076,9 +1077,13 @@ test("a request under /workspace or /snapshots is answered by the front itself, 
     const over = await fetch(`http://127.0.0.1:${served.port}/workspace/files`, { method: "PUT", headers: { authorization: caller(key) }, body: Buffer.alloc(MAX_OPERATION_BYTES + 1) });
     assert.equal(over.status, 413);
     assert.equal(asked.length, 4);
+    // A hint, a few bins' counts, of HINT_BYTES at most.
+    const hint = (bytes: number) => fetch(`http://127.0.0.1:${served.port}/hints/main/1`, { method: "PUT", headers: { authorization: caller(key) }, body: Buffer.alloc(bytes, 0x20) }).then((answered) => answered.status);
+    assert.deepEqual([await hint(HINT_BYTES + 1), asked.length], [413, 4]);
+    assert.deepEqual([await hint(HINT_BYTES), asked.length], [201, 5]);
     // Without a caller's token, nothing is asked.
     assert.equal((await fetch(`http://127.0.0.1:${served.port}/workspace`, { method: "POST" })).status, 401);
-    assert.deepEqual([await run(readLease(of, key)), stand.sent.length, asked.length], [null, 0, 4]);
+    assert.deepEqual([await run(readLease(of, key)), stand.sent.length, asked.length], [null, 0, 5]);
   } finally {
     await served.close();
     stand.close();
