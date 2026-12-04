@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test, type TestContext } from "node:test";
 
-import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
+import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Lease, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
 import pg from "pg";
 
 import { memoryBytes } from "../../cli/src/capacity.ts";
@@ -34,7 +34,7 @@ import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
 import { neonStack } from "../../neon/test/stack.ts";
-import { TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { ACTIVE_ANNOTATION, RELEASING_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
 import { BINDING_LABEL, FREE_LABEL, keyHash, leaseName, POOL_LABEL } from "../../src/binder/names.ts";
 import { SESSION_FS_ENVIRONMENTS_TOML } from "../../src/codex/sessionfs.ts";
 import { SESSION_FS_CLAUDE_TOOLS } from "../../src/harness/claude/sessionfs.ts";
@@ -1587,31 +1587,12 @@ if (inShard("sessions")) {
       assert.deepEqual(await harnessPods(), harnesses);
     });
 
-    test("a session frozen, its sandbox paused through containerd's task API as its Lease says it is, answers its next exec with its state once a bind thaws it", async (t) => {
+    test("with idle sessions not frozen, as by default, the node agent freezes no sandbox: a freeze asked of it is answered as of none it freezes", async () => {
       const session = await newSession("none");
       const pod = await sessionPod(session);
-      if (!pod.spec?.runtimeClassName?.startsWith("gvisor")) return t.skip(`its pod runs under ${pod.spec?.runtimeClassName ?? "runc"}, of whose sandboxes the node agent freezes none`);
-      const { sessionId } = await repl.set(session, `held by ${session} as it froze`);
-      const [name, node] = [pod.metadata?.name ?? "", pod.spec.nodeName ?? ""];
-      const asked = { namespace: SESSIONS, pod: name };
-      // Frozen and thawed by its node's agent alone, as long as a thaw takes, as the agent answers it.
-      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
-      const thawed = await agentPost(node, "/thaw", asked);
-      assert.equal(thawed.status, 204);
-      // Its Lease says it is frozen, the gateway's watch of it given a moment to hear of it, then its agent freezes it, as a
-      // gateway that freezes idle sessions does.
-      const lease = ref("Lease", leaseName(sessionKey(session)), SESSIONS);
-      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
-      await sleep(2_000);
-      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
-      // Its next exec, through the gateway, binds it again, which thaws it: its REPL as it was, in the same pod.
-      const began = Date.now();
-      const seen = await repl.read(session, sessionId);
-      const answeredMs = Date.now() - began;
-      assert.equal(seen.live, `held by ${session} as it froze`);
-      assert.equal((await boundPodOf(session))?.name, name);
-      assert.equal((await kube.get(lease))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
-      t.diagnostic(`thawed through containerd's task API in ${thawed.ms} ms, as its agent answered it; the exec after its freeze answered in ${answeredMs} ms`);
+      const asked = { namespace: SESSIONS, pod: pod.metadata?.name ?? "" };
+      assert.equal((await agentPost(pod.spec?.nodeName ?? "", "/freeze", asked)).status, 501);
+      assert.equal((await boundPodOf(session))?.name, pod.metadata?.name);
     });
 
     test("a message runs a turn on Claude Code, the run's stand-in for it, whose answer reaches the operator, and its transcript the lake", async () => {
@@ -3005,6 +2986,11 @@ if (inShard("tiers")) {
 
     /** The tier the session's binding's Lease says now; null where it has none. */
     const tierOf = async () => (await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] ?? null;
+    /** The gateway's pods, and its Deployment. */
+    const gateways = () => kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("sandbox-gateway")) });
+    const GATEWAY_DEPLOYMENT = ref("Deployment", GATEWAY, NAMESPACE);
+    /** Whether the pod `pod` says it is Ready, as kubelet's probe says it. */
+    const ready = (pod: V1Pod | null) => pod?.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True") === true;
 
     test("a session of gVisor, its REPL set and a file of its workspace written, runs a chat's turn, which tells the gateway the chat's session and its gaps", async (t) => {
       session = await newSession("none");
@@ -3018,6 +3004,34 @@ if (inShard("tiers")) {
       await tg.say("hello from the tiers");
       await tg.waitFor((call) => call.method === "sendRichMessage" && call.payload.rich_message?.markdown === ANSWER);
       await kept(t, "the turn");
+    });
+
+    test("a session's sandbox, paused through containerd's task API by its node's agent as its Lease says it is frozen, answers its next exec with its state once a bind thaws it", async (t) => {
+      const other = await newSession("none");
+      const pod = await sessionPod(other);
+      const { sessionId: otherId } = await repl.set(other, `held by ${other} as it froze`);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      const asked = { namespace: SESSIONS, pod: name };
+      // Frozen and thawed by its node's agent alone, as long as a thaw takes, as the agent answers it.
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      const thawed = await agentPost(node, "/thaw", asked);
+      assert.equal(thawed.status, 204);
+      // Its Lease says it is frozen; once the gateway's watch has heard of it, as a request that binds nothing is answered as of
+      // no binding serving, its agent freezes it, as a gateway that freezes idle sessions does.
+      const lease = ref("Lease", leaseName(sessionKey(other)), SESSIONS);
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+      const token = await mainToken(other);
+      await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      // Its next exec, through the gateway, binds it again, which thaws it: its REPL as it was, in the same pod.
+      const began = Date.now();
+      const seen = await repl.read(other, otherId);
+      const answeredMs = Date.now() - began;
+      assert.equal(seen.live, `held by ${other} as it froze`);
+      assert.equal((await boundPodOf(other))?.name, name);
+      assert.equal((await kube.get(lease))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+      t.diagnostic(`thawed through containerd's task API in ${thawed.ms} ms, as its agent answered it; the exec after its freeze answered in ${answeredMs} ms`);
+      assert.equal((await gatewayCall(token, "POST", "/release")).status, 204);
     });
 
     test("an idle session is saved live as it idles, its save in the store before any freeze", async (t) => {
@@ -3095,17 +3109,59 @@ if (inShard("tiers")) {
       await kept(t, "the drain, and the promote that restored it");
     });
 
-    test("a frozen session no bind thaws is released once its hold is through, as the tier policy holds it, within releaseAfter and frozenHoldMax, and comes back from its snapshot", async (t) => {
+    test("a session frozen whose pod is deleted while the gateway is down, none to thaw it and save it, ends within its grace, ended outright by its node's agent, never thawed to run its stop, and is restored from its save as it idled once the gateway is back", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      t.diagnostic(await loggedNext(`${session} frozen again`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const grace = (await kube.get<V1Pod>(ref("Pod", pod, SESSIONS)))?.spec?.terminationGracePeriodSeconds ?? 30;
+      try {
+        await kube.patch(GATEWAY_DEPLOYMENT, { spec: { replicas: 0 } });
+        await until("no gateway left", async () => ((await gateways()).length === 0 ? true : undefined), 300_000);
+        // Deleted as a cut-over or an eviction deletes it, with no gateway to thaw it and save it first.
+        const deleted = Date.now();
+        await kube.remove(ref("Pod", pod, SESSIONS));
+        await until(`${pod} gone`, async () => ((await kube.get(ref("Pod", pod, SESSIONS))) === null ? true : undefined), (grace + 60) * 1000);
+        const endedMs = Date.now() - deleted;
+        t.diagnostic(`${pod}, frozen, ended ${endedMs} ms after its deletion, its grace ${grace} s`);
+        assert.ok(endedMs <= (grace + 30) * 1000, `${pod} ended ${endedMs} ms after its deletion, past its grace of ${grace} s`);
+      } finally {
+        await kube.patch(GATEWAY_DEPLOYMENT, { spec: { replicas: 1 } });
+        await until("a gateway ready again", async () => ((await gateways()).some((each) => !each.metadata?.deletionTimestamp && ready(each)) ? true : undefined), 300_000);
+      }
+      // Its binding lost with its pod, released into its save as it idled, which its next bind restores, into a pod of its own,
+      // running. (The gateway started again knows no chat's hint until its next turn: this comes after the promote's step.)
+      await kept(t, "its frozen pod's deletion with the gateway down");
+      assert.notEqual((await boundPodOf(session))?.name, pod);
+      assert.notEqual(await tierOf(), "T1");
+    });
+
+    test("a frozen session no bind thaws is held frozen past releaseAfter, as the tier policy holds it, its pod Ready and its binding kept throughout, never released early nor broken; then released once its hold, frozenHoldMax, is through, and comes back from its snapshot", async (t) => {
       const pod = (await sessionPod(session)).metadata?.name ?? "";
       const holdingLine = (line: string) => line.includes(`holding ${key} frozen: held `);
       const holdsBefore = (await logged(holdingLine)).length;
       t.diagnostic(await loggedNext(`${session} frozen once more`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
       const frozenAt = Date.now();
       t.diagnostic(await loggedNext(`the hold of ${session}`, holdingLine, holdsBefore, 120_000));
+      // Its last request, as its Lease's active stamp says it: its hold counts from it.
+      const lastRequest = Number((await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[ACTIVE_ANNOTATION]);
+      assert.ok(lastRequest > 0, "its Lease says no last request");
+      const heldUntil = lastRequest + FROZEN_HOLD_MAX_SECONDS * 1000;
+      // Until its hold is all but through, past releaseAfter: Ready, as kubelet's probe of the paused sandbox says it, its binding
+      // held by the same pod, frozen, not being released.
+      let looks = 0;
+      for (; Date.now() < heldUntil - 10_000; await sleep(5_000)) {
+        const [now, lease] = [await kube.get<V1Pod>(ref("Pod", pod, SESSIONS)), await kube.get<V1Lease>(ref("Lease", leaseName(key), SESSIONS))];
+        assert.ok(ready(now), `${pod}, frozen ${Date.now() - frozenAt} ms, is not Ready`);
+        assert.equal(now?.metadata?.deletionTimestamp, undefined, `${pod} was deleted ${Date.now() - lastRequest} ms after its last request, short of its hold`);
+        assert.deepEqual([lease?.spec?.holderIdentity, lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.[RELEASING_ANNOTATION]], [pod, "T1", undefined]);
+        looks += 1;
+      }
+      assert.ok(Date.now() - lastRequest > RELEASE_AFTER_SECONDS * 1000, "the hold looked at ran no longer than releaseAfter");
+      t.diagnostic(`frozen, Ready and held, at each of ${looks} looks, until ${Math.round((Date.now() - lastRequest) / 1000)} s after its last request`);
       const released = await loggedNext(`the release of ${session} past its hold`, (line) => line.includes(`releasing ${key}, frozen past its hold: held `), 0, (FROZEN_HOLD_MAX_SECONDS + 120) * 1000);
       t.diagnostic(released);
       const held = Number(/frozen past its hold: held (\d+) s idle/u.exec(released)?.[1]);
-      assert.ok(held >= RELEASE_AFTER_SECONDS && held <= FROZEN_HOLD_MAX_SECONDS, `held ${held} s, not within releaseAfter and frozenHoldMax`);
+      assert.equal(held, FROZEN_HOLD_MAX_SECONDS, `held ${held} s, not frozenHoldMax, as its break-even point is far past it`);
       await untilReleased(session, frozenAt, { savingMs: 300_000 });
       assert.ok(await snapshotOf(session), `${session} was released into no snapshot`);
       await kept(t, "the release past its hold");
