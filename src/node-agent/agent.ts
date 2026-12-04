@@ -123,6 +123,7 @@ import { type Listing, listedEgressGap, type PodAddress } from "./kube-router.ts
 import { makeLoading } from "./loading.ts";
 import {
   backgroundReadSeconds,
+  compressesPages,
   hookSocketOf,
   hooksOverSocket,
   LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
@@ -144,7 +145,7 @@ import {
   STORE_SOCKET_ENDPOINT,
 } from "./names.ts";
 import { type ListedContainer, type ReleaseNotInstalled, type Runsc, RunscError, type RunningContainer, summaryOf, VERIFY_STATUSES } from "./runsc.ts";
-import { type S3Bucket, S3Error } from "./s3.ts";
+import { type Received, type S3Bucket, S3Error } from "./s3.ts";
 import type { StoreProxy, StoreToken, Transport } from "./store-proxy.ts";
 import { hostPathOf, readUnder, type UnderRoot } from "./volume.ts";
 
@@ -206,11 +207,25 @@ export const Caught = Schema.Struct({
 export type Caught = typeof Caught.Type;
 
 
+/** A SHA-256, in hex. */
+const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+
+/**
+ * A file's stored form (STORED_SUFFIX), as compressAhead writes it: its codec, LZ4's blocks, its
+ * size, its SHA-256, and the size and SHA-256 of the seek table that ends it, which a restore's
+ * checkpoint gofer reads alone and checks against it.
+ */
+const StoredForm = Schema.Struct({ codec: Schema.Literal("lz4"), bytes: Count, sha256: Sha256, seekTableBytes: Count, seekTableSha256: Sha256 });
+export type StoredForm = typeof StoredForm.Type;
+
 /**
  * A file of an image: its path in the image, its size, its SHA-256, in hex, and the ETag
- * the bucket answered its upload with, which names what the bucket holds of it.
+ * the bucket answered its upload with, which names what the bucket holds of it. A pages file
+ * the bucket keeps compressed is its stored form, an object of its key with STORED_SUFFIX,
+ * whose size and SHA-256 `stored` says, and whose upload the ETag answered; its size and
+ * SHA-256 are still the file's, as the node's cache holds it.
  */
-const SnapshotFile = Schema.Struct({ path: ImagePath, bytes: Count, sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)), etag: Schema.String });
+const SnapshotFile = Schema.Struct({ path: ImagePath, bytes: Count, sha256: Sha256, etag: Schema.String, stored: Schema.optional(StoredForm) });
 export type SnapshotFile = typeof SnapshotFile.Type;
 
 /** An image, as runsc names it, by its digest, and its files, which the bucket keeps under `layers/<digest>/`. */
@@ -838,6 +853,11 @@ export interface NodeAgentOptions {
   /** The first gVisor release that asks bayma's hook over its socket (hooksOverSocket); none where empty. */
   readonly hooksOverSocketSince: string;
   /**
+   * The first gVisor release whose snapshots a checkpoint's, or a compaction's, upload keeps the
+   * pages file of compressed in the bucket, as its stored form (compressesPages); none where empty.
+   */
+  readonly compressesPagesSince: string;
+  /**
    * How long a save of a release that bounds it waits for pages still loading, in seconds
    * (SAVE_LOAD_WAIT_SECONDS unless told), and how long a workspace's release saves may have been
    * deferred so before the next is bounded while its sandbox loads instead, in ms
@@ -1151,21 +1171,65 @@ async function imageFiles(directory: string, ready?: () => Promise<void>): Promi
 }
 
 /**
- * What hashAhead runs in a process of its own, one for the agent at a time (hasher): each file it is asked of, `{ id, path }`,
- * read once from its start into a buffer of HASH_CHUNK_BYTES of its own, used again for each read, so a hash holds that buffer
- * and no more however large its file; its SHA-256 updated as it is; how far it has read sent every `progressBytes`, and at
- * its end the SHA-256, in hex; or why it failed. The files it is asked of at once are read at once, each in turn of reads.
- * It ends as the agent lets go of it.
+ * The suffix of the object a file is stored compressed in: a seekable file of LZ4 blocks of it, its frames of
+ * STORED_FRAME_BYTES each compressed alone as an LZ4 block (lz4's doc/lz4_Block_format.md), then the seek table of zstd's
+ * seekable format (zstd's contrib/seekable_format), whose entries say each frame's size stored and decompressed and the
+ * CRC-32 of its bytes; which gVisor's checkpoint gofer reads as the file it holds, a range of it with a GET of the frames that
+ * hold it (its options' `compressed_pages`). LZ4, as a restore decodes it within the sandbox's CPU limit, beside the Sentry.
+ */
+export const STORED_SUFFIX = ".lz4";
+/**
+ * The bytes of a file each frame of its stored form holds: 256 KiB, so that a fault, which waits for 64 KiB of pages, reads
+ * and decodes four times that at most, and frames of sessions' heaps still compress almost as well as larger ones.
+ */
+export const STORED_FRAME_BYTES = 256 * 1024;
+/** The most bytes a frame of a stored form may decode to, as gVisor's checkpoint gofer reads them: 4 MiB. */
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+
+/**
+ * What hashAhead, compressAhead and decodeStored run in a process of its own, one for the agent at a time (hasher): each file
+ * it is asked of, `{ id, path }`, read once from its start, its SHA-256 updated as it is, and how far it has read sent every
+ * `progressBytes`, and at its end the SHA-256, in hex; or why it failed. Asked to compress it too (`to`), it reads it a frame
+ * of `frameBytes` at a time, each compressed alone as an LZ4 block, with LZ4's fast compressor's greedy search, and written
+ * to `to` after the one before, then the seek table of their sizes and the CRC-32s of their bytes (STORED_SUFFIX), how far it
+ * has written sent as it goes, and at its end the file's size, SHA-256 and seek table's size and SHA-256 besides. Asked to
+ * decode `path`, such a file, to `to` instead, it reads its seek table, then each frame in turn, decoded into `to` after the
+ * one before, to exactly the size and CRC-32 its table says, and hashes what it writes, sent as a hash's. A seek table not of
+ * the file, of more frames than zstd's own reader of the format takes, of a frame larger than MAX_FRAME_BYTES or stored in
+ * more than LZ4 takes for it, or whose frames do not hold the `bytes` it is told, fails it before it reads a frame. Each reads
+ * into buffers of its own, so it holds them and no more however large its file. The files it is asked of at once are read at
+ * once, each in turn of reads. It ends as the agent lets go of it.
  */
 const HASH_PROCESS = `
 const { createHash } = require("node:crypto");
 const { open } = require("node:fs/promises");
-const { progressBytes, chunkBytes } = JSON.parse(process.argv[1]);
+const zlib = require("node:zlib");
+const { progressBytes, chunkBytes, frameBytes } = JSON.parse(process.argv[1]);
+const SKIPPABLE = 0x184d2a5e;
+const SEEKABLE = 0x8f92eab1;
+const HEADER = 8;
+const FOOTER = 9;
+const CHECKSUMS = 0x80;
+const ENTRY = 12;
+const MAX_FRAME_BYTES = ${MAX_FRAME_BYTES};
+const MAX_FRAMES = 0x8000000;
 process.on("disconnect", () => process.exit(0));
-process.on("message", async ({ id, path }) => {
-  let handle = null;
+// Reads into all of buffer from at, or to the file's end: how many bytes.
+async function readFull(handle, buffer, at) {
+  let n = 0;
+  while (n < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, n, buffer.length - n, at + n);
+    if (bytesRead === 0) break;
+    n += bytesRead;
+  }
+  return n;
+}
+async function writeAll(handle, buffer, at) {
+  for (let n = 0; n < buffer.length;) n += (await handle.write(buffer, n, buffer.length - n, at + n)).bytesWritten;
+}
+async function hash({ id, path }) {
+  const handle = await open(path, "r");
   try {
-    handle = await open(path, "r");
     const buffer = Buffer.allocUnsafeSlow(chunkBytes);
     const hash = createHash("sha256");
     let read = 0;
@@ -1181,11 +1245,246 @@ process.on("message", async ({ id, path }) => {
       }
     }
     process.send({ id, read, sha256: hash.digest("hex") });
-  } catch (error) {
-    process.send({ id, error: error.message });
   } finally {
-    await handle?.close().catch(() => {});
+    await handle.close().catch(() => {});
   }
+}
+// LZ4's block format (lz4's doc/lz4_Block_format.md): sequences of literals, then a match of at least 4 bytes at most 65535
+// back, the last of literals alone, its last 5 bytes literals, and no match beginning within its last 12.
+const MIN_MATCH = 4;
+const LAST_LITERALS = 5;
+const MATCH_FROM_END = 12;
+const MAX_OFFSET = 65535;
+const HASH_LOG = 16;
+// Where each 4 bytes last seen begin, plus one, by their hash: the compressor's, cleared for each block.
+const positions = new Int32Array(1 << HASH_LOG);
+// Copies n bytes of src from from to dst at op: where it ends. Short runs byte by byte, which costs less than a copy's call.
+function copyBytes(src, from, n, dst, op) {
+  if (n < 32) for (let k = 0; k < n; k++) dst[op + k] = src[from + k];
+  else dst.set(src.subarray(from, from + n), op);
+  return op + n;
+}
+function lengthBytes(dst, op, n) {
+  for (; n >= 255; n -= 255) dst[op++] = 255;
+  dst[op++] = n;
+  return op;
+}
+// Writes the literals src[from, from + literals) and, if offset is not 0, the match of length bytes offset back: where the
+// next sequence goes.
+function sequence(src, from, literals, offset, length, dst, op) {
+  const token = op++;
+  dst[token] = Math.min(literals, 15) << 4;
+  if (literals >= 15) op = lengthBytes(dst, op, literals - 15);
+  op = copyBytes(src, from, literals, dst, op);
+  if (offset === 0) return op;
+  dst[op++] = offset & 255;
+  dst[op++] = offset >>> 8;
+  dst[token] |= Math.min(length - MIN_MATCH, 15);
+  if (length - MIN_MATCH >= 15) op = lengthBytes(dst, op, length - MIN_MATCH - 15);
+  return op;
+}
+// Compresses src into dst, of at least compressBound(src.length) bytes, as one LZ4 block: its size. Greedy, each match the
+// last 4 bytes alike seen, and the search striding further the longer it finds none, as LZ4's fast compressor does.
+function compressBlock(src, dst) {
+  const n = src.length;
+  let anchor = 0;
+  let op = 0;
+  if (n > MATCH_FROM_END) {
+    positions.fill(0);
+    const view = new DataView(src.buffer, src.byteOffset, src.byteLength);
+    const searchEnd = n - MATCH_FROM_END;
+    const matchEnd = n - LAST_LITERALS;
+    let ip = 0;
+    let misses = 0;
+    while (ip < searchEnd) {
+      const word = view.getInt32(ip, true);
+      const slot = Math.imul(word, 2654435761) >>> (32 - HASH_LOG);
+      const ref = positions[slot] - 1;
+      positions[slot] = ip + 1;
+      if (ref < 0 || ip - ref > MAX_OFFSET || view.getInt32(ref, true) !== word) {
+        ip += 1 + (misses++ >> 6);
+        continue;
+      }
+      misses = 0;
+      let start = ip;
+      let from = ref;
+      let length = MIN_MATCH;
+      while (ip + length + 4 <= matchEnd && view.getInt32(ref + length, true) === view.getInt32(ip + length, true)) length += 4;
+      while (ip + length < matchEnd && src[ref + length] === src[ip + length]) length++;
+      while (start > anchor && from > 0 && src[start - 1] === src[from - 1]) {
+        start--;
+        from--;
+        length++;
+      }
+      op = sequence(src, anchor, start - anchor, start - from, length, dst, op);
+      ip = anchor = start + length;
+    }
+  }
+  return sequence(src, anchor, n - anchor, 0, 0, dst, op);
+}
+// The most bytes compressBlock writes for n: LZ4_COMPRESSBOUND's.
+function compressBound(n) {
+  return n + Math.floor(n / 255) + 16;
+}
+// Decompresses src, one LZ4 block, into all of dst: an error if it is not one, or decodes to other than dst's size.
+function decompressBlock(src, dst) {
+  const n = src.length;
+  let ip = 0;
+  let op = 0;
+  for (;;) {
+    if (ip >= n) throw new Error("the block ends within a sequence");
+    const token = src[ip++];
+    let literals = token >>> 4;
+    if (literals === 15) {
+      for (let more = 255; more === 255; literals += more) {
+        if (ip >= n) throw new Error("the block ends within a length");
+        more = src[ip++];
+      }
+    }
+    if (literals > n - ip || literals > dst.length - op) throw new Error("its literals run past the block or what it decodes to");
+    op = copyBytes(src, ip, literals, dst, op);
+    ip += literals;
+    if (ip === n) break;
+    if (n - ip < 2) throw new Error("the block ends within an offset");
+    const offset = src[ip] | (src[ip + 1] << 8);
+    ip += 2;
+    if (offset === 0 || offset > op) throw new Error("a match before what it decodes to");
+    let length = token & 15;
+    if (length === 15) {
+      for (let more = 255; more === 255; length += more) {
+        if (ip >= n) throw new Error("the block ends within a length");
+        more = src[ip++];
+      }
+    }
+    length += MIN_MATCH;
+    if (length > dst.length - op) throw new Error("a match runs past what it decodes to");
+    if (length < 32) {
+      for (let k = 0; k < length; k++) dst[op + k] = dst[op - offset + k];
+      op += length;
+    } else {
+      // What lies offset back repeats with that period: each copy doubles what the next may copy at once.
+      for (let distance = offset, left = length; left > 0;) {
+        const run = Math.min(distance, left);
+        dst.copyWithin(op, op - distance, op - distance + run);
+        op += run;
+        left -= run;
+        distance += run;
+      }
+    }
+  }
+  if (op !== dst.length) throw new Error("it decodes to " + op + " bytes, not " + dst.length);
+}
+async function compress({ id, path, to }) {
+  const input = await open(path, "r");
+  try {
+    const output = await open(to, "wx");
+    try {
+      const frame = Buffer.allocUnsafeSlow(frameBytes);
+      const block = Buffer.allocUnsafeSlow(compressBound(frameBytes));
+      const raw = createHash("sha256");
+      const stored = createHash("sha256");
+      // Each frame's size stored and decompressed, and the CRC-32 of its bytes.
+      const entries = [];
+      let read = 0;
+      let written = 0;
+      let told = 0;
+      for (;;) {
+        const n = await readFull(input, frame, read);
+        if (n === 0) break;
+        const chunk = frame.subarray(0, n);
+        raw.update(chunk);
+        read += n;
+        const compressed = block.subarray(0, compressBlock(chunk, block));
+        await writeAll(output, compressed, written);
+        stored.update(compressed);
+        written += compressed.length;
+        entries.push(compressed.length, n, zlib.crc32(chunk));
+        if (written - told >= progressBytes) {
+          told = written;
+          process.send({ id, read: written });
+        }
+        if (n < frame.length) break;
+      }
+      const table = Buffer.alloc(HEADER + 4 * entries.length + FOOTER);
+      table.writeUInt32LE(SKIPPABLE, 0);
+      table.writeUInt32LE(table.length - HEADER, 4);
+      entries.forEach((value, index) => table.writeUInt32LE(value, HEADER + 4 * index));
+      table.writeUInt32LE(entries.length / 3, table.length - FOOTER);
+      table[table.length - 5] = CHECKSUMS;
+      table.writeUInt32LE(SEEKABLE, table.length - 4);
+      await writeAll(output, table, written);
+      stored.update(table);
+      written += table.length;
+      process.send({ id, read: written, sha256: raw.digest("hex"), stored: { codec: "lz4", bytes: written, sha256: stored.digest("hex"), seekTableBytes: table.length, seekTableSha256: createHash("sha256").update(table).digest("hex") } });
+    } finally {
+      await output.close().catch(() => {});
+    }
+  } finally {
+    await input.close().catch(() => {});
+  }
+}
+async function decode({ id, path, to, bytes: expected }) {
+  const input = await open(path, "r");
+  try {
+    const { size } = await input.stat();
+    const footer = Buffer.alloc(FOOTER);
+    if (size < HEADER + FOOTER || await readFull(input, footer, size - FOOTER) !== FOOTER || footer.readUInt32LE(5) !== SEEKABLE) throw new Error("it does not end in a seek table");
+    if (footer[4] !== CHECKSUMS) throw new Error("its seek table's descriptor is " + footer[4] + ", not " + CHECKSUMS + ": its entries' checksums, and no reserved bits");
+    const frames = footer.readUInt32LE(0);
+    if (frames > MAX_FRAMES) throw new Error("its seek table says " + frames + " frames, more than " + MAX_FRAMES);
+    const tableBytes = HEADER + frames * ENTRY + FOOTER;
+    if (tableBytes > size) throw new Error("its seek table of " + frames + " frames is larger than it");
+    const table = Buffer.alloc(tableBytes);
+    await readFull(input, table, size - tableBytes);
+    if (table.readUInt32LE(0) !== SKIPPABLE || table.readUInt32LE(4) !== tableBytes - HEADER) throw new Error("its seek table is not a skippable frame of its size");
+    let framesEnd = 0;
+    let decoded = 0;
+    for (let index = 0; index < frames; index++) {
+      const storedBytes = table.readUInt32LE(HEADER + index * ENTRY);
+      const bytes = table.readUInt32LE(HEADER + index * ENTRY + 4);
+      if (storedBytes === 0 || bytes === 0 || bytes > MAX_FRAME_BYTES || storedBytes > compressBound(bytes)) throw new Error("its frame " + index + " holds " + storedBytes + " bytes stored and " + bytes + " decompressed");
+      framesEnd += storedBytes;
+      decoded += bytes;
+    }
+    if (framesEnd + tableBytes !== size) throw new Error("its seek table's frames hold " + framesEnd + " bytes of the " + (size - tableBytes) + " before it");
+    if (decoded !== expected) throw new Error("its seek table's frames hold " + decoded + " bytes decompressed, not " + expected);
+    const output = await open(to, "w");
+    try {
+      const hash = createHash("sha256");
+      let at = 0;
+      let written = 0;
+      let told = 0;
+      for (let index = 0; index < frames; index++) {
+        const storedBytes = table.readUInt32LE(HEADER + index * ENTRY);
+        const bytes = table.readUInt32LE(HEADER + index * ENTRY + 4);
+        const frame = Buffer.allocUnsafe(storedBytes);
+        if (await readFull(input, frame, at) !== storedBytes) throw new Error("it ends within its frame " + index);
+        at += storedBytes;
+        const out = Buffer.allocUnsafe(bytes);
+        try {
+          decompressBlock(frame, out);
+        } catch (error) {
+          throw new Error("its frame " + index + " is not an LZ4 block of " + bytes + " bytes: " + error.message);
+        }
+        if (zlib.crc32(out) !== table.readUInt32LE(HEADER + index * ENTRY + 8)) throw new Error("its frame " + index + " decodes to bytes of another CRC-32 than its entry's");
+        await writeAll(output, out, written);
+        hash.update(out);
+        written += out.length;
+        if (written - told >= progressBytes) {
+          told = written;
+          process.send({ id, read: written });
+        }
+      }
+      process.send({ id, read: written, sha256: hash.digest("hex") });
+    } finally {
+      await output.close().catch(() => {});
+    }
+  } finally {
+    await input.close().catch(() => {});
+  }
+}
+process.on("message", (job) => {
+  (job.to === undefined ? hash(job) : job.decode ? decode(job) : compress(job)).catch((error) => process.send({ id: job.id, error: error.message }));
 });
 `;
 
@@ -1205,9 +1504,17 @@ const HASH_IDLE_MS = 30_000;
 /** The heap the process of hashes may grow to: 32 MiB, as it holds a buffer and the messages it sends. */
 const HASH_HEAP_MIB = 32;
 
+/** What the process of hashes says of a job as it goes: how far it has read, or written, and at its end the SHA-256 and, of a compression, the stored form; or why it failed. */
+interface Said {
+  readonly read: number;
+  readonly sha256?: string;
+  readonly stored?: StoredForm;
+  readonly error?: string;
+}
+
 /** A file hashed by the process of hashes: what it is told as the process reads it. */
 interface HashJob {
-  readonly said: (said: { readonly read: number; readonly sha256?: string; readonly error?: string }) => void;
+  readonly said: (said: Said) => void;
 }
 
 /**
@@ -1242,7 +1549,7 @@ const hasher = (() => {
   const started = (): ChildProcess => {
     clearTimeout(idle);
     if (child !== null) return child;
-    const made = spawn(process.execPath, [`--max-old-space-size=${HASH_HEAP_MIB}`, "-e", HASH_PROCESS, JSON.stringify({ progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES })], {
+    const made = spawn(process.execPath, [`--max-old-space-size=${HASH_HEAP_MIB}`, "-e", HASH_PROCESS, JSON.stringify({ progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES, frameBytes: STORED_FRAME_BYTES })], {
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
     // Where the niceness cannot be set, as of a process gone at once, which fails its hashes as it ends, it hashes at the agent's own.
@@ -1251,7 +1558,7 @@ const hasher = (() => {
         setPriority(made.pid, HASH_NICENESS);
       } catch {}
     }
-    made.on("message", (said: { readonly id: number; readonly read: number; readonly sha256?: string; readonly error?: string }) => {
+    made.on("message", (said: Said & { readonly id: number }) => {
       const job = jobs.get(said.id);
       if (job === undefined) return;
       if (said.sha256 !== undefined || said.error !== undefined) jobs.delete(said.id);
@@ -1269,18 +1576,64 @@ const hasher = (() => {
     return made;
   };
   return {
-    hash: (path: string, said: HashJob["said"]) => {
+    /** Hashes the file at `path`; compressed, or decoded, into the file at `to` too, where given (HASH_PROCESS). */
+    hash: (job: { readonly path: string; readonly to?: string; readonly decode?: true; readonly bytes?: number }, said: HashJob["said"]) => {
       const id = next++;
       jobs.set(id, { said });
-      const to = started();
+      const child = started();
       // It holds the agent open while it hashes, its channel with it.
-      to.ref();
-      to.channel?.ref();
+      child.ref();
+      child.channel?.ref();
       // One whose channel is gone already, as it fails, fails its hashes as it ends.
-      if (to.connected) to.send({ id, path });
+      if (child.connected) child.send({ id, ...job });
     },
   };
 })();
+
+/**
+ * A job of the process of hashes (hasher), `job`: what it says at its end, once it has said it; what resolves once it has
+ * read, or written, past the byte `end`, or fails as it does (through); and what resolves once it has done so and may go
+ * on (null), or once it has ended short of `end`, to how far it went (reached). Its failure is told by each, and by none
+ * left unhandled.
+ */
+function ahead(job: Parameters<typeof hasher.hash>[0]): {
+  readonly done: Promise<Said & { readonly sha256: string }>;
+  readonly through: (end: number) => Promise<void>;
+  readonly reached: (end: number) => Promise<number | null>;
+} {
+  let read = 0;
+  let ended: number | null = null;
+  let failed: { readonly cause: unknown } | null = null;
+  let waiting: { readonly end: number; readonly resolve: (reached: number | null) => void; readonly reject: (cause: unknown) => void }[] = [];
+  const settle = () => {
+    const due = waiting.filter(({ end }) => failed !== null || ended !== null || end <= read);
+    waiting = waiting.filter((each) => !due.includes(each));
+    for (const { end, resolve, reject } of due) {
+      if (failed !== null) reject(failed.cause);
+      else resolve(ended !== null && ended < end ? ended : null);
+    }
+  };
+  const done = new Promise<Said & { readonly sha256: string }>((resolve, reject) => {
+    hasher.hash(job, (said) => {
+      if (said.error !== undefined) {
+        failed = { cause: new Error(said.error) };
+        settle();
+        return reject(failed.cause);
+      }
+      read = said.read;
+      if (said.sha256 !== undefined) ended = said.read;
+      settle();
+      if (said.sha256 !== undefined) resolve({ ...said, sha256: said.sha256 });
+    });
+  });
+  done.catch(() => {});
+  const reached = (end: number) =>
+    new Promise<number | null>((resolve, reject) => {
+      waiting.push({ end, resolve, reject });
+      settle();
+    });
+  return { done, through: (end) => reached(end).then(() => {}), reached };
+}
 
 /**
  * The SHA-256 of the file at `path`, in hex, as it is read once from its start, and what
@@ -1292,38 +1645,37 @@ const hasher = (() => {
  * is told by both, and by neither left unhandled.
  */
 export function hashAhead(path: string): { readonly sha256: Promise<string>; readonly through: (end: number) => Promise<void> } {
-  let read = 0;
-  let failed: { readonly cause: unknown } | null = null;
-  let waiting: { readonly end: number; readonly resolve: () => void; readonly reject: (cause: unknown) => void }[] = [];
-  const settle = () => {
-    const due = waiting.filter(({ end }) => failed !== null || end <= read);
-    waiting = waiting.filter((each) => !due.includes(each));
-    for (const { resolve, reject } of due) {
-      if (failed === null) resolve();
-      else reject(failed.cause);
-    }
-  };
-  const sha256 = new Promise<string>((resolve, reject) => {
-    hasher.hash(path, (said) => {
-      if (said.error !== undefined) {
-        failed = { cause: new Error(said.error) };
-        settle();
-        return reject(failed.cause);
-      }
-      read = said.sha256 === undefined ? said.read : Number.POSITIVE_INFINITY;
-      settle();
-      if (said.sha256 !== undefined) resolve(said.sha256);
-    });
-  });
+  const { done, through } = ahead({ path });
+  const sha256 = done.then(({ sha256 }) => sha256);
   sha256.catch(() => {});
-  return {
-    sha256,
-    through: (end) =>
-      new Promise<void>((resolve, reject) => {
-        waiting.push({ end, resolve, reject });
-        settle();
-      }),
-  };
+  return { sha256, through };
+}
+
+/**
+ * The SHA-256 of the file at `path`, in hex, and its stored form, written to `to` as the file is read once from its start
+ * (STORED_SUFFIX), and what resolves once that form holds the byte `end` and may grow (null), or once it is written whole,
+ * to its size, where it is shorter, or fails as it does: what an upload of the stored form as it is written waits on
+ * (S3Bucket putWritten). In the agent's process of hashes, at the lowest priority, a frame at a time, as hashAhead hashes.
+ */
+export function compressAhead(path: string, to: string): { readonly hashed: Promise<{ readonly sha256: string; readonly stored: StoredForm }>; readonly reached: (end: number) => Promise<number | null> } {
+  const { done, reached } = ahead({ path, to });
+  const hashed = done.then(({ sha256, stored }) => {
+    if (stored === undefined) throw new Error(`the hashes' process said no stored form of ${path}`);
+    return { sha256, stored };
+  });
+  hashed.catch(() => {});
+  return { hashed, reached };
+}
+
+/**
+ * The file `path`, a stored form (STORED_SUFFIX) of a file of `bytes`, decoded to `to`, a frame at a time, each frame's
+ * content checksum checked: its size and SHA-256, in hex. A seek table of more frames than a stored form may have, of a
+ * frame larger than one is stored in, or whose frames do not hold `bytes` together, is refused before any frame is
+ * read. In the agent's process of hashes, at the lowest priority.
+ */
+export async function decodeStored(path: string, to: string, bytes: number): Promise<{ readonly bytes: number; readonly sha256: string }> {
+  const { read, sha256 } = await ahead({ path, to, decode: true, bytes }).done;
+  return { bytes: read, sha256 };
 }
 
 /** Syncs the file or directory at `path` to the disk. */
@@ -1357,6 +1709,22 @@ async function syncImage(directory: string): Promise<void> {
  */
 function etagsOf(layers: readonly Layer[]): Record<string, string> {
   return Object.fromEntries(layers.flatMap(({ digest, files }, index) => files.map(({ path, etag }) => [index === 0 ? path : `${LAYERS_DIR}/${digest}/${path}`, etag])));
+}
+
+/**
+ * The pages files of a snapshot's images `layers` that the bucket keeps compressed, as their
+ * stored forms (SnapshotFile stored), by the path its restore's checkpoint gofer reads each at,
+ * as etagsOf names them, as its options tell the gofer of them (`compressed_pages`): each one's
+ * codec, size, its stored form's, and the size and SHA-256 of the seek table that ends that.
+ */
+function compressedPagesOf(layers: readonly Layer[]): Record<string, { readonly codec: string; readonly size: number; readonly stored_size: number; readonly seek_table_bytes: number; readonly seek_table_sha256: string }> {
+  return Object.fromEntries(layers.flatMap(({ digest, files }, index) =>
+    files.flatMap(({ path, bytes, stored }) =>
+      stored === undefined
+        ? []
+        : [[index === 0 ? path : `${LAYERS_DIR}/${digest}/${path}`, { codec: stored.codec, size: bytes, stored_size: stored.bytes, seek_table_bytes: stored.seekTableBytes, seek_table_sha256: stored.seekTableSha256 }] as const]
+    )
+  ));
 }
 
 /** Whether `found`, an image's files on the disk, are `layer`'s. */
@@ -1422,7 +1790,7 @@ interface ParentImage {
 }
 
 /** The node agent of `options`, whose operations on a workspace run one at a time while the scope lasts. */
-export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
+export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, compressesPagesSince, releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
   /** How many calls of the cache's may have changed what it holds: what holdingsAfter waits on, and what holdings reads its listing as of. */
   const cacheChanges = yield* SubscriptionRef.make(0);
   const cache = telling(given, SubscriptionRef.update(cacheChanges, (count) => count + 1));
@@ -1562,6 +1930,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   };
   /** The object of the file `path` of the workspace's image `digest`. */
   const layerKey = (ref: WorkspaceRef, digest: string, path: string): string => `${prefixOf(ref)}/${LAYERS_DIR}/${digest}/${path}`;
+  /** The object the bucket keeps `file` of the workspace's image `digest` in, its stored form's where it keeps that (STORED_SUFFIX), and its size. */
+  const objectOf = (ref: WorkspaceRef, digest: string, file: SnapshotFile): { readonly key: string; readonly bytes: number } =>
+    file.stored === undefined ? { key: layerKey(ref, digest, file.path), bytes: file.bytes } : { key: `${layerKey(ref, digest, file.path)}${STORED_SUFFIX}`, bytes: file.stored.bytes };
   /** The object of the manifest of the workspace's snapshot `snapshot`. */
   const manifestKey = (ref: WorkspaceRef, snapshot: string): string => `${prefixOf(ref)}/${MANIFESTS_DIR}/${snapshot}.json`;
 
@@ -1673,23 +2044,63 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       }),
     );
 
+  /** Whether what a save or a compaction of a sandbox of gVisor's `release` uploads keeps its image's pages file compressed in the bucket (compressesPages). */
+  const compressing = (release: string): boolean => compressesPages(release, compressesPagesSince);
+
   /**
-   * The files of the image `digest` the cache holds of the workspace, uploaded, as putFile puts them: each with the ETag its
-   * upload was answered with, and in a span of its own, `put`, of its bytes.
+   * The file `path` of the workspace's image `digest`, at `file` on the disk, of `bytes`, uploaded as its stored form
+   * (STORED_SUFFIX): hashed and compressed in one read of it (compressAhead), into a directory of the upload's own beside the
+   * workspace's images (the cache's stageStored), removed once the upload has ended, and put as it is written (putWritten),
+   * each part once `ready` has resolved too, where given: the file as a manifest records it.
    */
-  const upload = (ref: WorkspaceRef, digest: string, files: readonly ImageFile[], put: string, ready?: () => Promise<void>): Effect.Effect<Layer, S3Error> =>
-    Effect.forEach(files, (file) =>
-      bucket.putFile(layerKey(ref, digest, file.path), join(cache.image(ref.environment, ref.workspace, digest), file.path), ready).pipe(
-        Effect.map((etag) => ({ ...file, etag })),
-        withAlasioSpan(put, { attributes: { ...spanAttributes(ref), "alasio.snapshot.file": file.path, "alasio.snapshot.bytes": file.bytes } }),
-      )).pipe(Effect.map((uploaded) => ({ digest, files: uploaded })));
+  const putStored = (ref: WorkspaceRef, digest: string, path: string, file: string, bytes: number, ready?: () => Promise<void>): Effect.Effect<SnapshotFile, S3Error | CacheError> => {
+    const nonce = randomBytes(8).toString("hex");
+    return Effect.acquireUseRelease(
+      cache.stageStored(ref.environment, ref.workspace, digest, nonce),
+      (directory) =>
+        Effect.gen(function*() {
+          const to = join(directory, `${posix.basename(path)}${STORED_SUFFIX}`);
+          const ahead = compressAhead(file, to);
+          const reached = ready === undefined
+            ? ahead.reached
+            : (end: number) =>
+              ahead.reached(end).then(async (size) => {
+                await ready();
+                return size;
+              });
+          const [etag, { sha256, stored }] = yield* Effect.all([bucket.putWritten(`${layerKey(ref, digest, path)}${STORED_SUFFIX}`, to, reached), onDisk(() => ahead.hashed)], { concurrency: 2 });
+          return { path, bytes, sha256, etag, stored };
+        }),
+      () => cache.unstageStored(ref.environment, ref.workspace, digest, nonce).pipe(Effect.catch((error) => Effect.logWarning(`could not remove what an upload of ${prefixOf(ref)} compressed: ${error.message}`))),
+    );
+  };
+
+  /** Whether the file `path`, of `bytes`, of an image an upload `compressed` keeps compressed, is a pages file it stores so: one empty is kept as it is. */
+  const storedSo = (compressed: boolean, path: string, bytes: number): boolean => compressed && path === PAGES_FILE && bytes > 0;
+
+  /**
+   * The files of the image `digest` the cache holds of the workspace, uploaded, as putFile puts them, or as their stored
+   * forms (putStored) those `stored` says: each with the ETag its upload was answered with, and in a span of its own, `put`,
+   * of its bytes. A file stored so is read again, and must hash as it did.
+   */
+  const upload = (ref: WorkspaceRef, digest: string, files: readonly ImageFile[], put: string, stored: (file: ImageFile) => boolean, ready?: () => Promise<void>): Effect.Effect<Layer, S3Error | CacheError | SnapshotCorrupt> =>
+    Effect.forEach(files, (file) => {
+      const path = join(cache.image(ref.environment, ref.workspace, digest), file.path);
+      const uploaded: Effect.Effect<SnapshotFile, S3Error | CacheError | SnapshotCorrupt> = stored(file)
+        ? putStored(ref, digest, file.path, path, file.bytes, ready).pipe(
+          Effect.filterOrFail(({ sha256 }) => sha256 === file.sha256, ({ sha256 }) => new SnapshotCorrupt({ ...ref, reason: `its image ${digest}'s file ${file.path} hashed ${sha256} as it was compressed, not ${file.sha256}` })),
+        )
+        : bucket.putFile(layerKey(ref, digest, file.path), path, ready).pipe(Effect.map((etag) => ({ ...file, etag })));
+      return uploaded.pipe(withAlasioSpan(put, { attributes: { ...spanAttributes(ref), "alasio.snapshot.file": file.path, "alasio.snapshot.bytes": file.bytes } }));
+    }).pipe(Effect.map((uploaded) => ({ digest, files: uploaded })));
 
   /**
    * The files of the image `digest` the cache holds of the workspace, each hashed and uploaded in one read of it (hashAhead),
-   * all at once: its layer, each file with its size, its SHA-256, and the ETag its upload was answered with, in a span of
-   * its own, `put`, of its bytes. Each part sent once `ready` has resolved too, where given, as work that yields waits.
+   * all at once, its pages file as its stored form where `compressed` (putStored): its layer, each file with its size, its
+   * SHA-256, and the ETag its upload was answered with, in a span of its own, `put`, of its bytes. Each part sent once
+   * `ready` has resolved too, where given, as work that yields waits.
    */
-  const hashedAndPut = (ref: WorkspaceRef, digest: string, put: string, ready?: () => Promise<void>): Effect.Effect<Layer, S3Error | CacheError> =>
+  const hashedAndPut = (ref: WorkspaceRef, digest: string, put: string, compressed: boolean, ready?: () => Promise<void>): Effect.Effect<Layer, S3Error | CacheError> =>
     Effect.gen(function*() {
       const directory = cache.image(ref.environment, ref.workspace, digest);
       const paths = yield* onDisk(() => imagePaths(directory));
@@ -1698,6 +2109,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           const file = join(directory, path);
           const { size: bytes } = yield* onDisk(() => stat(file));
           yield* Effect.annotateCurrentSpan({ "alasio.snapshot.bytes": bytes });
+          if (storedSo(compressed, path, bytes)) return yield* putStored(ref, digest, path, file, bytes, ready);
           const ahead = hashAhead(file);
           const through = ready === undefined ? ahead.through : (end: number) => ahead.through(end).then(ready);
           const [etag, sha256] = yield* Effect.all([bucket.putFile(layerKey(ref, digest, path), file, through), onDisk(() => ahead.sha256)], { concurrency: 2 });
@@ -1712,10 +2124,12 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * file is. Their files are looked at BUCKET_HEADS at a time.
    */
   const notInBucket = (ref: WorkspaceRef, layers: readonly Layer[]): Effect.Effect<readonly Layer[], S3Error> =>
-    Effect.forEach(layers.flatMap((layer) => layer.files.map((file) => ({ layer, file }))), ({ layer, file: { path, bytes, etag } }) =>
-      bucket.head(layerKey(ref, layer.digest, path)).pipe(
-        Effect.map((stored) => (stored !== null && stored.bytes === bytes && stored.etag === etag ? null : layer)),
-      ), { concurrency: BUCKET_HEADS }).pipe(Effect.map((missing) => layers.filter((layer) => missing.includes(layer))));
+    Effect.forEach(layers.flatMap((layer) => layer.files.map((file) => ({ layer, file }))), ({ layer, file }) => {
+      const { key, bytes } = objectOf(ref, layer.digest, file);
+      return bucket.head(key).pipe(
+        Effect.map((stored) => (stored !== null && stored.bytes === bytes && stored.etag === file.etag ? null : layer)),
+      );
+    }, { concurrency: BUCKET_HEADS }).pipe(Effect.map((missing) => layers.filter((layer) => missing.includes(layer))));
 
   /** Whether every file of `layer` of the workspace's is in the bucket as it was put (notInBucket). */
   const inBucket = (ref: WorkspaceRef, layer: Layer): Effect.Effect<boolean, S3Error> => Effect.map(notInBucket(ref, [layer]), (missing) => missing.length === 0);
@@ -1744,7 +2158,8 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       const files = yield* onDisk(() => imageFiles(cache.image(ref.environment, ref.workspace, layer.digest)));
       if (!sameFiles(files, layer)) return yield* new SnapshotCorrupt({ ...ref, reason: `${reason}, and this node's cache holds other files of it` });
       yield* Effect.logWarning(`${reason}: it is put again from this node's cache`);
-      const again = yield* upload(ref, layer.digest, files, put);
+      // Each file in the form the manifest says the bucket keeps it in.
+      const again = yield* upload(ref, layer.digest, files, put, ({ path }) => layer.files.some((file) => file.path === path && file.stored !== undefined));
       if (!(yield* inBucket(ref, again))) return yield* new SnapshotCorrupt({ ...ref, reason: `${reason}, nor once put again` });
       return again;
     });
@@ -1975,13 +2390,13 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         step("alasio.node_agent.checkpoint.digest", request),
       );
       const uploaded: Effect.Effect<readonly Layer[], S3Error | CacheError | SnapshotCorrupt> = hashedFirst === null
-        ? hashedAndPut(request, image.digest, put, yieldFor).pipe(
-          Effect.tap(({ files }) => cache.stamp(environment, workspace, image.digest, files.map(({ etag: _, ...file }) => file))),
+        ? hashedAndPut(request, image.digest, put, compressing(release), yieldFor).pipe(
+          Effect.tap(({ files }) => cache.stamp(environment, workspace, image.digest, files.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })))),
           Effect.map((own) => [own, ...referred]),
           step("alasio.node_agent.checkpoint.upload", request),
         )
         : Effect.gen(function*() {
-          const own = yield* upload(request, image.digest, hashedFirst, put, yieldFor).pipe(step("alasio.node_agent.checkpoint.upload", request));
+          const own = yield* upload(request, image.digest, hashedFirst, put, ({ path, bytes }) => storedSo(compressing(release), path, bytes), yieldFor).pipe(step("alasio.node_agent.checkpoint.upload", request));
           return yield* Effect.gen(function*() {
             const missing = yield* notInBucket(request, [own, ...referred]);
             if (missing.includes(own)) return yield* new SnapshotCorrupt({ environment, workspace, reason: `its image ${image.digest} is not in the bucket as it was put` });
@@ -2086,7 +2501,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         yield* cache.stamp(environment, workspace, image.digest, files);
         const uploadedAt = yield* Clock.currentTimeMillis;
         const [[uploadMs, uploaded], verified] = yield* Effect.all([
-          timed(upload(committed, image.digest, files, "alasio.node_agent.compaction.upload.put", quietly)).pipe(step("alasio.node_agent.compaction.upload", committed)),
+          timed(upload(committed, image.digest, files, "alasio.node_agent.compaction.upload.put", ({ path, bytes }) => storedSo(compressing(release), path, bytes), quietly)).pipe(step("alasio.node_agent.compaction.upload", committed)),
           verifiedStaged({ environment, workspace, snapshot, release }, [image.digest]),
         ], { concurrency: 2 });
         // What it uploaded, should the workspace have moved on meanwhile, no manifest names, and is collected as any such image is.
@@ -2456,10 +2871,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         const layers = yield* Effect.forEach(source.layers, (layer) =>
           Effect.forEach(layer.files, (file) =>
             Effect.gen(function*() {
-              const key = layerKey(to, layer.digest, file.path);
-              yield* bucket.copy(layerKey(from, layer.digest, file.path), key, file.bytes);
+              // Each in the form the bucket keeps it in.
+              const { key, bytes } = objectOf(to, layer.digest, file);
+              yield* bucket.copy(objectOf(from, layer.digest, file).key, key, bytes);
               const stored = yield* bucket.head(key);
-              if (stored === null || stored.bytes !== file.bytes) return yield* new SnapshotCorrupt({ ...to, reason: `its copy of ${key} is not in the bucket as it was copied` });
+              if (stored === null || stored.bytes !== bytes) return yield* new SnapshotCorrupt({ ...to, reason: `its copy of ${key} is not in the bucket as it was copied` });
               return { ...file, etag: stored.etag };
             })).pipe(Effect.map((files) => ({ digest: layer.digest, files }))));
         const manifest: Manifest = { ...source, environment: to.environment, workspace: to.workspace, layers };
@@ -2491,14 +2907,42 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   const received = (ref: WorkspaceRef, snapshot: string, layer: Layer): Effect.Effect<void, S3Error | CacheError | SnapshotCorrupt> =>
     Effect.flatMap(cache.stage(ref.environment, ref.workspace, snapshot), (directory) => receivedInto(ref, directory, layer, layer.files));
 
-  /** `files` of the image `layer` of the workspace's, from the bucket, into `directory`, each checked against the manifest's as it is received. */
+  /**
+   * `file` of the workspace's image `digest`, which the bucket keeps as its stored form (STORED_SUFFIX), from the bucket into
+   * a directory of its own beside the workspace's images (the cache's stageStored), checked against the manifest's stored
+   * form as it is received, then decoded to `target` (decodeStored), the directory removed once it has: the size and
+   * SHA-256 of what it decoded.
+   */
+  const decodedInto = (ref: WorkspaceRef, digest: string, file: SnapshotFile & { readonly stored: StoredForm }, target: string): Effect.Effect<Received, S3Error | CacheError | SnapshotCorrupt> => {
+    const nonce = randomBytes(8).toString("hex");
+    return Effect.acquireUseRelease(
+      cache.stageStored(ref.environment, ref.workspace, digest, nonce),
+      (directory) =>
+        Effect.gen(function*() {
+          const stored = join(directory, `${posix.basename(file.path)}${STORED_SUFFIX}`);
+          const { key, bytes } = objectOf(ref, digest, file);
+          const got = yield* bucket.getFile(key, stored, bytes);
+          if (got.bytes !== file.stored.bytes || got.sha256 !== file.stored.sha256) {
+            return yield* new SnapshotCorrupt({
+              ...ref,
+              reason: `its image ${digest}'s file ${file.path} is stored as ${got.bytes} bytes of SHA-256 ${got.sha256}, where its manifest says ${file.stored.bytes} bytes of ${file.stored.sha256}`,
+            });
+          }
+          return yield* onDisk(() => decodeStored(stored, target, file.bytes));
+        }),
+      () => cache.unstageStored(ref.environment, ref.workspace, digest, nonce).pipe(Effect.catch((error) => Effect.logWarning(`could not remove what a download of ${prefixOf(ref)} decoded: ${error.message}`))),
+    );
+  };
+
+  /** `files` of the image `layer` of the workspace's, from the bucket, into `directory`, each checked against the manifest's as it is received, those it keeps stored so decoded (decodedInto). */
   const receivedInto = (ref: WorkspaceRef, directory: string, layer: Layer, files: Layer["files"]): Effect.Effect<void, S3Error | CacheError | SnapshotCorrupt> =>
     Effect.gen(function*() {
       const { environment, workspace } = ref;
       for (const file of files) {
         const target = join(directory, file.path);
         yield* onDisk(() => mkdir(dirname(target), { recursive: true }));
-        const got = yield* bucket.getFile(layerKey(ref, layer.digest, file.path), target, file.bytes);
+        const { stored } = file;
+        const got = stored === undefined ? yield* bucket.getFile(layerKey(ref, layer.digest, file.path), target, file.bytes) : yield* decodedInto(ref, layer.digest, { ...file, stored }, target);
         if (got.bytes !== file.bytes || got.sha256 !== file.sha256) {
           return yield* new SnapshotCorrupt({
             environment,
@@ -2637,9 +3081,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * pod's address, or by the proxy's socket on the node, as `transport` says; GOFER_READ_PARALLEL
    * reads at once; reading again, for as long as the sandbox runs, the pages a read of failed,
    * where `pagesRetry`; asking the bucket for each file as `etags` says it was put, where given
-   * (etagsOf).
+   * (etagsOf); reading as the pages files they hold the stored forms of those `compressed` names
+   * (compressedPagesOf), the bytes of pages it read counted in `servedFile`, where given
+   * (served_file), as the proxy then counts them.
    */
-  const goferOptions = (ref: WorkspaceRef, own: string, { accessKeyId, secretAccessKey }: StoreToken, transport: Transport, pagesRetry: boolean, etags: Readonly<Record<string, string>> | null): string =>
+  const goferOptions = (ref: WorkspaceRef, own: string, { accessKeyId, secretAccessKey }: StoreToken, transport: Transport, pagesRetry: boolean, etags: Readonly<Record<string, string>> | null, compressed: ReturnType<typeof compressedPagesOf>, servedFile: string | null): string =>
     JSON.stringify({
       ...(transport === "socket" && storeProxy.socket !== null ? { endpoint: STORE_SOCKET_ENDPOINT, socket: storeProxy.socket } : { endpoint: storeProxy.endpoint }),
       region: storeProxy.region,
@@ -2648,9 +3094,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       layers_prefix: `${prefixOf(ref)}/${LAYERS_DIR}/`,
       addressing: "path",
       credentials: { access_key_id: accessKeyId, secret_access_key: secretAccessKey },
+      ...(servedFile === null ? {} : { served_file: servedFile }),
       read_parallel: GOFER_READ_PARALLEL,
       ...(pagesRetry ? { pages_retry: "while-running" } : {}),
       ...(etags === null ? {} : { etags }),
+      ...(Object.keys(compressed).length === 0 ? {} : { compressed_pages: compressed }),
     });
 
   /**
@@ -2660,7 +3108,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * signs anew as long as it follows its reads (./gofer-reads.ts), the gofer holding no
    * credentials; the bytes of pages it read counted in `servedFile`, where given (served_file).
    */
-  const goferUrlOptions = (ref: WorkspaceRef, own: string, urlsFile: string, servedFile: string | null, pagesRetry: boolean, etags: Readonly<Record<string, string>> | null): string =>
+  const goferUrlOptions = (ref: WorkspaceRef, own: string, urlsFile: string, servedFile: string | null, pagesRetry: boolean, etags: Readonly<Record<string, string>> | null, compressed: ReturnType<typeof compressedPagesOf>): string =>
     JSON.stringify({
       bucket: storeProxy.bucket,
       object_prefix: `${prefixOf(ref)}/${LAYERS_DIR}/${own}/`,
@@ -2670,15 +3118,16 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       read_parallel: GOFER_READ_PARALLEL,
       ...(pagesRetry ? { pages_retry: "while-running" } : {}),
       ...(etags === null ? {} : { etags }),
+      ...(Object.keys(compressed).length === 0 ? {} : { compressed_pages: compressed }),
     });
 
   /**
-   * The object of each file of `manifest`'s images that its restore reads (filesRead), by the
-   * path its gofer serves it at: its own image's by their own, its layers' under
-   * `layers/<digest>/`, as runsc names a layer's files.
+   * The object of each file of `manifest`'s images that its restore reads (filesRead), its
+   * stored form's where the bucket keeps that (objectOf), by the path its gofer serves it at: its
+   * own image's by their own, its layers' under `layers/<digest>/`, as runsc names a layer's files.
    */
   const objectsRead = (ref: WorkspaceRef, manifest: Manifest): Record<string, string> =>
-    Object.fromEntries(manifest.layers.flatMap((layer, index) => filesRead(layer, index === 0).map(({ path }) => [index === 0 ? path : `${LAYERS_DIR}/${layer.digest}/${path}`, layerKey(ref, layer.digest, path)] as const)));
+    Object.fromEntries(manifest.layers.flatMap((layer, index) => filesRead(layer, index === 0).map((file) => [index === 0 ? file.path : `${LAYERS_DIR}/${layer.digest}/${file.path}`, objectOf(ref, layer.digest, file).key] as const)));
 
   /**
    * Removes the checkpoint gofer's options file of each snapshot prepared of the workspace,
@@ -3022,6 +3471,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
          */
         let reader: string | null = null;
         let readPath: "proxy" | "presigned" | null = null;
+        const compressed = compressedPagesOf(manifest.layers);
         let staged: ReadonlyMap<string, StagedPages> = new Map();
         if (imagePath === null && restoresByUrl(release, restoresByUrlSince)) {
           // Straight from the store, by a URL of each file it reads, signed by the agent's keys: its gofer holds none, its
@@ -3035,21 +3485,25 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           const { reader: following, urlsFile } = yield* goferReads.follow(prefixOf(ref), servedFile, objectsRead(ref, manifest)).pipe(step("alasio.node_agent.prepare.urls", ref));
           const etags = checked ? etagsOf(manifest.layers) : null;
           const pagesRetry = gofer?.pagesRetry ?? false;
-          imagePath = yield* cache.prepareRemote(environment, workspace, snapshot, GOFER_OPTIONS_FILE, goferUrlOptions(ref, own.digest, urlsFile, servedFile, pagesRetry, etags)).pipe(
+          imagePath = yield* cache.prepareRemote(environment, workspace, snapshot, GOFER_OPTIONS_FILE, goferUrlOptions(ref, own.digest, urlsFile, servedFile, pagesRetry, etags, compressed)).pipe(
             step("alasio.node_agent.prepare.gofer", ref),
           );
-          yield* expectPages(ref, snapshot, following, release, goferUrlOptions(ref, own.digest, urlsFile, null, pagesRetry, etags));
+          yield* expectPages(ref, snapshot, following, release, goferUrlOptions(ref, own.digest, urlsFile, null, pagesRetry, etags, compressed));
           reader = following;
           readPath = "presigned";
         } else if (imagePath === null) {
           // Through the socket where asked and the proxy serves one; over TCP otherwise.
           if (gofer?.transport === "socket" && storeProxy.socket === null) yield* Effect.logWarning(`the restore of ${prefixOf(ref)} asks to read the snapshots bucket through the node agent's socket, which it does not serve: it reads it over TCP`);
           const transport: Transport = gofer?.transport === "socket" && storeProxy.socket !== null ? "socket" : "tcp";
-          const token = yield* Effect.sync(() => storeProxy.mint(prefixOf(ref), `${prefixOf(ref)}/${LAYERS_DIR}/`, transport)).pipe(step("alasio.node_agent.prepare.token", ref));
+          // Of pages files the bucket keeps compressed, whose bytes the proxy carries stored, the gofer counts the pages it
+          // read, decoded, in a file of this restore's own, which the proxy counts them by.
+          const servedFile = Object.keys(compressed).length === 0 ? null : join(cache.remote(environment, workspace, snapshot), `${SERVED_FILE}-${randomBytes(8).toString("hex")}`);
+          const token = yield* Effect.sync(() => storeProxy.mint(prefixOf(ref), `${prefixOf(ref)}/${LAYERS_DIR}/`, transport, servedFile)).pipe(step("alasio.node_agent.prepare.token", ref));
           if (token === null) return yield* new AgentStopping({ environment, workspace });
-          const options = goferOptions(ref, own.digest, token, transport, gofer?.pagesRetry ?? false, checked ? etagsOf(manifest.layers) : null);
-          imagePath = yield* cache.prepareRemote(environment, workspace, snapshot, GOFER_OPTIONS_FILE, options).pipe(
-            Effect.tap(() => expectPages(ref, snapshot, token.accessKeyId, release, options)),
+          const etags = checked ? etagsOf(manifest.layers) : null;
+          const pagesRetry = gofer?.pagesRetry ?? false;
+          imagePath = yield* cache.prepareRemote(environment, workspace, snapshot, GOFER_OPTIONS_FILE, goferOptions(ref, own.digest, token, transport, pagesRetry, etags, compressed, servedFile)).pipe(
+            Effect.tap(() => expectPages(ref, snapshot, token.accessKeyId, release, goferOptions(ref, own.digest, token, transport, pagesRetry, etags, compressed, null))),
             step("alasio.node_agent.prepare.gofer", ref),
           );
           reader = token.accessKeyId;

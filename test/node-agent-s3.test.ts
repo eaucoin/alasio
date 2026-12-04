@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -514,6 +514,105 @@ test("a file put once it is ready sends each part, or the whole of one put whole
     await whole;
     assert.equal(parts("main/fs-abc/s1/small.img"), 1);
     assert.deepEqual(ends, [1000]);
+  } finally {
+    await s3.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a file put as it is written sends each part once the file holds it and a byte past it, its last once the file is whole, a file ending on a part's end in no more parts, and a file whole within a part in one; one whose writing fails is not put, its upload aborted", async () => {
+  const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
+  const directory = mkdtempSync(join(tmpdir(), "alasio-node-agent-s3-"));
+  try {
+    const bucket = makeS3Bucket({ endpoint: s3.endpoint, region: "us-east-1", bucket: "snapshots", ...CREDENTIALS, partBytes: 1000, parallel: 2 });
+    const content = Buffer.from(Array.from({ length: 3200 }, (_, index) => index % 251));
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+    const parts = (key: string) => s3.requests.filter((request) => request.startsWith(`PUT ${key}`)).length;
+    /** A file the test writes as it goes: `reached` as its writer says it (S3Bucket putWritten). */
+    const writing = (name: string) => {
+      const path = join(directory, name);
+      writeFileSync(path, "");
+      let written = 0;
+      let whole: number | null = null;
+      let failed: Error | null = null;
+      let waiting: { readonly end: number; readonly resolve: (size: number | null) => void; readonly reject: (cause: Error) => void }[] = [];
+      const settle = () => {
+        const due = waiting.filter(({ end }) => failed !== null || whole !== null || end <= written);
+        waiting = waiting.filter((each) => !due.includes(each));
+        for (const { end, resolve, reject } of due) {
+          if (failed !== null) reject(failed);
+          else resolve(whole !== null && whole < end ? whole : null);
+        }
+      };
+      return {
+        path,
+        reached: (end: number) => new Promise<number | null>((resolve, reject) => (waiting.push({ end, resolve, reject }), settle())),
+        write: (to: number) => {
+          appendFileSync(path, content.subarray(written, to));
+          written = to;
+          settle();
+        },
+        end: () => {
+          whole = written;
+          settle();
+        },
+        fail: () => {
+          failed = new Error("its writing failed");
+          settle();
+        },
+      };
+    };
+
+    const grows = writing("pages.img.lz4");
+    const putting = Effect.runPromise(bucket.putWritten("main/fs-abc/s1/pages.img.lz4", grows.path, grows.reached));
+    await settled();
+    // A part and no byte past it: not yet known to be more than one part.
+    grows.write(1000);
+    await settled();
+    assert.equal(s3.requests.filter((request) => request.includes("pages.img.lz4")).length, 0);
+    grows.write(1500);
+    await settled();
+    // Its first part, and its second waiting for a byte past its own end.
+    assert.equal(parts("main/fs-abc/s1/pages.img.lz4"), 1);
+    grows.write(3200);
+    await settled();
+    assert.equal(parts("main/fs-abc/s1/pages.img.lz4"), 3);
+    // Its last once it is whole, and no part past it.
+    grows.end();
+    await putting;
+    assert.equal(parts("main/fs-abc/s1/pages.img.lz4"), 4);
+    assert.deepEqual(s3.objects.get("main/fs-abc/s1/pages.img.lz4"), content);
+
+    // Ending on a part's end: no part past it.
+    const even = writing("even.img.lz4");
+    const evenly = Effect.runPromise(bucket.putWritten("main/fs-abc/s1/even.img.lz4", even.path, even.reached));
+    even.write(2000);
+    await settled();
+    assert.equal(parts("main/fs-abc/s1/even.img.lz4"), 1);
+    even.end();
+    await evenly;
+    assert.equal(parts("main/fs-abc/s1/even.img.lz4"), 2);
+    assert.deepEqual(s3.objects.get("main/fs-abc/s1/even.img.lz4"), content.subarray(0, 2000));
+
+    const small = writing("small.img.lz4");
+    const whole = Effect.runPromise(bucket.putWritten("main/fs-abc/s1/small.img.lz4", small.path, small.reached));
+    small.write(800);
+    await settled();
+    assert.equal(parts("main/fs-abc/s1/small.img.lz4"), 0);
+    small.end();
+    await whole;
+    assert.equal(parts("main/fs-abc/s1/small.img.lz4"), 1);
+    assert.deepEqual(s3.objects.get("main/fs-abc/s1/small.img.lz4"), content.subarray(0, 800));
+
+    const fails = writing("failed.img.lz4");
+    const failing = Effect.runPromiseExit(bucket.putWritten("main/fs-abc/s1/failed.img.lz4", fails.path, fails.reached));
+    fails.write(2500);
+    await settled();
+    fails.fail();
+    const exit = await failing;
+    assert.ok(Exit.isFailure(exit) && /its writing failed/u.test(String(exit.cause)), String(exit));
+    assert.equal(s3.objects.has("main/fs-abc/s1/failed.img.lz4"), false);
+    assert.ok(s3.requests.some((request) => request.startsWith("DELETE main/fs-abc/s1/failed.img.lz4")), "its upload was not aborted");
   } finally {
     await s3.close();
     rmSync(directory, { recursive: true, force: true });

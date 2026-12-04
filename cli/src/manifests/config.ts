@@ -18,6 +18,7 @@ import { POOLS, restorePodName } from "../../../src/gateway/names.ts";
 import { BAYMA_CONTAINER, BAYMA_STOP_SECONDS, SOCKET_PATH_MAX, standbyContainerSocket } from "../../../src/kube/sandbox-shape.ts";
 import { LOADING_STALL_LEAST_SECONDS, LOADING_STALL_MOST_SECONDS, LOADING_STALL_SECONDS, NODE_AGENT_MEMORY_FLOOR } from "../../../src/node-agent/names.ts";
 import { IMAGES } from "../release.ts";
+import NODE_PINS_JSON from "../../../cluster/node/pins.json" with { type: "json" };
 
 /** The install configuration is not what alasio installs from; the message says which key and why. */
 export class InstallConfigError extends Schema.TaggedError<InstallConfigError>()("InstallConfigError", {
@@ -368,6 +369,24 @@ const Snapshots = Schema.Struct({
    * has shown a restore read the store across them.
    */
   restoreReads: defaulted(Schema.Literals(["proxy", "presigned"]), "proxy"),
+  /**
+   * How the snapshots bucket keeps each image's pages file, the bulk of a snapshot: `none`, as it
+   * is; or `lz4`, under a gVisor release whose restores read it so, compressed, as a seekable file
+   * of LZ4 blocks, each of 256 KiB of pages compressed alone, of which a restore reads the blocks
+   * that hold what it reads, decoded by its checkpoint gofer. Heaps like sessions', as the
+   * benchmark's runtimes make them, are kept some 2 to 3 times smaller, so a restore from the
+   * bucket fetches, and the store and a save's upload carry, that many times fewer bytes; the node
+   * agent compresses each save's pages as it hashes them, at the lowest priority, and each
+   * restore's checkpoint gofer decodes them in its sandbox. The node's cache keeps them as they
+   * are. `none` unless said; `lz4` refused while no gVisor release alasio pins restores from
+   * pages kept so.
+   */
+  pagesCompression: defaulted(
+    Schema.Literals(["none", "lz4"]).check(
+      Schema.makeFilter((form) => form === "none" || NODE_PINS_JSON.gvisor.restoresCompressedPagesSince !== "" || "cannot be lz4: no gVisor release alasio pins restores from pages kept compressed"),
+    ),
+    "none",
+  ),
   /**
    * The node agent, which takes snapshots on its node and prepares them there. Its memory
    * request is its own, as measured (NODE_AGENT_OWN_BYTES, src/node-agent/names.ts); its

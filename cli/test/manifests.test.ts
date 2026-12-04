@@ -252,6 +252,7 @@ describe("configuration", () => {
       deltaAfterColdRestore: true,
       restoreWritesCache: false,
       restoreReads: "proxy",
+      pagesCompression: "none",
       nodeAgent: { resources: { requests: { cpu: "250m", memory: "160Mi" }, limits: { memory: "512Mi" } } },
     });
   });
@@ -2718,7 +2719,7 @@ describe("node agents", () => {
     assert.deepEqual(features?.volumeMounts, container?.volumeMounts?.filter(({ name }) => name !== "snapshots"));
   });
 
-  test("take their bucket from its Secret whole, alasio's token from theirs, their node's name and their pod's address, their cache's budget in bytes, the gVisor release their node's runtime starts sandboxes with, the first that restores from the bucket, the first that bounds a save's wait for pages still loading, the first that writes a checkpoint's summary, the first that checks a restore's files in the bucket itself, the first that writes a restore's pages through to the cache where the config says so, how long a resumed restore may read it through them, how long a release's save of a sandbox whose restore reads it still may see no byte of it served, whether a checkpoint uploads its image in one pass, and workspace storage's metadata engine", () => {
+  test("take their bucket from its Secret whole, alasio's token from theirs, their node's name and their pod's address, their cache's budget in bytes, the gVisor release their node's runtime starts sandboxes with, the first that restores from the bucket, the first that bounds a save's wait for pages still loading, the first that writes a checkpoint's summary, the first that checks a restore's files in the bucket itself, the first that writes a restore's pages through to the cache where the config says so, the first whose snapshots' pages the bucket keeps compressed where the config says so, how long a resumed restore may read it through them, how long a release's save of a sandbox whose restore reads it still may see no byte of it served, whether a checkpoint uploads its image in one pass, and workspace storage's metadata engine", () => {
     const container = (file: Record<string, unknown> = {}) => agentOf(install(file)).spec?.template.spec?.containers[0];
     const env = (file: Record<string, unknown> = {}) => Object.fromEntries((container(file)?.env ?? []).map(({ name, value, valueFrom }) => [name, value ?? valueFrom]));
     assert.deepEqual(container()?.envFrom, [{ secretRef: { name: "alasio-snapshots" } }]);
@@ -2737,6 +2738,7 @@ describe("node agents", () => {
       // None unless the config says so.
       ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE: "",
       ALASIO_GVISOR_RESTORES_BY_URL_SINCE: "",
+      ALASIO_GVISOR_COMPRESSES_PAGES_SINCE: "",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",
@@ -2760,6 +2762,15 @@ describe("node agents", () => {
     // A restore's pages written through to the node's cache from the release that can, where the config says so alone.
     assert.equal(env({ sessions: { snapshots: { restoreWritesCache: true } } })["ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE"], "20261102.0-eaucoin.11");
     assert.equal(env({ sessions: { snapshots: { restoreWritesCache: false } } })["ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE"], "");
+    // Snapshots' pages kept compressed in the bucket from the release whose restores read them so, where the config says so
+    // alone, and refused while alasio pins none that does.
+    if (NODE_PINS.gvisor.restoresCompressedPagesSince === "") {
+      const decoded = decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } }, sessions: { snapshots: { pagesCompression: "lz4" } } });
+      assert.ok(Result.isFailure(decoded) && decoded.failure.message.includes("cannot be lz4: no gVisor release alasio pins restores from pages kept compressed"), Result.isFailure(decoded) ? decoded.failure.message : "taken");
+    } else {
+      assert.equal(env({ sessions: { snapshots: { pagesCompression: "lz4" } } })["ALASIO_GVISOR_COMPRESSES_PAGES_SINCE"], NODE_PINS.gvisor.restoresCompressedPagesSince);
+    }
+    assert.equal(env({ sessions: { snapshots: { pagesCompression: "none" } } })["ALASIO_GVISOR_COMPRESSES_PAGES_SINCE"], "");
     // A restore read straight from the store by URLs from the release that can, where the config says so alone, its node
     // admitted to the bundled store by the policy it is given; an operator's store admits its readers itself.
     const presigned = env({ sessions: { snapshots: { restoreReads: "presigned" } } });

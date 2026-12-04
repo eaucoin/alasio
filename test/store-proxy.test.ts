@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -618,6 +619,45 @@ test("how far a restore has read through the proxy is said while it reads, by it
       proxy.revoke("main/fs-abc");
       assert.equal(proxy.readingOf("main/fs-abc"), null);
     }), { quietMs: 100 }));
+
+test("a restore whose gofer counts the bytes of pages it read, decoded, as of pages files the bucket keeps compressed, is followed by that count, not the proxy's of what it carries: how far it has read, when it is done reading, and what a drain waits on; one taken back by a proxy that starts again too", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "alasio-store-proxy-served-"));
+  const servedFile = join(directory, "served");
+  const tokensFile = join(directory, "tokens.json");
+  try {
+    await withProxy(({ proxy, s3 }) =>
+      Effect.gen(function*() {
+        s3.objects.set(`${KEY}.lz4`, Buffer.alloc(1000, 1));
+        const token = proxy.mint("main/fs-abc", PREFIX, "tcp", servedFile);
+        assert.ok(token);
+        proxy.resumed("main/fs-abc", 60_000);
+        proxy.expect(token.accessKeyId, 4096);
+        // The stored form carried whole: as the proxy counts it, nothing of the pages yet.
+        assert.equal(refusal(yield* Effect.promise(() => ask(proxy.endpoint, `/snapshots/${KEY}.lz4`, { token }))), "200 ");
+        yield* sleep(50);
+        assert.deepEqual(proxy.readingOf("main/fs-abc"), { served: 0, expected: 4096 });
+        assert.equal(proxy.reading(), 1);
+        // As the gofer counts them, decoded.
+        writeFileSync(servedFile, "3072 2\n");
+        assert.deepEqual(proxy.readingOf("main/fs-abc"), { served: 3072, expected: 4096 });
+        assert.equal(proxy.reading(), 1);
+        writeFileSync(servedFile, "4096 3\n");
+        assert.equal(proxy.reading(), 0);
+        assert.equal(proxy.readingOf("main/fs-abc"), null);
+        yield* proxy.readsDone(token.accessKeyId).pipe(Effect.timeout("2 seconds"));
+        // Taken back by a proxy that starts again, still followed by the gofer's count.
+        writeFileSync(servedFile, "1024 1\n");
+      }), { tokensFile, quietMs: 100 });
+    await withProxy(({ proxy }) =>
+      Effect.gen(function*() {
+        const [accessKeyId = ""] = (JSON.parse(readFileSync(tokensFile, "utf8")) as { readonly tokens: readonly { readonly accessKeyId: string }[] }).tokens.map((each) => each.accessKeyId);
+        proxy.expect(accessKeyId, 4096);
+        assert.deepEqual(proxy.readingOf("main/fs-abc"), { served: 1024, expected: 4096 });
+      }), { tokensFile, quietMs: 100 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("how far a restore has read counts the bytes of a pages file as they are handed its gofer, before its answer ends, so that a slow read shows as it goes", () =>
   withProxy(({ proxy, s3 }) =>

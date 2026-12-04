@@ -16,8 +16,9 @@ import { Effect, Layer, Logger } from "effect";
 
 import { containerdFiles } from "../src/cluster/k3s.ts";
 import { Machine } from "../src/cluster/machine.ts";
-import { type Artifact, ConfigureNode, downloads, InstallGvisor, InstallStargz, nodeFiles, type NodeStep, performNodeStep, RemoveGvisor } from "../src/cluster/node.ts";
+import { type Artifact, ConfigureNode, downloads, gvisorReleases, InstallGvisor, InstallStargz, NODE_PINS, nodeFiles, type NodeStep, performNodeStep, RemoveGvisor } from "../src/cluster/node.ts";
 import { FUSE_MANAGER_SOCKET, FUSE_MANAGER_STORE, STARGZ_ROOT, STARGZ_SOCKET, stargzConfig } from "../src/cluster/stargz.ts";
+import { releaseAtOrPast } from "../../src/node-agent/names.ts";
 import { FakeMachine } from "./support/fake-machine.ts";
 import { type FakeReleases, fakeReleases } from "./support/fake-releases.ts";
 
@@ -262,4 +263,12 @@ test("an archive changed since it was downloaded is refused as root, and nothing
   assert.match(await perform(InstallGvisor.make({ release: "20990101.0", archive })) ?? "", /^https:\/\/github\.com\/eaucoin\/gvisor\/.* is not what alasio pins: its sha512 is /u);
   assert.equal(machine.has("/usr/local/lib/alasio"), false);
   assert.equal(machine.has("/etc/rancher/k3s/alasio.json"), false);
+});
+
+test("every first gVisor release the pins name as doing something is none, or one alasio pins, or one before them: never one it does not ship yet", () => {
+  const [newest = ""] = gvisorReleases(NODE_PINS);
+  for (const [name, since] of Object.entries(NODE_PINS.gvisor)) {
+    if (!name.endsWith("Since") || typeof since !== "string") continue;
+    assert.ok(since === "" || releaseAtOrPast(newest, since), `gvisor.${name} names ${since}, a release past ${newest}, the newest alasio pins`);
+  }
 });

@@ -1517,7 +1517,7 @@ test("a restore whose sandbox kubelet could not make for what may pass, runsc fa
   await spent(recorded.asked, "node-a", snapshot);
 });
 
-test("what runsc says of a restore whose snapshot is not as it was taken is told from what may pass, in its words: each file it reads missing or replaced, malformed metadata, another layer's, a state file failing its check, a file failing validation; not a read that failed, nor a bare stale handle", () => {
+test("what runsc says of a restore whose snapshot is not as it was taken is told from what may pass, in its words: each file it reads missing or replaced, a compressed pages file not as it was stored, malformed metadata, another layer's, a state file failing its check, a file failing validation; not a read that failed, nor a bare stale handle", () => {
   const layer = "c".repeat(64);
   // As kubelet says it of a sandbox it could not make, runsc's words after it.
   const event = (said: string) =>
@@ -1530,6 +1530,9 @@ test("what runsc says of a restore whose snapshot is not as it was taken is told
     `layer 1 (${layer}): reading layers/${layer}/pages_meta.img: failed to read pages metadata header: no such file or directory`,
     "layer 0: pages.img: reading its last byte, at 54628351: stale file handle",
     `layer 2: layers/${layer}/pages.img: reading its last byte, at 4095: no such file or directory`,
+    // A pages file the bucket keeps compressed whose frames, or seek table, are not as they were stored.
+    "layer 0: pages.img: reading its last byte, at 54628351: bad message",
+    `layer 2: layers/${layer}/pages.img: reading its last byte, at 4095: bad message`,
     "creating statefile reader: statefile.NewReader failed: stale file handle",
     "creating statefile reader: statefile.NewReader failed: no such file or directory",
     "creating statefile reader: statefile.NewReader failed: bad magic header",

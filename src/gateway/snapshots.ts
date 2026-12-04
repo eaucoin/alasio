@@ -193,7 +193,9 @@ const NOT_AS_PUT = "(?:stale file handle|no such file or directory)";
  * it holds none (runsc/checkpointgofer/s3/errors.go):
  * - the pages metadata of the image or of a layer, missing or replaced, as runsc reads it
  *   (runsc/boot/controller.go readImage, checkpointimage.ReadMetadata);
- * - a pages file, missing, shorter or replaced, as runsc reads its last byte (checkPagesFile);
+ * - a pages file, missing, shorter or replaced, as runsc reads its last byte (checkPagesFile), or,
+ *   of one the bucket keeps compressed, whose seek table or frames are not as they were stored,
+ *   which the gofer answers `bad message` (runsc/checkpointgofer/s3/seekable.go);
  * - the state file, missing, replaced or not one (pkg/sentry/state NewStatefileReader,
  *   pkg/state/statefile);
  * - pages metadata that is malformed or inconsistent (checkpointimage.ErrFormat);
@@ -208,7 +210,7 @@ const NOT_AS_PUT = "(?:stale file handle|no such file or directory)";
 export const SNAPSHOT_NOT_AS_TAKEN = new RegExp(
   [
     `reading ${IMAGE_FILE("pages_meta.img")}: failed to read pages metadata (?:header|body|trailer): ${NOT_AS_PUT}`,
-    `${IMAGE_FILE("pages.img")}: reading its last byte, at \\d+: ${NOT_AS_PUT}`,
+    `${IMAGE_FILE("pages.img")}: reading its last byte, at \\d+: (?:${NOT_AS_PUT}|bad message)`,
     `statefile\\.NewReader failed: (?:${NOT_AS_PUT}|bad magic header|metadata length invalid|metadata contains invalid compression flag value)`,
     "invalid checkpoint pages metadata",
     `layer \\d+: layers/[0-9a-f]{64}/pages_meta\\.img has digest`,

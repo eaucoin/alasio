@@ -202,6 +202,13 @@ export interface S3Bucket {
    * yields to another waits, or as an upload waits for what reads the file before it.
    */
   readonly putFile: (key: string, path: string, ready?: (end: number) => Promise<void>) => Effect.Effect<string, S3Error>;
+  /**
+   * Puts the file at `path` as the object `key` as it is written, streamed: the ETag the bucket answered. `reached(end)`
+   * resolves once the file holds `end` bytes and may hold more (null), or once it is written whole, to its size, where it
+   * holds fewer; it rejects as its writing fails, and the upload with it. A file whole within a part is put in one; a
+   * larger one as a multipart upload, each part sent once the file holds it, the last once the file is whole.
+   */
+  readonly putWritten: (key: string, path: string, reached: (end: number) => Promise<number | null>) => Effect.Effect<string, S3Error>;
   /** Writes the object `key`, of `bytes`, to the file at `path`, streamed: its size and SHA-256. */
   readonly getFile: (key: string, path: string, bytes: number) => Effect.Effect<Received, S3Error>;
   /** Puts `value` as the object `key`, as JSON. */
@@ -468,23 +475,25 @@ function limiter(count: number): <A>(work: () => Promise<A>) => Promise<A> {
 }
 
 /**
- * Runs `work` for each of `count` items, by its index, `parallel` at a time, in order. The
- * first that fails stops the rest: none starts after it, and each running is aborted
- * through the signal it is given, as `signal` aborts them all; so what they hold, the
+ * Runs `work` for each of `count` items, by its index, `parallel` at a time, in order; of
+ * an unbounded count, until one says there is no item of its index (false), none starting
+ * after it. The first that fails stops the rest: none starts after it, and each running is
+ * aborted through the signal it is given, as `signal` aborts them all; so what they hold, the
  * budget of gets among it, is let go of. Fails with that first failure, once each has ended.
  */
-async function eachInParallel(count: number, parallel: number, signal: AbortSignal, work: (index: number, signal: AbortSignal) => Promise<void>): Promise<void> {
+async function eachInParallel(count: number, parallel: number, signal: AbortSignal, work: (index: number, signal: AbortSignal) => Promise<void | false>): Promise<void> {
   const controller = new AbortController();
   const aborted = () => controller.abort(signal.reason);
   signal.addEventListener("abort", aborted, { once: true });
   let next = 0;
+  let past = false;
   const failed: { first: { readonly cause: unknown } | null } = { first: null };
   try {
     await Promise.all(Array.from({ length: Math.min(parallel, count) }, async () => {
-      while (next < count && failed.first === null) {
+      while (next < count && !past && failed.first === null) {
         const index = next++;
         try {
-          await work(index, controller.signal);
+          if ((await work(index, controller.signal)) === false) past = true;
         } catch (cause) {
           if (failed.first === null) {
             failed.first = { cause };
@@ -688,21 +697,25 @@ export function makeS3Bucket(options: S3Options): S3Bucket {
    * Puts the object `key` in `count` parts, each sent by `part(number, query, signal)`
    * (its number from 1, the query that names it, and what aborts it) and answering its
    * ETag, `parallel` at a time; aborted if any fails, the parts still being sent with it.
-   * The ETag of the object the parts make.
+   * Of an unbounded count, the parts are those up to the first that `part` says there is
+   * none of (null). The ETag of the object the parts make.
    */
   const multipart = async (
     key: string,
     count: number,
-    part: (number: number, query: Readonly<Record<string, string>>, signal: AbortSignal) => Promise<string>,
+    part: (number: number, query: Readonly<Record<string, string>>, signal: AbortSignal) => Promise<string | null>,
     signal: AbortSignal,
   ): Promise<string> => {
     const created = await bodyText(await succeeded(await call("POST", key, { query: { uploads: "" } }, signal)), Number.POSITIVE_INFINITY);
     const [uploadId] = elements(created, "UploadId");
     if (!uploadId) throw new Error("it began no multipart upload");
     try {
-      const etags = new Array<string>(count);
+      const etags: string[] = [];
       await eachInParallel(count, parallel, signal, async (index, partSignal) => {
-        etags[index] = await part(index + 1, { partNumber: String(index + 1), uploadId }, partSignal);
+        const etag = await part(index + 1, { partNumber: String(index + 1), uploadId }, partSignal);
+        if (etag === null) return false;
+        etags[index] = etag;
+        return undefined;
       });
       const parts = etags.map((etag, index) => `<Part><PartNumber>${index + 1}</PartNumber><ETag>${escapeXml(etag)}</ETag></Part>`).join("");
       const bytes = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`);
@@ -771,6 +784,30 @@ export function makeS3Bucket(options: S3Options): S3Bucket {
         return multipart(key, parts.length, async (number, query, partSignal) => {
           const { start, length } = parts[number - 1] ?? { start: 0, length: 0 };
           await ready?.(start + length);
+          const response = await succeeded(await call("PUT", key, { query, body: { file: path, size: length, start } }, partSignal));
+          await bodyText(response, 0);
+          const etag = response.headers.etag;
+          if (!etag) throw new Error(`its part ${number} was answered with no ETag`);
+          return etag;
+        }, signal);
+      }),
+
+    putWritten: (key, path, reached) =>
+      attempt("upload", key, async (signal) => {
+        const whole = await reached(partBytes + 1);
+        if (whole !== null) {
+          const response = await succeeded(await call("PUT", key, { body: { file: path, size: whole } }, signal));
+          await bodyText(response, 0);
+          const etag = response.headers.etag;
+          if (!etag) throw new Error("it was answered with no ETag");
+          return etag;
+        }
+        return multipart(key, Number.POSITIVE_INFINITY, async (number, query, partSignal) => {
+          const start = (number - 1) * partBytes;
+          // Whether the file holds a byte past this part says whether it is the last.
+          const size = await reached(start + partBytes + 1);
+          const length = size === null ? partBytes : Math.min(partBytes, size - start);
+          if (length <= 0) return null;
           const response = await succeeded(await call("PUT", key, { query, body: { file: path, size: length, start } }, partSignal));
           await bodyText(response, 0);
           const etag = response.headers.etag;

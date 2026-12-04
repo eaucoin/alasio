@@ -75,7 +75,7 @@ export function restoresFromBucket(release: string, since: string): boolean {
  * Whether gVisor's `release` is the fork's `since` or one past it, by its base's date and
  * patch, then its own number; never where either names no release of the fork's.
  */
-function releaseAtOrPast(release: string, since: string): boolean {
+export function releaseAtOrPast(release: string, since: string): boolean {
   const parts = (named: string) => {
     const matched = /^(\d{8})\.(\d+)-eaucoin\.(\d+)$/u.exec(named);
     return matched ? matched.slice(1).map(Number) : null;
@@ -429,6 +429,23 @@ export const restoresWithPagesCache = (release: string, since: string): boolean 
 
 /** The variable that gives the node agent the first gVisor release that writes a restore's pages files through to the node's cache (restoresWithPagesCache). */
 export const RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE = "ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE";
+
+/**
+ * Whether a node agent keeps the pages file of each image it uploads of a sandbox of gVisor's
+ * `release` compressed in the bucket, as its stored form (./agent.ts STORED_SUFFIX): under a
+ * release whose checkpoint gofer restores from it, told each such file's codec and sizes (s3 options'
+ * `compressed_pages`), reading the frames that hold each range a restore reads and decoding them,
+ * and counting what it delivers, decoded, in its served file. One at or past `since`, the first
+ * release that does, as cluster/node/pins.json says it (gvisor.restoresCompressedPagesSince),
+ * where the installation keeps pages so (sessions.snapshots.pagesCompression "lz4") and gives
+ * the node agent it (COMPRESSES_PAGES_SINCE_VARIABLE); none where `since` names none. A snapshot
+ * of a release before it is never kept so, as its gofer refuses the option, and its runsc would
+ * find no pages file.
+ */
+export const compressesPages = (release: string, since: string): boolean => releaseAtOrPast(release, since);
+
+/** The variable that gives the node agent the first gVisor release whose snapshots it keeps the pages of compressed (compressesPages). */
+export const COMPRESSES_PAGES_SINCE_VARIABLE = "ALASIO_GVISOR_COMPRESSES_PAGES_SINCE";
 
 /**
  * Whether gVisor's `release` reads a restore's files from the bucket by URLs presigned for each

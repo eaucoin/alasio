@@ -192,6 +192,15 @@ export interface SnapshotCache {
   /** Removes the image staged as `name`, as a save that failed left it. */
   readonly unstage: (environment: string, workspace: string, name: string) => Effect.Effect<void, CacheError>;
   /**
+   * A directory of its own, emptied first, where an upload named `nonce` writes the stored forms of
+   * the files of the workspace's image `digest` that the bucket keeps compressed (./agent.ts
+   * STORED_SUFFIX), for as long as it uploads them: removed by unstageStored, or as the cache cleans
+   * up, as one an agent that stopped left. It counts in no image.
+   */
+  readonly stageStored: (environment: string, workspace: string, digest: string, nonce: string) => Effect.Effect<string, CacheError>;
+  /** Removes the directory stageStored made for the upload `nonce` of the image `digest`. */
+  readonly unstageStored: (environment: string, workspace: string, digest: string, nonce: string) => Effect.Effect<void, CacheError>;
+  /**
    * Moves the image staged as `name` where an image of `digest` is, the workspace used now; one
    * there already is kept, the staged one removed: whether it moved the staged one. The pages
    * metadata kept of it apart (keepParent) is removed, as the image's own is there.
@@ -320,6 +329,9 @@ function checked(environment: string, workspace: string, snapshot: string | null
 
 /** The directory an image is written in until it is whole. */
 const staged = (name: string): string => `.${name}`;
+
+/** The directory an upload named `nonce` writes the stored forms of the image `digest`'s files in (stageStored). */
+const stagedStored = (digest: string, nonce: string): string => `.stored-${digest}-${nonce}`;
 
 /** The directory a restore named `nonce` stages the pages file of the image `digest` of the snapshot in (stagePages). */
 const stagedPages = (snapshot: string, nonce: string, digest: string): string => `.pages-${snapshot}-${nonce}-${digest}`;
@@ -476,6 +488,22 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
     unstage: (environment, workspace, name) => {
       checked(environment, workspace, name);
       return attempt(() => rm(join(workspaceDir(environment, workspace), LAYERS_DIR, staged(name)), { recursive: true, force: true }));
+    },
+
+    stageStored: (environment, workspace, digest, nonce) => {
+      checked(environment, workspace, null, [digest]);
+      if (!STAGING_NONCE.test(nonce)) throw new Error(`the snapshot cache stages no stored forms as ${JSON.stringify(nonce)}`);
+      const directory = join(workspaceDir(environment, workspace), LAYERS_DIR, stagedStored(digest, nonce));
+      return attempt(async () => {
+        await rm(directory, { recursive: true, force: true });
+        await mkdir(directory, { recursive: true });
+      }).pipe(Effect.as(directory));
+    },
+
+    unstageStored: (environment, workspace, digest, nonce) => {
+      checked(environment, workspace, null, [digest]);
+      if (!STAGING_NONCE.test(nonce)) throw new Error(`the snapshot cache stages no stored forms as ${JSON.stringify(nonce)}`);
+      return attempt(() => rm(join(workspaceDir(environment, workspace), LAYERS_DIR, stagedStored(digest, nonce)), { recursive: true, force: true }));
     },
 
     commit: (environment, workspace, name, digest) => {

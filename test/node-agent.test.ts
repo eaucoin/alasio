@@ -17,6 +17,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
+import { crc32 } from "node:zlib";
 
 import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -24,6 +25,7 @@ import { Cause, ConfigProvider, Deferred, type Duration, Effect, Exit, Fiber, La
 import { TestClock } from "effect/testing";
 
 // First: alasio's modules create their metrics as they load.
+import { LZ4_REFERENCE, lz4Decoded } from "./support/lz4.ts";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, descendsFrom, ended, endedLater, endedNamed, endedSpan } from "./support/spans.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
@@ -35,6 +37,8 @@ import {
   COLLECT_GRACE_MS,
   COMPACTING_FILE,
   compactionDue,
+  compressAhead,
+  decodeStored,
   hashAhead,
   type Killed,
   type Layer as Image,
@@ -61,6 +65,8 @@ import {
   SnapshotOutlived,
   STATE_FILE_BYTES,
   STATE_READ_TIMEOUT_MS,
+  STORED_FRAME_BYTES,
+  STORED_SUFFIX,
   VERIFIED_FILE,
   type WorkspaceRef,
 } from "../src/node-agent/agent.ts";
@@ -295,6 +301,8 @@ interface NodeOptions {
   readonly deltaAfterColdRestore?: boolean;
   /** How long its agent's releases' uploads yield to restores reading, in ms (NodeAgentOptions releaseYieldMs): none unless given, as tests of a release's own timing ask. */
   readonly releaseYieldMs?: number;
+  /** The first release whose snapshots' pages files its agent keeps compressed in the bucket, none unless given (NodeAgentOptions compressesPagesSince). */
+  readonly compressesPagesSince?: string;
 }
 
 /**
@@ -308,7 +316,7 @@ async function withBucket(
   const root = mkdtempSync(join(tmpdir(), "alasio-node-agent-"));
   const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
   const bucket = makeS3Bucket({ endpoint: s3.endpoint, region: "us-east-1", bucket: "snapshots", ...CREDENTIALS, ...resends });
-  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores }: NodeOptions = {}) =>
+  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores, compressesPagesSince = "" }: NodeOptions = {}) =>
     Effect.gen(function*() {
       const releases = fakeReleases(join(root, name), installed);
       const cacheDir = join(root, name, "cache");
@@ -347,6 +355,7 @@ async function withBucket(
         restoresWithETagsSince,
         restoresWithPagesCacheSince,
         hooksOverSocketSince,
+        compressesPagesSince,
         ...(loadWait === undefined ? {} : { loadWait }),
         backgroundReadMs,
         ...(inspectTimeoutMs === undefined ? {} : { inspectTimeoutMs }),
@@ -550,6 +559,107 @@ test("a file is hashed ahead of its upload at the lowest priority, so that what 
     const again = hashesProcess();
     assert.ok(again !== null && again.pid !== hashing.pid, "no process of hashes made anew");
     assert.equal(again.niceness, 19);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a file compressed ahead of its upload is hashed and written as its stored form in one read of it, in the process of hashes: frames of 256 KiB, each compressed alone as an LZ4 block, then their seek table with each one's CRC-32; the stored form decodes back to the file a frame at a time, and one corrupt or cut short fails to", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "alasio-compress-ahead-"));
+  try {
+    // Two frames and a part of one, of pages much alike, as a heap's are.
+    const data = Buffer.alloc(2 * STORED_FRAME_BYTES + 5000);
+    for (let at = 0; at < data.length; at += 8) data.writeUInt32LE(Math.floor(at / 4096) % 7, at);
+    const path = join(directory, "pages.img");
+    writeFileSync(path, data);
+    const to = join(directory, `pages.img${STORED_SUFFIX}`);
+    const tableBytes = 8 + 3 * 12 + 9;
+    const reads = await Effect.runPromise(readsUnder(directory, Effect.promise(async () => {
+      const ahead = compressAhead(path, to);
+      const { sha256: hashed, stored } = await ahead.hashed;
+      assert.equal(hashed, sha256(data));
+      const file = readFileSync(to);
+      // The seek table's SHA-256 is that of the file's last seekTableBytes.
+      assert.deepEqual(stored, { codec: "lz4", bytes: file.length, sha256: sha256(file), seekTableBytes: tableBytes, seekTableSha256: sha256(file.subarray(file.length - tableBytes)) });
+      // Written whole, it holds what it holds and no more.
+      assert.equal(await ahead.reached(file.length), null);
+      assert.equal(await ahead.reached(file.length + 1), file.length);
+    })));
+    assert.deepEqual(reads, []);
+    // Its seek table, a skippable frame, then its footer: three frames, each entry with its checksum, the format's magic.
+    const file = readFileSync(to);
+    const table = file.subarray(file.length - tableBytes);
+    assert.equal(table.readUInt32LE(0), 0x184d2a5e);
+    assert.equal(table.readUInt32LE(4), 3 * 12 + 9);
+    assert.equal(table.readUInt32LE(table.length - 9), 3);
+    assert.equal(table[table.length - 5], 0x80);
+    assert.equal(table.readUInt32LE(table.length - 4), 0x8f92eab1);
+    // Each frame decodes alone, as LZ4 reads blocks, to its 256 KiB of the file, of its entry's CRC-32.
+    let at = 0;
+    for (let frame = 0; frame < 3; frame++) {
+      const stored = table.readUInt32LE(8 + 12 * frame);
+      const bytes = table.readUInt32LE(8 + 12 * frame + 4);
+      const own = data.subarray(frame * STORED_FRAME_BYTES, frame * STORED_FRAME_BYTES + bytes);
+      assert.equal(bytes, Math.min(STORED_FRAME_BYTES, data.length - frame * STORED_FRAME_BYTES));
+      assert.ok(stored < bytes / 2, `frame ${frame} is stored in ${stored} bytes of its ${bytes}`);
+      assert.deepEqual(lz4Decoded(file.subarray(at, at + stored)), own);
+      assert.equal(table.readUInt32LE(8 + 12 * frame + 8), crc32(own));
+      at += stored;
+    }
+    assert.equal(at, file.length - table.length);
+    // Decoded back, a frame at a time.
+    const back = join(directory, "back.img");
+    assert.deepEqual(await decodeStored(to, back, data.length), { bytes: data.length, sha256: sha256(data) });
+    assert.deepEqual(readFileSync(back), data);
+    // The last byte of frame 1, a literal, changed: its frame decodes, to bytes not of its CRC-32, and fails the decode.
+    const corrupt = Buffer.from(file);
+    corrupt[table.readUInt32LE(8) + table.readUInt32LE(20) - 1]! ^= 0xff;
+    writeFileSync(join(directory, "corrupt.lz4"), corrupt);
+    await assert.rejects(decodeStored(join(directory, "corrupt.lz4"), join(directory, "corrupt.img"), data.length), /its frame 1 decodes to bytes of another CRC-32/u);
+    // Cut short, it ends in no seek table.
+    writeFileSync(join(directory, "cut.lz4"), file.subarray(0, file.length - 1));
+    await assert.rejects(decodeStored(join(directory, "cut.lz4"), join(directory, "cut.img"), data.length), /it does not end in a seek table/u);
+    // A seek table whose frames hold other than the bytes before it.
+    const other = Buffer.from(file);
+    other.writeUInt32LE(table.readUInt32LE(8) + 1, file.length - table.length + 8);
+    writeFileSync(join(directory, "other.lz4"), other);
+    await assert.rejects(decodeStored(join(directory, "other.lz4"), join(directory, "other.img"), data.length), /its seek table's frames hold/u);
+    // A frame said stored in more than LZ4 takes for it, as of a writer gone wrong: refused before any frame is read.
+    const oversized = Buffer.from(file);
+    oversized.writeUInt32LE(STORED_FRAME_BYTES * 2, file.length - table.length + 8);
+    writeFileSync(join(directory, "oversized.lz4"), oversized);
+    await assert.rejects(decodeStored(join(directory, "oversized.lz4"), join(directory, "oversized.img"), data.length), /its frame 0 holds 524288 bytes stored/u);
+    // A seek table without its entries' checksums.
+    const unchecked = Buffer.from(file);
+    unchecked[file.length - 5] = 0;
+    writeFileSync(join(directory, "unchecked.lz4"), unchecked);
+    await assert.rejects(decodeStored(join(directory, "unchecked.lz4"), join(directory, "unchecked.img"), data.length), /descriptor is 0, not 128/u);
+    // Frames that hold other than the file it is of.
+    await assert.rejects(decodeStored(to, join(directory, "short.img"), data.length + 1), /hold \d+ bytes decompressed, not \d+/u);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a stored form whose frames LZ4's own compressor made decodes, and LZ4's blocks as the tests read them are the reference's", async () => {
+  const { data, block, crc32: checksum } = LZ4_REFERENCE;
+  assert.deepEqual(lz4Decoded(block), data);
+  assert.equal(crc32(data), checksum);
+  const directory = mkdtempSync(join(tmpdir(), "alasio-lz4-reference-"));
+  try {
+    const table = Buffer.alloc(8 + 12 + 9);
+    table.writeUInt32LE(0x184d2a5e, 0);
+    table.writeUInt32LE(12 + 9, 4);
+    table.writeUInt32LE(block.length, 8);
+    table.writeUInt32LE(data.length, 12);
+    table.writeUInt32LE(checksum, 16);
+    table.writeUInt32LE(1, 20);
+    table[24] = 0x80;
+    table.writeUInt32LE(0x8f92eab1, 25);
+    const stored = join(directory, `pages.img${STORED_SUFFIX}`);
+    writeFileSync(stored, Buffer.concat([block, table]));
+    assert.deepEqual(await decodeStored(stored, join(directory, "pages.img"), data.length), { bytes: data.length, sha256: sha256(data) });
+    assert.deepEqual(readFileSync(join(directory, "pages.img")), data);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -1223,6 +1333,176 @@ test("a compaction whose record beside the workspace's files cannot be written, 
       })
     )
   ).then((counted) => assert.deepEqual(counted, { "alasio.node_agent.compaction.outcome=compacted": 1 })));
+
+/** The bytes of a stored form (STORED_SUFFIX) decoded, a frame at a time, as its seek table says them. */
+const decoded = (stored: Buffer): Buffer => {
+  const frames = stored.readUInt32LE(stored.length - 9);
+  const table = stored.subarray(stored.length - (8 + 12 * frames + 9));
+  const pieces: Buffer[] = [];
+  let at = 0;
+  for (let frame = 0; frame < frames; frame++) {
+    const bytes = table.readUInt32LE(8 + 12 * frame);
+    pieces.push(lz4Decoded(stored.subarray(at, at + bytes)));
+    at += bytes;
+  }
+  return Buffer.concat(pieces);
+};
+
+test("a checkpoint under a release whose snapshots' pages the bucket keeps compressed puts its pages file as its stored form alone, hashed and compressed in one read, which its manifest says beside the file's own size and hash, the node's cache keeping the file; a restore from the bucket has its gofer read it, as its options and URLs tell it, through the proxy waited on by its quiet, as the proxy counts what the bucket holds; fetched after it, it is decoded; a copy copies it, one lost is put again so; a release before keeps the file as it is", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const layersOf = (here: Node) => join(here.cacheDir, "main", "fs-abc", "layers");
+      const taken: Manifest[] = [];
+      for (const onePassSaves of [true, false]) {
+        const taker = yield* node(`node-taker-${onePassSaves}`, { compressesPagesSince: RELEASE, onePassSaves });
+        const manifest = yield* taker.agent.checkpoint(request(onePassSaves ? "fs-abc" : "fs-two"));
+        taken.push(manifest);
+        const [image] = manifest.layers;
+        assert.ok(image);
+        const prefix = `main/${manifest.workspace}/layers/${image.digest}/`;
+        const pages = image.files.find(({ path }) => path === "pages.img");
+        assert.ok(pages);
+        // In the bucket, the stored form alone, its upload's ETag the file's; the image's other files as they are.
+        assert.deepEqual(keysOf(s3, prefix), ["checkpoint.img", "pages.img.lz4", "pages_meta.img"].map((name) => `${prefix}${name}`));
+        const stored = s3.objects.get(`${prefix}pages.img${STORED_SUFFIX}`);
+        assert.ok(stored);
+        assert.deepEqual(pages.stored, { codec: "lz4", bytes: stored.length, sha256: sha256(stored), seekTableBytes: 8 + 12 + 9, seekTableSha256: sha256(stored.subarray(stored.length - (8 + 12 + 9))) });
+        assert.equal(pages.etag, `"${md5(stored)}"`);
+        assert.ok(image.files.every((file) => file.path === "pages.img" || file.stored === undefined));
+        // The cache keeps the file, which the stored form decodes to, and nothing of what compressed it.
+        const kept = readFileSync(join(layersOf(taker).replace("fs-abc", manifest.workspace), image.digest, "pages.img"));
+        assert.deepEqual([kept.length, sha256(kept)], [pages.bytes, pages.sha256]);
+        assert.deepEqual(decoded(stored), kept);
+        assert.deepEqual(readdirSync(layersOf(taker).replace("fs-abc", manifest.workspace)).filter((name) => name.startsWith(".stored-")), []);
+      }
+      const [base] = taken;
+      assert.ok(base);
+      const [own] = base.layers;
+      assert.ok(own);
+      const pages = own.files.find(({ path }) => path === "pages.img");
+      assert.ok(pages?.stored);
+
+      // A copy copies the stored form.
+      const fork = { environment: "br-1", workspace: "fs-fork" };
+      const copied = yield* (yield* node("node-copy")).agent.copy(workspace, fork);
+      assert.deepEqual(s3.objects.get(`br-1/fs-fork/layers/${own.digest}/pages.img${STORED_SUFFIX}`), s3.objects.get(`main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`));
+      assert.equal(s3.objects.has(`br-1/fs-fork/layers/${own.digest}/pages.img`), false);
+      assert.deepEqual(copied.layers[0]?.files.find(({ path }) => path === "pages.img")?.stored, pages.stored);
+
+      // Through the proxy: its gofer reads the stored form as it is told; runsc describes no pages, as the proxy counts the bucket's bytes.
+      const there = yield* node("node-2", { onePassSaves: true, compressesPagesSince: RELEASE });
+      const asked = there.releases.calls(RELEASE).length;
+      const prepared = yield* preparing(there.agent, workspace);
+      assert.equal(prepared.source, "bucket");
+      assert.deepEqual(goferOptionsOf(prepared.imagePath).options["compressed_pages"], { "pages.img": { codec: "lz4", size: pages.bytes, stored_size: pages.stored.bytes, seek_table_bytes: pages.stored.seekTableBytes, seek_table_sha256: pages.stored.seekTableSha256 } });
+      assert.deepEqual(there.releases.calls(RELEASE).slice(asked).filter((args) => args.includes("inspect")), []);
+      yield* there.agent.spend(workspace, base.snapshot);
+      yield* there.agent.resume(resumeRequest(base.snapshot));
+      // Fetched after it, decoded: the cache holds the file as it was saved.
+      yield* fetched(there, base);
+      const fetchedPages = readFileSync(join(layersOf(there), own.digest, "pages.img"));
+      assert.deepEqual([fetchedPages.length, sha256(fetchedPages)], [pages.bytes, pages.sha256]);
+      assert.deepEqual(readdirSync(layersOf(there)).filter((name) => name.startsWith(".stored-")), []);
+
+      // By URLs: the URL of its pages file is its stored form's.
+      const byUrl = yield* node("node-3", { restoresByUrlSince: RELEASE });
+      const { options } = goferOptionsOf((yield* byUrl.agent.prepare({ ...workspace, manifest: base })).imagePath);
+      assert.deepEqual(options["compressed_pages"], { "pages.img": { codec: "lz4", size: pages.bytes, stored_size: pages.stored.bytes, seek_table_bytes: pages.stored.seekTableBytes, seek_table_sha256: pages.stored.seekTableSha256 } });
+      const urls = JSON.parse(readFileSync(options["urls_file"] as string, "utf8")) as Record<string, string>;
+      assert.equal(decodeURIComponent(new URL(urls["pages.img"] ?? "").pathname), `/snapshots/main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`);
+
+      // Lost from the bucket, it is put again from the cache as its stored form, once the next snapshot that refers to it is committed.
+      s3.objects.delete(`main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`);
+      writeFileSync(join(there.releases.dirOf(RELEASE), "delta-pages-bytes"), "4096");
+      const delta = yield* there.agent.checkpoint(request("fs-abc"));
+      assert.equal(delta.layers[1]?.digest, own.digest);
+      yield* Effect.sync(() => s3.objects.get(`main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`)).pipe(
+        Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (again) => again !== undefined }),
+        Effect.timeout("10 seconds"),
+      );
+      assert.deepEqual(decoded(s3.objects.get(`main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`) ?? Buffer.alloc(0)), fetchedPages);
+      assert.equal(s3.objects.has(`main/fs-abc/layers/${own.digest}/pages.img`), false);
+      // Its chain due, it is compacted into one image, whose pages the bucket keeps so too.
+      const compacted = yield* compactedFrom(there.agent, delta.snapshot);
+      const [into] = compacted?.layers ?? [];
+      assert.ok(into?.files.find(({ path }) => path === "pages.img")?.stored);
+      assert.deepEqual(keysOf(s3, `main/fs-abc/layers/${into.digest}/`), ["checkpoint.img", "pages.img.lz4", "pages_meta.img"].map((name) => `main/fs-abc/layers/${into.digest}/${name}`));
+
+      // Under a release before the first whose snapshots' pages it keeps so: as the file is.
+      const before = yield* node("node-4", { compressesPagesSince: "20261102.0-eaucoin.12" });
+      const raw = yield* before.agent.checkpoint(request("fs-other"));
+      const [rawImage] = raw.layers;
+      assert.ok(rawImage);
+      assert.ok(rawImage.files.every(({ stored }) => stored === undefined));
+      assert.ok(s3.objects.has(`main/fs-other/layers/${rawImage.digest}/pages.img`));
+      assert.equal(s3.objects.has(`main/fs-other/layers/${rawImage.digest}/pages.img${STORED_SUFFIX}`), false);
+    })
+  ));
+
+test("a restore of a chain of a raw image and one whose pages the bucket keeps compressed tells its gofer of the compressed one alone, its URLs each of the object the bucket keeps; through the proxy, its gofer counts the pages it read in a file of the restore's own, by which the proxy follows it", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      // Its base taken where pages are kept as they are; its delta where they are kept compressed.
+      const base = yield* (yield* node("node-1")).agent.checkpoint(request("fs-abc"));
+      const there = yield* node("node-2", { onePassSaves: true, compressesPagesSince: RELEASE });
+      const restored = yield* preparing(there.agent, workspace);
+      yield* there.agent.spend(workspace, restored.manifest.snapshot);
+      yield* there.agent.resume(resumeRequest(restored.manifest.snapshot));
+      yield* fetched(there, base);
+      writeFileSync(join(there.releases.dirOf(RELEASE), "delta-pages-bytes"), "4096");
+      const delta = yield* there.agent.checkpoint(request("fs-abc"));
+      const [own, layer] = delta.layers;
+      assert.ok(own && layer && layer.digest === base.layers[0]?.digest);
+      const ownPages = own.files.find(({ path }) => path === "pages.img");
+      assert.ok(ownPages?.stored);
+      assert.ok(layer.files.every(({ stored }) => stored === undefined));
+      // By URLs: the compressed one alone named, each URL of its object.
+      const byUrl = yield* node("node-3", { restoresByUrlSince: RELEASE });
+      const { options } = goferOptionsOf((yield* byUrl.agent.prepare({ ...workspace, manifest: delta })).imagePath);
+      assert.deepEqual(options["compressed_pages"], { "pages.img": { codec: "lz4", size: ownPages.bytes, stored_size: ownPages.stored.bytes, seek_table_bytes: ownPages.stored.seekTableBytes, seek_table_sha256: ownPages.stored.seekTableSha256 } });
+      const urls = JSON.parse(readFileSync(options["urls_file"] as string, "utf8")) as Record<string, string>;
+      const pathOf = (path: string) => decodeURIComponent(new URL(urls[path] ?? "").pathname);
+      assert.equal(pathOf("pages.img"), `/snapshots/main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`);
+      assert.equal(pathOf(`layers/${layer.digest}/pages.img`), `/snapshots/main/fs-abc/layers/${layer.digest}/pages.img`);
+      // Through the proxy: the gofer counts what it read in a file of the restore's own beside its options, as the proxy reads it.
+      const proxied = yield* node("node-4");
+      const prepared = yield* proxied.agent.prepare({ ...workspace, manifest: delta });
+      const viaProxy = goferOptionsOf(prepared.imagePath).options;
+      const servedFile = viaProxy["served_file"];
+      assert.ok(typeof servedFile === "string" && dirname(servedFile) === prepared.imagePath && /^served-[0-9a-f]{16}$/u.test(basename(servedFile)), String(servedFile));
+      assert.ok(viaProxy["credentials"] !== undefined);
+      writeFileSync(servedFile, "2048 3\n");
+      assert.equal(proxied.storeProxy.readingOf("main/fs-abc")?.served, 2048);
+      // Of a raw chain, through the proxy, none: the proxy counts what it carries.
+      const raw = yield* node("node-5");
+      const rawOptions = goferOptionsOf((yield* raw.agent.prepare({ ...workspace, manifest: base })).imagePath).options;
+      assert.equal(rawOptions["served_file"], undefined);
+      assert.equal(rawOptions["compressed_pages"], undefined);
+
+    })
+  ));
+
+test("an empty pages file is kept in the bucket as it is, where pages are kept compressed: no stored form of nothing", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const base = yield* (yield* node("node-1")).agent.checkpoint(request("fs-abc"));
+      const there = yield* node("node-2", { onePassSaves: true, compressesPagesSince: RELEASE });
+      const restored = yield* preparing(there.agent, workspace);
+      yield* there.agent.spend(workspace, restored.manifest.snapshot);
+      yield* there.agent.resume(resumeRequest(restored.manifest.snapshot));
+      yield* fetched(there, base);
+      writeFileSync(join(there.releases.dirOf(RELEASE), "delta-pages-bytes"), "0");
+      const empty = yield* there.agent.checkpoint(request("fs-abc"));
+      const [own] = empty.layers;
+      const pages = own?.files.find(({ path }) => path === "pages.img");
+      assert.ok(own && pages && pages.bytes === 0 && pages.stored === undefined, JSON.stringify(pages));
+      assert.ok(s3.objects.has(`main/fs-abc/layers/${own.digest}/pages.img`));
+      assert.equal(s3.objects.has(`main/fs-abc/layers/${own.digest}/pages.img${STORED_SUFFIX}`), false);
+    })
+  ));
 
 /** The names of `spans`, in their order. */
 const namesOf = (spans: readonly ReadableSpan[]): string[] => spans.map(({ name }) => name);
@@ -4677,6 +4957,38 @@ const cacheImage = (cache: SnapshotCache, workspace: string, digest: string, min
     const at = (Date.now() - minutesAgo * 60_000) / 1000;
     utimesSync(cache.workspace("main", workspace), at, at);
   });
+
+test("the node's cache stages a directory of its own for each upload or download of an image's stored forms, emptied first, which counts in no image and is removed once done with, or as the cache cleans up after an agent that stopped", async () => {
+  const root = mkdtempSync(join(tmpdir(), "alasio-node-cache-"));
+  try {
+    await Effect.runPromise(Effect.gen(function*() {
+      const cache = makeSnapshotCache({ root, budget: 1024 ** 3, graceMs: 0 });
+      yield* cacheImage(cache, "fs-abc", D1, 0);
+      const [one, two] = ["0".repeat(16), "1".repeat(16)];
+      const directory = yield* cache.stageStored("main", "fs-abc", D1, one);
+      assert.equal(dirname(directory), join(root, "main", "fs-abc", "layers"));
+      assert.deepEqual(readdirSync(directory), []);
+      writeFileSync(join(directory, `pages.img${STORED_SUFFIX}`), Buffer.alloc(5000));
+      // Another's beside it, and made anew empty.
+      const other = yield* cache.stageStored("main", "fs-abc", D1, two);
+      assert.notEqual(other, directory);
+      writeFileSync(join(other, `pages.img${STORED_SUFFIX}`), Buffer.alloc(5000));
+      assert.deepEqual(readdirSync(yield* cache.stageStored("main", "fs-abc", D1, two)), []);
+      // Counted in no image.
+      assert.deepEqual((yield* cache.list).map(({ images, bytes }) => [images, bytes]), [[[D1], 1000]]);
+      yield* cache.unstageStored("main", "fs-abc", D1, one);
+      assert.equal(existsSync(directory), false);
+      // Left by an agent that stopped, removed as the cache cleans up.
+      yield* cache.clean;
+      assert.equal(existsSync(other), false);
+      assert.deepEqual(readdirSync(join(root, "main", "fs-abc", "layers")), [D1]);
+      assert.throws(() => cache.stageStored("main", "fs-abc", D1, "../escape"), /stages no stored forms/u);
+      assert.throws(() => cache.stageStored("main", "fs-abc", "../escape", one), /names no/u);
+    }));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("the node's cache keeps within its budget, evicting the least recently used workspace first, but none used within its grace", async () => {
   const root = mkdtempSync(join(tmpdir(), "alasio-node-cache-"));

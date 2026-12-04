@@ -98,10 +98,12 @@ export interface StoreProxy {
   readonly bucket: string;
   /**
    * A token for the restore `holder` names, of the objects under `prefix` alone, for
-   * PREPARED_FOR_MS, whose gofer reaches the proxy by `transport`; one it held before is
-   * revoked. None once the proxy drains.
+   * PREPARED_FOR_MS, whose gofer reaches the proxy by `transport`, and counts the bytes of
+   * pages it reads in `servedFile`, where given, as one of pages files the bucket keeps
+   * compressed does, as the proxy then counts them (HeldToken servedFile); one it held before
+   * is revoked. None once the proxy drains.
    */
-  readonly mint: (holder: string, prefix: string, transport?: Transport) => StoreToken | null;
+  readonly mint: (holder: string, prefix: string, transport?: Transport, servedFile?: string | null) => StoreToken | null;
   /** Revokes the token `holder` holds, if any: a request signed with it is refused from now. */
   readonly revoke: (holder: string) => void;
   /**
@@ -259,6 +261,11 @@ interface HeldToken {
   streaming: number;
   /** Whether it has been served every byte it was expected to, as the proxy logs once. */
   servedAll: boolean;
+  /**
+   * The file its restore's checkpoint gofer counts the bytes of pages it read in, decoded, where it reads pages files the
+   * bucket keeps compressed (its options' `served_file`), whose stored bytes the proxy's own count is not: its count then.
+   */
+  readonly servedFile: string | null;
 }
 
 /** The tokens file's contents (tokensFile): each token, by its access key, and how long it lasts. */
@@ -273,6 +280,7 @@ const TokensFile = Schema.fromJsonString(Schema.Struct({
     until: Schema.Number,
     resumed: Schema.Boolean,
     ceiling: Schema.Number,
+    servedFile: Schema.NullOr(Schema.String),
   })),
 }));
 
@@ -298,6 +306,19 @@ function tokensKept(file: string, now: number, askedWindowMs: number): { readonl
       return until > now ? [[accessKeyId, { ...token, until, under: 0, lastAt: now, expected: null, served: new Map(), servedBytes: 0, streaming: 0, servedAll: false }] as const] : [];
     })),
   };
+}
+
+/** What a gofer's served file holds: the bytes of pages it read and the GETs of them it made, decimal numbers, a space between, and a newline. */
+const SERVED = /^(\d+) (\d+)\n$/u;
+
+/** What the gofer counting in `servedFile` says it read, and asked, or null where it says nothing yet, as one not started has written nothing. */
+export function servedIn(servedFile: string): { readonly bytes: number; readonly gets: number } | null {
+  try {
+    const said = SERVED.exec(readFileSync(servedFile, "utf8"));
+    return said === null ? null : { bytes: Number(said[1]), gets: Number(said[2]) };
+  } catch {
+    return null;
+  }
 }
 
 /** Whether `key` is a pages file of an image's, as a restore's background load reads them. */
@@ -366,7 +387,7 @@ export const makeStoreProxy = Effect.fnUntraced(function*({
   const keep = (): void => {
     if (tokensFile === undefined) return;
     keptAt = Date.now();
-    const written = JSON.stringify({ schemaVersion: 1, tokens: [...tokens].map(([accessKeyId, { secretAccessKey, prefix, holder, transport, until, resumed, ceiling }]) => ({ accessKeyId, secretAccessKey, prefix, holder, transport, until, resumed, ceiling })) });
+    const written = JSON.stringify({ schemaVersion: 1, tokens: [...tokens].map(([accessKeyId, { secretAccessKey, prefix, holder, transport, until, resumed, ceiling, servedFile }]) => ({ accessKeyId, secretAccessKey, prefix, holder, transport, until, resumed, ceiling, servedFile })) });
     try {
       mkdirSync(dirname(tokensFile), { recursive: true, mode: 0o700 });
       writeFileSync(`${tokensFile}.new`, written, { mode: 0o600 });
@@ -591,16 +612,22 @@ export const makeStoreProxy = Effect.fnUntraced(function*({
    * to: its reads through the proxy are done, as an agent stopped from then on need not wait.
    */
   const servedAllOnce = (token: HeldToken): void => {
-    if (token.servedAll || token.expected === null || token.servedBytes < token.expected) return;
+    if (token.servedAll || token.expected === null || servedOf(token) < token.expected) return;
     token.servedAll = true;
     runFork(Effect.logInfo(`the restore of ${token.holder} has been served all ${token.expected} bytes of its pages through the node agent`));
   };
+
+  /**
+   * The bytes of pages `token`'s restore was served: as the proxy counted them, or, of one whose gofer counts them
+   * (servedFile), as it says, as of a restore whose gofer has said nothing yet, none.
+   */
+  const servedOf = (token: HeldToken): number => (token.servedFile === null ? token.servedBytes : (servedIn(token.servedFile)?.bytes ?? 0));
 
   /** How many restores over TCP read through the proxy now, as the module says. */
   const reading = (): number => {
     const now = Date.now();
     return [...tokens.values()].filter((token) =>
-      token.transport === "tcp" && now < token.until && (!token.resumed || token.under > 0 || (token.expected === null ? now - token.lastAt < quietMs : token.servedBytes < token.expected))
+      token.transport === "tcp" && now < token.until && (!token.resumed || token.under > 0 || (token.expected === null ? now - token.lastAt < quietMs : servedOf(token) < token.expected))
     ).length;
   };
 
@@ -610,7 +637,8 @@ export const makeStoreProxy = Effect.fnUntraced(function*({
     const now = Date.now();
     if (token === undefined || now >= token.until) return true;
     if (token.expected === null) return token.resumed && token.under === 0 && now - token.lastAt >= quietMs;
-    return token.servedBytes >= token.expected;
+    servedAllOnce(token);
+    return servedOf(token) >= token.expected;
   };
 
   return {
@@ -618,14 +646,14 @@ export const makeStoreProxy = Effect.fnUntraced(function*({
     socket: socket ?? null,
     region: store.region,
     bucket: store.bucket,
-    mint: (holder, prefix, transport = "tcp") => {
+    mint: (holder, prefix, transport = "tcp", servedFile = null) => {
       if (draining) return null;
       const before = held.get(holder);
       if (before !== undefined) tokens.delete(before);
       const accessKeyId = `ALASIO${randomBytes(10).toString("hex").toUpperCase()}`;
       const secretAccessKey = randomBytes(32).toString("base64url");
       const now = Date.now();
-      tokens.set(accessKeyId, { secretAccessKey, prefix, holder, transport, until: now + preparedForMs, resumed: false, ceiling: now + preparedForMs, under: 0, lastAt: now, expected: null, served: new Map(), servedBytes: 0, streaming: 0, servedAll: false });
+      tokens.set(accessKeyId, { secretAccessKey, prefix, holder, transport, until: now + preparedForMs, resumed: false, ceiling: now + preparedForMs, under: 0, lastAt: now, expected: null, served: new Map(), servedBytes: 0, streaming: 0, servedAll: false, servedFile });
       held.set(holder, accessKeyId);
       keep();
       return { accessKeyId, secretAccessKey };
@@ -669,7 +697,7 @@ export const makeStoreProxy = Effect.fnUntraced(function*({
       const accessKeyId = held.get(holder);
       const token = tokens.get(accessKeyId ?? "");
       if (accessKeyId === undefined || token === undefined || doneReading(accessKeyId)) return null;
-      return { served: token.servedBytes + token.streaming, expected: token.expected };
+      return { served: token.servedFile === null ? token.servedBytes + token.streaming : servedOf(token), expected: token.expected };
     },
   };
 });

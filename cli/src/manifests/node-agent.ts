@@ -31,6 +31,7 @@ import type { KubernetesObject, V1DaemonSet, V1Role, V1RoleBinding, V1ServiceAcc
 import {
   BACKGROUND_READ_SECONDS_VARIABLE,
   backgroundReadSeconds,
+  COMPRESSES_PAGES_SINCE_VARIABLE,
   CONTAINERD,
   CPU_FEATURES_CONTAINER,
   DELTA_AFTER_COLD_RESTORE_VARIABLE,
@@ -169,6 +170,8 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: HOOKS_OVER_SOCKET_SINCE_VARIABLE, value: NODE_PINS.gvisor.hooksOverSocketSince },
               // None unless the operator's config says so (sessions.snapshots.restoreWritesCache).
               { name: RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE, value: sessions.snapshots.restoreWritesCache ? NODE_PINS.gvisor.restoresWithPagesCacheSince : "" },
+              // None unless the operator's config says so (sessions.snapshots.pagesCompression), each pages file kept as it is.
+              { name: COMPRESSES_PAGES_SINCE_VARIABLE, value: sessions.snapshots.pagesCompression === "lz4" ? NODE_PINS.gvisor.restoresCompressedPagesSince : "" },
               // None unless the operator's config says so (sessions.snapshots.restoreReads), each restore read through the agent.
               { name: RESTORES_BY_URL_SINCE_VARIABLE, value: sessions.snapshots.restoreReads === "presigned" ? NODE_PINS.gvisor.restoresByUrlSince : "" },
               // The policy that admits its node to the bundled store, its restores reading it from the node's network, which it waits for.

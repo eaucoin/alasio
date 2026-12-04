@@ -224,6 +224,7 @@ import {
   RESTORES_WITH_ETAGS_SINCE_VARIABLE,
   RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE,
   HOOKS_OVER_SOCKET_SINCE_VARIABLE,
+  COMPRESSES_PAGES_SINCE_VARIABLE,
   SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
   SNAPSHOT_CACHE_BYTES_VARIABLE,
   SNAPSHOT_CACHE_DIR,
@@ -709,6 +710,8 @@ const CONDITIONS_TRIES = Schedule.min([Schedule.exponential("1 second"), Schedul
  * bucket itself (RESTORES_WITH_ETAGS_SINCE_VARIABLE; none unless given, each file then looked at as the restore is
  * prepared), the first that writes a restore's pages files through to the node's cache
  * (RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE; none unless given, each image then downloaded whole after its restore),
+ * the first whose snapshots' pages files it keeps compressed in the bucket (COMPRESSES_PAGES_SINCE_VARIABLE; none
+ * unless given, each kept as it is),
  * the first that reads a restore's files straight from the store by URLs the agent presigns
  * (RESTORES_BY_URL_SINCE_VARIABLE; none unless given, as the installation reads restores through the agent,
  * ./store-urls.ts), whose reads it follows by their gofers' counts, kept beside its restores' tokens, their URLs
@@ -742,6 +745,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const restoresWithPagesCacheSince = yield* Config.String(RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const restoresByUrlSince = yield* Config.String(RESTORES_BY_URL_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const hooksOverSocketSince = yield* Config.String(HOOKS_OVER_SOCKET_SINCE_VARIABLE).pipe(Config.withDefault(""));
+  const compressesPagesSince = yield* Config.String(COMPRESSES_PAGES_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const current = yield* Config.String(GVISOR_RELEASE_VARIABLE);
   const backgroundReadSeconds = yield* Config.Int(BACKGROUND_READ_SECONDS_VARIABLE);
   const loadingStallSeconds = yield* Config.Int(LOADING_STALL_SECONDS_VARIABLE);
@@ -799,6 +803,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
     restoresWithETagsSince,
     restoresWithPagesCacheSince,
     hooksOverSocketSince,
+    compressesPagesSince,
     backgroundReadMs: backgroundReadSeconds * 1000,
     loadingSave: { stallMs: loadingStallSeconds * 1000, ...loadingTimings },
     ...(loadWaitSeconds === undefined ? {} : { loadWait: { waitSeconds: loadWaitSeconds } }),

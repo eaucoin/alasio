@@ -40,7 +40,7 @@ import { dirname, join } from "node:path";
 import { Cause, Effect, Schedule, Schema, type Scope } from "effect";
 
 import { S3Error } from "./s3.ts";
-import { ASKED_WINDOW_MS, PREPARED_FOR_MS, QUIET_MS, RESUMED_CEILING_MS } from "./store-proxy.ts";
+import { ASKED_WINDOW_MS, PREPARED_FOR_MS, QUIET_MS, RESUMED_CEILING_MS, servedIn } from "./store-proxy.ts";
 
 /** How soon URLs that could not be signed are signed again first, the while doubling each time they cannot be, up to a third of their lifetime. */
 export const SIGN_RETRY_FIRST_MS = 1_000;
@@ -131,19 +131,6 @@ const FollowedFile = Schema.fromJsonString(Schema.Struct({
     expected: Schema.NullOr(Schema.Number),
   })),
 }));
-
-/** What a gofer's served file holds: the bytes of pages it read and the GETs of them it made, decimal numbers, a space between, and a newline. */
-const SERVED = /^(\d+) (\d+)\n$/u;
-
-/** What the gofer counting in `servedFile` says it read, and asked, or null where it says nothing yet, as one not started has written nothing. */
-function servedIn(servedFile: string): { readonly bytes: number; readonly gets: number } | null {
-  try {
-    const said = SERVED.exec(readFileSync(servedFile, "utf8"));
-    return said === null ? null : { bytes: Number(said[1]), gets: Number(said[2]) };
-  } catch {
-    return null;
-  }
-}
 
 /** Writes `text` to `file`, whole or not at all, only root reading it. */
 function writeWhole(file: string, text: string): void {
