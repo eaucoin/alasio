@@ -18,6 +18,7 @@ import { FREE_LABEL } from "../../src/binder/names.ts";
 import { CONTAINERD, gvisorHandler, NODE_AGENT_TOKEN_VARIABLE } from "../../src/node-agent/names.ts";
 import { kube, nodeAgents, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { gone } from "./alasio.ts";
+import type { Shaping } from "./shaping.ts";
 import { BENCH_DIR, COMMON, PROFILE, PROFILES, TOXIPROXY } from "./settings.ts";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -28,8 +29,20 @@ const RUNSC_LOGS = "/var/log/runsc";
 const CRICTL = "k3s crictl";
 /** The chain of rules, in each node agent's network namespace, that counts its traffic with the store (storeBytes). */
 const STORE_CHAIN = "BENCH-STORE";
-/** The user toxiproxy runs as in an agent's network namespace, whose connections are not sent to it again. */
+/** The user toxiproxy runs as, in an agent's network namespace and in the node's, whose connections are not sent to it again. */
 const PROXY_UID = 65534;
+/**
+ * Where the profile's toxiproxy listens in each node agent's network namespace, for the agent's own connections to the
+ * store; and in the node's, for those of what runs there, the restores' checkpoint gofers reading the store directly
+ * (sessions.snapshots.restoreReads "presigned"): each with its own API.
+ */
+const SHAPED = {
+  agent: { api: "127.0.0.1:8474", listen: "127.0.0.1:28333" },
+  node: { api: "127.0.0.1:8475", listen: "127.0.0.1:28334" },
+} as const;
+/** The comments of the rules that send connections to the store to toxiproxy, and that count those that reach it otherwise (shapingHeld). */
+const SHAPED_RULE = "bench-shaped";
+const UNSHAPED_RULE = "bench-unshaped";
 
 /** The id of the pod sandbox of the pod `name`, as containerd names it, which its sandbox's boot log is under. */
 export async function sandboxIdOf(node: string, name: string): Promise<string> {
@@ -266,9 +279,11 @@ export async function inAgentNetwork(node: string, argv: readonly string[]): Pro
 }
 
 /**
- * Puts the profile's toxics between each node agent and the store: toxiproxy in the agent's
- * network namespace, as an unprivileged user, its proxy to the store's Service, and the agent's
- * connections to the Service sent to it; then the agent started again, so it makes them anew.
+ * Puts the profile's toxics between the store and every client of it on each node: toxiproxy, as an unprivileged user,
+ * in each node agent's network namespace for the agent's own connections, and in the node's for what reads the store
+ * from there, the restores' checkpoint gofers reading it directly (presigned); each one's connections to the store's
+ * Service sent to its toxiproxy, before the Service's own rules (kube-proxy's) send them on, and those that reach the
+ * store otherwise counted (shapingHeld). Then the agent started again, so it makes its connections anew.
  */
 export async function shapeAgents(): Promise<void> {
   if (!PROFILES[PROFILE]?.emulated) return;
@@ -278,12 +293,20 @@ export async function shapeAgents(): Promise<void> {
   for (const node of (await nodeAgents()).keys()) {
     await onNode(node, `[ -x ${server} ] || { curl -fsSL -o ${server} https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY}/toxiproxy-server-linux-amd64 && chmod +x ${server}; }`);
     const pid = await agentPid(node);
-    const inNetns = `nsenter --target ${pid} --net`;
-    await onNode(node, `${inNetns} setpriv --reuid=${PROXY_UID} --regid=${PROXY_UID} --clear-groups ${server} -host 127.0.0.1 -port 8474 >${BENCH_DIR}/logs/toxiproxy-${node}.log 2>&1 &`);
-    await onNode(node, `for _ in $(seq 50); do ${inNetns} curl -fsS http://127.0.0.1:8474/version && exit 0; sleep 0.2; done; exit 1`);
-    await onNode(node, `${inNetns} ${process.execPath} ${shape} --api http://127.0.0.1:8474 --profile ${PROFILE} --listen 127.0.0.1:28333 --upstream ${address}:8333`);
-    await onNode(node, `${inNetns} iptables -t nat -A OUTPUT -p tcp -d ${address} --dport 8333 -m owner ! --uid-owner ${PROXY_UID} -j DNAT --to-destination 127.0.0.1:28333`);
-    // Started again in its pod, whose network namespace, the rule and the proxy in it, stays.
+    for (const [where, inNetns] of [["agent", `nsenter --target ${pid} --net`], ["node", ""]] as const) {
+      const { api, listen } = SHAPED[where];
+      const [host, port] = api.split(":");
+      const log = `${BENCH_DIR}/logs/toxiproxy-${where === "agent" ? "" : "node-"}${node}.log`;
+      await onNode(node, `${inNetns} setpriv --reuid=${PROXY_UID} --regid=${PROXY_UID} --clear-groups ${server} -host ${host} -port ${port} >${log} 2>&1 &`);
+      await onNode(node, `for _ in $(seq 50); do ${inNetns} curl -fsS http://${api}/version && exit 0; sleep 0.2; done; exit 1`);
+      await onNode(node, `${inNetns} ${process.execPath} ${shape} --api http://${api} --profile ${PROFILE} --listen ${listen} --upstream ${address}:8333`);
+      await onNode(node, [
+        `${inNetns} iptables -t nat -I OUTPUT 1 -p tcp -d ${address} --dport 8333 -m owner ! --uid-owner ${PROXY_UID} -m comment --comment ${SHAPED_RULE} -j DNAT --to-destination ${listen}`,
+        // What reached the store's Service but not toxiproxy: counted after the rule above has had its turn.
+        `${inNetns} iptables -I OUTPUT 1 -p tcp --syn -m conntrack --ctorigdst ${address} --ctorigdstport 8333 ! -d ${listen.split(":")[0]} -m owner ! --uid-owner ${PROXY_UID} -m comment --comment ${UNSHAPED_RULE}`,
+      ].join(" && "));
+    }
+    // Started again in its pod, whose network namespace, the rules and the proxy in it, stays.
     await onNode(node, `kill ${pid}`);
   }
   for (const deadline = Date.now() + 300_000; ; await sleep(2000)) {
@@ -293,3 +316,25 @@ export async function shapeAgents(): Promise<void> {
     if (Date.now() > deadline) throw new Error("the node agents did not come back within 300 s of their restart");
   }
 }
+
+/** The counts of Shaping on every node, now; nothing where the profile is not emulated. */
+export async function shaping(): Promise<Shaping> {
+  if (!PROFILES[PROFILE]?.emulated) return {};
+  const counts: Record<string, { sent: number; accepted: number; unshaped: number }> = {};
+  for (const node of (await nodeAgents()).keys()) {
+    const pid = await agentPid(node);
+    for (const [where, inNetns] of [["agent", `nsenter --target ${pid} --net`], ["node", ""]] as const) {
+      const packets = async (table: string, comment: string) => {
+        const listed = await onNode(node, `${inNetns} iptables -t ${table} -L OUTPUT -v -x -n`);
+        const line = listed.split("\n").find((each) => each.includes(`/* ${comment} */`));
+        if (line === undefined) throw new Error(`no rule ${comment} in the ${table} table of ${where} on ${node}`);
+        return Number(line.trim().split(/\s+/u)[0]);
+      };
+      const log = `${BENCH_DIR}/logs/toxiproxy-${where === "agent" ? "" : "node-"}${node}.log`;
+      const accepted = Number((await onNode(node, `grep -c '"message":"Accepted client"' ${log} || true`)).trim());
+      counts[`${node} ${where}`] = { sent: await packets("nat", SHAPED_RULE), accepted, unshaped: await packets("filter", UNSHAPED_RULE) };
+    }
+  }
+  return counts;
+}
+
