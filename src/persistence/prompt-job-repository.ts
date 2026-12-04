@@ -240,6 +240,26 @@ export class NeonPromptJobRepository {
     ).pipe(Effect.map(([row]) => row!.open));
   }
 
+  /**
+   * The conversation's idle gaps, the latest `latest` at most, in milliseconds: from each of its prompts' end to the next
+   * one's start, in the order they ran, of those that ran and ended. Nothing of a prompt is read but when it started and ended.
+   */
+  idleGaps(conversationId: string, latest: number): Effect.Effect<readonly number[], StoreError> {
+    return this.#sql.query<{ gap_ms: string | number }>(
+      `select gap_ms from (
+         select seq, extract(epoch from started_at - lag(completed_at) over (order by seq)) * 1000 as gap_ms
+           from (
+             select seq, started_at, completed_at from ${this.#schema}.prompt_jobs
+              where conversation_id = $1 and started_at is not null and completed_at is not null
+              order by seq desc limit $2
+           ) ran
+       ) gaps
+       where gap_ms is not null and gap_ms >= 0
+       order by seq`,
+      [conversationId, latest + 1],
+    ).pipe(Effect.map((rows) => rows.map(({ gap_ms }) => Number(gap_ms))));
+  }
+
   /** Whether the conversation has jobs to run. */
   hasPendingJobs(conversationId: string): Effect.Effect<boolean, StoreError> {
     return this.#sql.query<{ pending: boolean }>(

@@ -267,6 +267,8 @@ export const GatewayConfig = Schema.Struct({
   promote: Schema.Boolean,
   /** Whether an idle session is frozen rather than released, where its last save is durable (./sessions.ts SessionsFreeze). */
   freeze: Schema.Boolean,
+  /** The longest a frozen session is held, whatever the tier policy says (./tiers.ts): none where null. */
+  frozenHoldMaxSeconds: Schema.NullOr(Schema.Number),
   /** Each pool's name, by its sessions' internet. */
   pools: Schema.Struct({ none: Schema.String, full: Schema.String }),
   /** Where the node agents are, and the gateway's release, whose agents alone restore (../sandbox/node-agents.ts). */

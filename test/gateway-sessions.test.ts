@@ -20,6 +20,7 @@ import { verifyToken } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
 import { ATTACH_DURATION, DETACH_DURATION, FREEZES, makeSessions, type SessionsOptions, STATUS_POLL } from "../src/gateway/sessions.ts";
+import { TIER_DECISIONS } from "../src/gateway/tiers.ts";
 import { makeStandbys, STANDBY_MEMORY_BYTES, type Standbys } from "../src/gateway/standbys.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import type { CheckpointRequest, Manifest } from "../src/node-agent/agent.ts";
@@ -123,11 +124,15 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // What of a workspace's snapshots is forgotten, in the bucket and in a node's cache.
       forget: (ref) => Effect.sync(() => void asked.push(`forget ${ref.environment}/${ref.workspace}`)),
       discard: (node, ref, keep) => Effect.sync(() => (asked.push(`discard ${node} ${ref.environment}/${ref.workspace} keeping ${keep.join(",") || "none"}`), true)),
-      prepare: unused, copy: unused, resume: unused, holdings: unused, held: unused, workspaces: unused, spend: unused, collect: unused, abandon: unused, restoreStandby: unused,
+      prepare: unused, copy: unused, resume: unused, holdings: unused, workspaces: unused,
+      // What its node holds: no release's images, nor any workspace's, unless a test says otherwise.
+      held: (node) => Effect.succeed({ node, releases: [], cached: [] }), spend: unused, collect: unused, abandon: unused, restoreStandby: unused,
       // Each node's memory budget for what is held ahead has room, unless a test says otherwise.
       memoryBudget: () => Effect.succeed({ budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0 }),
       // Each node's memory has room to spare, unless a test says otherwise.
       availableMemory: () => Effect.succeed(8 * 1024 ** 3),
+      // And what it holds: room to spare, unless a test says otherwise.
+      memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0, sandboxes: [] }),
       // The guard of each node's memory did nothing of its sandboxes, unless a test says otherwise.
       guarded: () => Effect.succeed([]),
       readFile: unused, writeFile: unused, createWorkspace: unused, cloneWorkspace: unused, removeWorkspace: unused, listWorkspaces: unused, listEnvironments: unused(), quota: unused, sync: unused, bindFree: unused,
@@ -474,7 +479,7 @@ test("where idle sessions are frozen, one idle for its wait whose save as it idl
   const stand = await bayma();
   const recorded = agents();
   try {
-    const freeze = { freezes: makeFreezes(), settleMs: 50, releaseAfterMs: 1_500, idleSaveAfterMs: 0 };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, holdMaxMs: 1_500, idleSaveAfterMs: 0 };
     const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, recorded.agents);
     const key = sessionKey("fs-frozen");
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -682,6 +687,146 @@ test("a session frozen on a node being drained, cordoned first, is thawed, saved
     await letGo(deletedEnv.none, deleted.key);
     assert.deepEqual(recorded.asked.slice(0, 2), [`thaw node-a ${deletedEnv.namespace}/${deleted.pod}`, `checkpoint node-a ${deleted.pod}`]);
     assert.equal(recorded.saved.at(-1)?.ending, true);
+  } finally {
+    stand.close();
+  }
+});
+
+/**
+ * The session `workspace` of `env` bound by `binder` of `sessions`, its bayma `stand` idle, saved as it idled, then frozen
+ * by a sweep, its Lease saying so: its key, placement and pod.
+ */
+const frozenSession = async (
+  env: Awaited<ReturnType<typeof environment>>,
+  { binder, sessions }: Awaited<ReturnType<typeof sessionsOf>>,
+  stand: Awaited<ReturnType<typeof bayma>>,
+  recorded: ReturnType<typeof agents>,
+  workspace: string,
+  node = "node-a",
+) => {
+  const key = sessionKey(workspace);
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+  await savedIdle(sessions, recorded, bound.pod, node);
+  for (const deadline = Date.now() + 5_000; (await run(readLease(env.none, key)))?.metadata?.annotations?.[TIER_ANNOTATION] !== "T1"; await new Promise((resolve) => setTimeout(resolve, 50))) {
+    assert.ok(Date.now() < deadline, `${key} was not frozen`);
+    await Effect.runPromise(Effect.provide(sessions.sweep, Layer.fresh(KubeClient.layer)));
+  }
+  return { key, placement, pod: bound.pod };
+};
+
+test("the tier policy never releases a frozen session sooner than releaseAfter after its last request: one asked of since its freeze is held for releaseAfter from then, though its cap and its node's pressure would hold it less", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    // Its node's budget all but full: the policy's hold at its floor; and its cap less than that.
+    const pressured: NodeAgents = { ...recorded.agents, memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 4 * 1024 ** 3 - 1, sandboxes: [] }) };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, holdMaxMs: 100 };
+    const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 2_000, idlePollMs: 100, freeze }, pressured);
+    const sweep = () => Effect.runPromise(Effect.provide(of.sessions.sweep, Layer.fresh(KubeClient.layer)));
+    // Idle for releaseAfter since its pod was made, as its bind made it.
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    const { key } = await frozenSession(env, of, stand, recorded, "fs-floor");
+    // Asked of since, as another replica's front stamps its Lease: held for releaseAfter from then, no less.
+    await run(touchLease(env.none, key, Date.now()));
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.deepEqual(await sweep(), []);
+    assert.equal((await run(readLease(env.none, key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    const decided = await added(TIER_DECISIONS, async () => assert.deepEqual(await sweep(), [key]));
+    assert.deepEqual(decided, { "alasio.gateway.tier=T1,alasio.gateway.tier.decision=release": 1 });
+    await letGo(env.none, key);
+  } finally {
+    stand.close();
+  }
+});
+
+test("a node over its budget of what is held ahead has its oldest frozen session, by its last request, released as each sweep finds it, thawed and saved first, counted as budget; its other frozen sessions kept", async () => {
+  const env = await environment(2, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const node = { availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0 };
+    const nodeAgents: NodeAgents = { ...recorded.agents, memory: () => Effect.sync(() => ({ ...node, sandboxes: [] })) };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0 };
+    const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
+    const sweep = () => Effect.runPromise(Effect.provide(of.sessions.sweep, Layer.fresh(KubeClient.layer)));
+    const older = await frozenSession(env, of, stand, recorded, "fs-older");
+    const newer = await frozenSession(env, of, stand, recorded, "fs-newer");
+    await run(touchLease(env.none, older.key, Date.now() - 1_000));
+    await run(touchLease(env.none, newer.key, Date.now()));
+    // Within its budget: both held.
+    assert.deepEqual(await sweep(), []);
+    // Over it, as what is held ahead grew: the older released, the newer kept frozen.
+    node.budgetedBytes = node.budgetBytes + 1;
+    await new Promise((resolve) => setTimeout(resolve, 4_100));
+    const before = await releasedFor(env.namespace, "budget");
+    recorded.asked.splice(0);
+    const decided = await added(TIER_DECISIONS, async () => assert.deepEqual(await sweep(), [older.key]));
+    assert.deepEqual(decided, { "alasio.gateway.tier=T1,alasio.gateway.tier.decision=budget": 1 });
+    await letGo(env.none, older.key);
+    assert.deepEqual(recorded.asked.slice(0, 2), [`thaw node-a ${env.namespace}/${older.pod}`, `checkpoint node-a ${older.pod}`]);
+    await countedReleased(env.namespace, "budget", before);
+    assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
+  } finally {
+    stand.close();
+  }
+});
+
+test("a bind whose restore finds no node with room for its pod's request has the oldest frozen session there released first, counted as room, and binds; a bind of a free pod, or where a node's room is unknown, releases none", async () => {
+  // A node of 1 GiB for pods, its three pods requesting 512 MiB each, as their limits default their requests.
+  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-r" } } });
+  const made = await core().replaceNode({ name: "node-r", body: { ...(await core().readNode({ name: "node-r" })), spec: { taints: [] } } });
+  await core().replaceNodeStatus({ name: "node-r", body: { ...made, status: { allocatable: { memory: "1Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  const env = await environment(3, { gvisor: true, node: "node-r", memoryLimit: "512Mi" });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    // Its sessions' sandboxes holding a byte each, as their node's agent says: held frozen for long, as the policy reckons it.
+    const sandboxes = [0, 1, 2].map((n) => ({ namespace: env.namespace, pod: `none-${n}`, bytes: 1 }));
+    // A session released into a snapshot, which its bind restores, into a pod of its own, rather than claim a free pod; one
+    // of a release no longer kept, so the restore, once room is made, falls back to a free pod, as the test has no restore.
+    const toRestore = new Set(["fs-room-third", "fs-room-roomy"]);
+    const restorable = (agentsOf: NodeAgents): NodeAgents => ({
+      ...agentsOf,
+      released: (ref) => Effect.succeed(toRestore.has(ref.workspace) ? ({ snapshot: "s-gone", manifest: { release: "r-gone" } } as unknown as Released) : null),
+    });
+    const nodeAgents: NodeAgents = restorable({
+      ...recorded.agents,
+      releaseNodes: Effect.succeed({ nodes: ["node-r"], others: [], unready: [], unseen: 0 }),
+      memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0, sandboxes }),
+    });
+    const given = options(env, stand.port);
+    assert.ok(given.snapshots);
+    // Its pool's pods request 512 MiB, as its template says.
+    const requesting: V1PodTemplateSpec = { ...env.template, spec: { ...env.template.spec, containers: (env.template.spec?.containers ?? []).map((container) => ({ ...container, resources: { requests: { memory: "512Mi" } } })) } };
+    const snapshots = { ...given.snapshots, templates: { none: { current: { ...requesting }, previous: null }, full: { current: { ...requesting }, previous: null } } };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0 };
+    const of = await sessionsOf({ ...given, snapshots, releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
+    const older = await frozenSession(env, of, stand, recorded, "fs-room-older", "node-r");
+    const newer = await frozenSession(env, of, stand, recorded, "fs-room-newer", "node-r");
+    await run(touchLease(env.none, older.key, Date.now() - 1_000));
+    await run(touchLease(env.none, newer.key, Date.now()));
+    recorded.asked.splice(0);
+    const before = await releasedFor(env.namespace, "room");
+    const key = sessionKey("fs-room-third");
+    const placement = await Effect.runPromise(of.sessions.place(key, { environment: env.name, mode: "none" }));
+    const decided = await added(TIER_DECISIONS, async () => void (await Effect.runPromise(of.binder.bind(placement.pool, key, placement))));
+    assert.deepEqual(decided, { "alasio.gateway.tier=T1,alasio.gateway.tier.decision=room": 1 });
+    await letGo(env.none, older.key);
+    assert.deepEqual(recorded.asked.slice(0, 2), [`thaw node-r ${env.namespace}/${older.pod}`, `checkpoint node-r ${older.pod}`]);
+    await countedReleased(env.namespace, "room", before);
+    assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
+    assert.ok(await run(readLease(env.none, key)));
+    // On node-a, whose Node says nothing of its memory for pods: a bind there releases nothing.
+    const roomy = await environment(1, { gvisor: true });
+    const unknown = await sessionsOf({ ...options(roomy, stand.port), releaseAfterMs: 0, freeze }, restorable(recorded.agents));
+    const elsewhere = await Effect.runPromise(unknown.sessions.place(sessionKey("fs-room-roomy"), { environment: roomy.name, mode: "none" }));
+    const none = await added(TIER_DECISIONS, async () => void (await Effect.runPromise(unknown.binder.bind(elsewhere.pool, sessionKey("fs-room-roomy"), elsewhere))));
+    assert.deepEqual(none, {});
+    assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
   } finally {
     stand.close();
   }

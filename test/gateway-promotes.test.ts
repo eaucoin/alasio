@@ -12,9 +12,11 @@ import type { Pool } from "../src/binder/names.ts";
 import { type Placement, serveBinder } from "../src/binder/server.ts";
 import { mintToken, type TokenClaims } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
+import { seeded } from "../src/gateway/gaps.ts";
 import { promoteToken } from "../src/gateway/names.ts";
 import { makePromotes, PROMOTE_PRESSURE_BELOW_BYTES, type PromoteOutcome, PROMOTES, type Promotes } from "../src/gateway/promotes.ts";
 import type { Sessions } from "../src/gateway/sessions.ts";
+import { makeTierInputs, SEED_WASTED_SHARE } from "../src/gateway/tiers.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import type { NodeAgents } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
@@ -137,15 +139,16 @@ const forking = <A, E>(effect: Effect.Effect<A, E>): Fiber.Fiber<A, E> => {
 async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } = {}) {
   const env = await environment();
   const restores: Restores = { made: [], onlyOn: [], released: [], thawed: [], gate: null, snapshotted: true, save: null };
+  const inputs = makeTierInputs();
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const scope = yield* Scope.make();
     scopes.push(scope);
     const sessions = sessionsOf(env, restores, binder);
-    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs }).pipe(Scope.provide(scope));
+    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs, inputs }).pipe(Scope.provide(scope));
     return { binder, sessions, promotes, scope };
   }), Layer.provideMerge(Binder.layer({ waitMs: 10_000 }), Layer.fresh(KubeClient.layer))));
-  return { env, restores, memory, ...made };
+  return { env, restores, memory, inputs, ...made };
 }
 
 /** The claims of alasio's token of the session `volumeId` of `env`, of no internet, as it hints. */
@@ -180,8 +183,8 @@ const outcome = (promotes: Promotes, env: SessionsEnvironment, chat: string): Pr
 /** The promote of `chat` of `env`, forked: how it comes out, once it has. */
 const promoting = (promotes: Promotes, env: SessionsEnvironment, chat: string): Fiber.Fiber<PromoteOutcome> => forking(promotes.promoted(env.name, chat));
 
-test("a promote of a released session restores it, bound by no caller, held to its node's room; the turn's bind, as it comes or while the restore runs, joins it, never restoring again; and, claimed, it is held", { timeout: TEST_MS }, async () => {
-  const { env, restores, binder, sessions, promotes } = await promotesOf({ holdMs: 1_500 });
+test("a promote of a released session restores it, bound by no caller, held to its node's room; the turn's bind, as it comes or while the restore runs, joins it, never restoring again; and, claimed, it is held, the tier policy told it was not wasted", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes, inputs } = await promotesOf({ holdMs: 1_500 });
   const key = sessionKey("fs-promoted");
   await hinted(promotes, env, "1001", "fs-promoted");
   // Its restore held up, as one reading its snapshot is: the turn's bind, asked meanwhile, waits for it under its Lease.
@@ -210,6 +213,7 @@ test("a promote of a released session restores it, bound by no caller, held to i
     assert.equal((await run(readLease(env.pool, key)))?.spec?.holderIdentity, bound.pod);
   });
   assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound": 1 });
+  assert.ok(inputs.wastedShareOf(env.namespace, "fs-promoted") < SEED_WASTED_SHARE);
 });
 
 test("a promote of a chat with no hint does nothing: no Lease taken, nothing restored, and the front answers it at once", { timeout: TEST_MS }, async () => {
@@ -226,9 +230,14 @@ test("a promote of a chat with no hint does nothing: no Lease taken, nothing res
   assert.equal(await run(readLease(env.pool, sessionKey("fs-other"))), null);
 });
 
-test("a hint is of a session of its own environment's chat alone, and a promote is asked with the intake's own token alone, answered at once", { timeout: TEST_MS }, async () => {
-  const { env, promotes } = await promotesOf();
-  const asked = (claims: TokenClaims, path: string) => Effect.runPromise(promotes.operate(claims, { method: "PUT", path, query: new URLSearchParams(), body: new Uint8Array() }));
+test("a hint is of a session of its own environment's chat alone, its body none or its conversation's gaps, which the tier policy is told, and a promote is asked with the intake's own token alone, answered at once", { timeout: TEST_MS }, async () => {
+  const { env, promotes, inputs } = await promotesOf();
+  const asked = (claims: TokenClaims, path: string, body = "") => Effect.runPromise(promotes.operate(claims, { method: "PUT", path, query: new URLSearchParams(), body: new TextEncoder().encode(body) }));
+  assert.equal((await asked(hintClaims(env, "fs-a"), `/hints/${env.name}/1`, JSON.stringify({ gaps: [0, 100, 0, 0, 0, 0, 0, 0] }))).status, 204);
+  assert.deepEqual(inputs.gapsOf(env.namespace, "fs-a"), seeded([0, 100, 0, 0, 0, 0, 0, 0]));
+  for (const body of ["{}", "[]", JSON.stringify({ gaps: [1, 2] }), JSON.stringify({ gaps: [0, 0, 0, 0, 0, 0, 0, -1] }), "not json"]) {
+    assert.equal((await asked(hintClaims(env, "fs-a"), `/hints/${env.name}/1`, body)).status, 400, body);
+  }
   assert.equal((await asked(hintClaims(env, "fs-a"), `/hints/elsewhere/1`)).status, 403);
   assert.equal((await asked({ ...hintClaims(env, "fs-a"), key: "harness:telegram:1" }, `/hints/${env.name}/1`)).status, 400);
   assert.equal((await asked(hintClaims(env, "fs-a"), `/hints/${env.name}/not-a-chat`)).status, 400);
@@ -313,8 +322,8 @@ test("a promote is refused, nothing bound, while its node's memory is under pres
   await Effect.runPromise(Fiber.interrupt(promoted));
 });
 
-test("a promoted session no bind claims within its hold is released, saved as an idle one is, and counted wasted; one with no snapshot is bound by none", { timeout: TEST_MS }, async () => {
-  const { env, restores, promotes } = await promotesOf({ holdMs: 1_000 });
+test("a promoted session no bind claims within its hold is released, saved as an idle one is, and counted wasted, the tier policy charged it; one with no snapshot is bound by none", { timeout: TEST_MS }, async () => {
+  const { env, restores, promotes, inputs } = await promotesOf({ holdMs: 1_000 });
   const key = sessionKey("fs-wasted");
   await hinted(promotes, env, "6001", "fs-wasted");
   const saved: string[] = [];
@@ -325,6 +334,7 @@ test("a promoted session no bind claims within its hold is released, saved as an
     const pod = lease?.spec?.holderIdentity ?? "";
     assert.equal(await Effect.runPromise(Fiber.join(promoted)), "wasted");
     assert.deepEqual([restores.released, saved], [[pod], [key]]);
+    assert.ok(inputs.wastedShareOf(env.namespace, "fs-wasted") > SEED_WASTED_SHARE);
     await leaseOnce(env.pool, key, (holder) => holder === null, "the wasted promote's binding was not let go");
     // Of a session with no snapshot to restore: no free pod claimed, nothing bound.
     restores.snapshotted = false;

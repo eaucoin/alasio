@@ -531,6 +531,11 @@ const Sessions = Schema.Struct({
    * pod's request, and thawed as it is asked of again, once its last save is in the store (src/gateway/sessions.ts).
    */
   freeze: defaulted(Schema.Boolean, false),
+  /**
+   * The longest a frozen session is held past its last request, where idle sessions are frozen, whatever the tier policy says
+   * (src/gateway/tiers.ts): none by default, the policy alone deciding, never less than `snapshots.releaseAfter`.
+   */
+  frozenHoldMax: defaulted(Schema.NullOr(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) > 0 || "must be a duration such as 2h"))), null),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
   receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });

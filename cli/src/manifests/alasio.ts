@@ -206,8 +206,9 @@ function alasioEnv(config: InstallConfig, home: string, operatorHome: boolean, e
     { name: ALASIO_GATEWAY_CALLER_KEY_VARIABLE, valueFrom: { secretKeyRef: { name: SESSIONS_CALLER_SECRET, key: "caller-key" } } },
     // Main's folder workspaces, the gateway's folder instances, where the host profile renders them.
     ...(environment.branch === null && foldersRun(config) ? [{ name: ALASIO_GATEWAY_FOLDERS_VARIABLE, value: "1" }] : []),
-    // Which session each chat's turn ran in, told the gateway for its promotes, main's alone, whose sessions alone are restored.
-    ...(environment.branch === null && config.sessions.promote ? [{ name: ALASIO_GATEWAY_HINTS_VARIABLE, value: "1" }] : []),
+    // Which session each chat's turn ran in, and its conversation's idle gaps, told the gateway for its promotes and its tier
+    // policy, main's alone, whose sessions alone are restored and frozen.
+    ...(environment.branch === null && (config.sessions.promote || config.sessions.freeze) ? [{ name: ALASIO_GATEWAY_HINTS_VARIABLE, value: "1" }] : []),
     // Where its conversations' harnesses' pools' pods reach its environment's relay of its Codex login (./codex-login.ts).
     { name: "ALASIO_CODEX_LOGIN_URL", value: codexLoginUrl(environment) },
     ...branchEnv(environment),

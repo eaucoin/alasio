@@ -2388,10 +2388,17 @@ describe("the webhook intake", () => {
     assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: undefined });
   });
 
-  test("where idle sessions are frozen, the gateway is told to freeze them, and the node agents reach containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen by default", () => {
-    const freezeOf = (objects: readonly KubernetesObject[]) => (JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly freeze?: boolean }).freeze;
-    assert.equal(freezeOf(install({ sessions: { freeze: true } })), true);
-    assert.equal(freezeOf(install()), false);
+  test("where idle sessions are frozen, the gateway is told to freeze them, holding one frozen for as long as its tier policy says, no longer than frozenHoldMax where that is given, listing pods by node for a bind's room, main's alasio telling it its chats' sessions and their gaps, and the node agents reach containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen by default", () => {
+    const freezeOf = (objects: readonly KubernetesObject[]) => {
+      const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly freeze?: boolean; readonly frozenHoldMaxSeconds?: number | null };
+      const hints = (container(one<V1Deployment>(objects, "Deployment", "alasio")).env ?? []).find(({ name }) => name === "ALASIO_GATEWAY_HINTS")?.value;
+      const pods = one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-nodes").rules?.map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`);
+      return { freeze: config.freeze, holdMax: config.frozenHoldMaxSeconds, hints, pods };
+    };
+    assert.deepEqual(freezeOf(install({ sessions: { freeze: true } })), { freeze: true, holdMax: null, hints: "1", pods: ["nodes:get", "pods:list"] });
+    assert.deepEqual(freezeOf(install({ sessions: { freeze: true, frozenHoldMax: "2h" } })), { freeze: true, holdMax: 7_200, hints: "1", pods: ["nodes:get", "pods:list"] });
+    assert.deepEqual(freezeOf(install()), { freeze: false, holdMax: null, hints: undefined, pods: ["nodes:get"] });
+    assert.throws(() => install({ sessions: { freeze: true, frozenHoldMax: "soon" } }), /must be a duration such as 2h/u);
     const agent = one<V1DaemonSet>(install({ sessions: { freeze: true } }), "DaemonSet", "alasio-node-agent").spec?.template.spec;
     const run = agent?.volumes?.find(({ hostPath }) => hostPath?.path === "/run");
     const mount = agent?.containers[0]?.volumeMounts?.find(({ name }) => name === run?.name);
@@ -4119,8 +4126,9 @@ describe("the sandbox service", () => {
       room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" },
       // No chat's session promoted, as by default.
       promote: false,
-      // No idle session frozen, as by default.
+      // No idle session frozen, as by default, nor a cap on how long one is.
       freeze: false,
+      frozenHoldMaxSeconds: null,
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);
