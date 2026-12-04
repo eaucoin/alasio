@@ -1737,9 +1737,8 @@ if (inShard("sessions")) {
       const pool = (await sessionPod(session)).metadata?.labels?.[POOL_LABEL] ?? "";
       const freeOfPool = async () =>
         (await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: `${FREE_LABEL}=true,${POOL_LABEL}=${pool}` })).filter(({ metadata, status }) => status?.phase === "Running" && metadata?.deletionTimestamp === undefined);
-      const free = (await freeOfPool())[0];
-      assert.ok(free?.metadata?.name, `the session's pool ${pool} has no free pod running`);
-      const ranThrough: [string, string][] = [[SESSIONS, sessionName], [SESSIONS, free.metadata.name]];
+      // The pool keeps one free pod, which the session's bind may have claimed: the one its Deployment makes in its place, once it runs.
+      const ranThrough: [string, string][] = [[SESSIONS, sessionName], [SESSIONS, await freePoolPod(pool)]];
       // A pod gone counts as started again: a session's, its bayma ended, is released as broken and bound anew; a free one is replaced.
       const restarts = () =>
         Promise.all(ranThrough.map(async ([namespace, name]) => {
