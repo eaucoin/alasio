@@ -984,16 +984,24 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
  * backgroundReadSeconds).
  */
 export const restoreHookSeconds = (backgroundReadMs: number): number => Math.ceil(backgroundReadMs / 1000) + SAVE_HOOK_SECONDS;
+/** What runsc's resume of a container takes besides bayma's hook: its own work, as it resumes the sandbox. */
+const RESUME_LEEWAY_MS = 10_000;
+/**
+ * How long runsc's resume of a container may take, in milliseconds, of a sandbox whose restore
+ * reads its pages for up to `backgroundReadMs`: bayma's hook, which it runs, as runsc bounds it
+ * (restoreHookSeconds), and RESUME_LEEWAY_MS beside.
+ */
+export const resumeStepMs = (backgroundReadMs: number): number => restoreHookSeconds(backgroundReadMs) * 1000 + RESUME_LEEWAY_MS;
 /**
  * How long a resume of a sandbox restored from images of `bytes` together may take, in
  * milliseconds: its wait for its pod to run, then for the pod's network policies, then
  * runsc's resume, which runs bayma's hook while the sandbox's pages still load, each page the
- * hook touches waited for, as long as runsc would bound that hook of a sandbox of so many bytes
- * (restoreHookSeconds), read at the slowest (./names.ts backgroundReadSeconds), then its wait
+ * hook touches waited for, as long as runsc would bound that resume of a sandbox of so many bytes
+ * (resumeStepMs), read at the slowest (./names.ts backgroundReadSeconds), then its wait
  * for the pod to accept connections. One of a large image, or of a chain whose parent's pages a
  * delta left scattered, on a slow store, is waited for; one stuck still ends.
  */
-export const resumeMs = (bytes: number): number => RESTORE_RUNNING_WAIT_MS + POLICY_WAIT_MS + restoreHookSeconds(backgroundReadSeconds(bytes) * 1000) * 1000 + ACCEPT_WAIT_MS;
+export const resumeMs = (bytes: number): number => RESTORE_RUNNING_WAIT_MS + POLICY_WAIT_MS + resumeStepMs(backgroundReadSeconds(bytes) * 1000) + ACCEPT_WAIT_MS;
 /** How often the cache is looked at for what to evict, besides as checkpoints and prepares write to it. */
 const EVICT_POLL: Duration.Input = "1 minute";
 /**
@@ -1018,7 +1026,7 @@ const POLICY_POLL = "10 millis";
  */
 const WATCH_TRIES = { times: 5, schedule: Schedule.exponential("100 millis") };
 /** The most scans an abandon runs for what runsc runs for a pod, each after the kills of the one before (abandonNow). */
-const ABANDON_SCANS = 10;
+export const ABANDON_SCANS = 10;
 
 const checkpoints = meter.createCounter("alasio.node_agent.checkpoints", {
   description: "Whole-sandbox checkpoints taken by the node agent, by outcome: taken, or what failed",
@@ -3281,13 +3289,19 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       reads.resumed(prefixOf(request), backgroundReadMs);
       // Why it stopped told to bayma's hook as runsc's resume asks it, of a release that asks it so.
       const told = (release: string) => (request.stopReason !== undefined && hooksOverSocket(release, hooksOverSocketSince) ? request.stopReason : undefined);
-      yield* Effect.forEach(running.containerIds, (id, index) => runsc.resume(containers[index]?.release ?? "", id, told(containers[index]?.release ?? "")), { discard: true }).pipe(
+      // Its containers resumed, each within resumeStepMs, and what the agent knows of its sandbox with them, uninterrupted
+      // once begun, its request going or not: an interrupt would leave some of them paused, or the agent's knowledge behind
+      // what runsc did. Its sandbox runs from the snapshot it was restored from, which its next checkpoint saves what
+      // changed since, none of its saves deferred yet.
+      const stepMs = resumeStepMs(backgroundReadMs);
+      yield* Effect.forEach(running.containerIds, (id, index) => runsc.resume(containers[index]?.release ?? "", id, stepMs, told(containers[index]?.release ?? "")), { discard: true }).pipe(
+        Effect.andThen(Effect.sync(() => {
+          for (const id of running.containerIds) bases.set(id, from);
+          deferredSince.delete(prefixOf(request));
+        })),
+        Effect.uninterruptible,
         step("alasio.node_agent.resume.runsc", request),
       );
-      // Its sandbox runs from the snapshot it was restored from, which its next checkpoint saves what changed since, none of
-      // its saves deferred yet.
-      for (const id of running.containerIds) bases.set(id, from);
-      deferredSince.delete(prefixOf(request));
       // It reads its image until runsc says it has read every page: a trace of its own, linked to the resume's, which it
       // outlives, saying how long the agent's background work yielded to restores meanwhile.
       const resumedIn = yield* Effect.sync(currentTraceparent);

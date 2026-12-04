@@ -296,9 +296,10 @@ export interface Runsc {
   /**
    * Resumes a container, by its runtime's id, of a sandbox restored paused; one that runs already is left so. Given
    * `stopReason`, of a release that asks bayma's hook over its socket (./names.ts hooksOverSocket), the restore runsc
-   * asks of the hook as the sandbox first resumes tells it why the sandbox stopped.
+   * asks of the hook as the sandbox first resumes tells it why the sandbox stopped. Not done within `timeoutMs`, it fails,
+   * its runsc killed.
    */
-  readonly resume: (release: string, containerId: string, stopReason?: string) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
+  readonly resume: (release: string, containerId: string, timeoutMs: number, stopReason?: string) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
   /**
    * Kills a container, by its runtime's id, as its shim would, `runsc kill <id> KILL`: one runsc holds paused, as each of a
    * sandbox restored whole is until its resume, as the fork's runsc kills one (runsc/container/container.go killPaused),
@@ -518,8 +519,11 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
         containerId,
       ]).pipe(Effect.asVoid),
 
-    resume: (release, containerId, stopReason) =>
-      run(release, ["resume"], [...(stopReason === undefined ? [] : [`--save-restore-reason=${stopReason}`]), containerId]).pipe(Effect.asVoid),
+    resume: (release, containerId, timeoutMs, stopReason) =>
+      run(release, ["resume"], [...(stopReason === undefined ? [] : [`--save-restore-reason=${stopReason}`]), containerId]).pipe(
+        Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new RunscError({ release, command: `resume ${containerId}`, reason: `it did not end within ${timeoutMs / 1000} s` })) }),
+        Effect.asVoid,
+      ),
 
     kill: (release, containerId) =>
       run(release, ["kill"], [containerId, "KILL"]).pipe(

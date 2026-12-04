@@ -39,7 +39,8 @@
  *   in neither, and which refers to no layer, noting beside it, in `compact-priority`, the
  *   nice value it ran at; or it fails, saying so, while a file
  *   `fail-compact` is beside it, or waits while one `hold-compact` is;
- * - `resume ID`: says nothing; or fails, saying so, while a file `fail-resume` is beside it;
+ * - `resume ID`: says nothing, once no file `hold-resume` is beside it; or fails, saying so, while a file
+ *   `fail-resume` is;
  * - `kill ID KILL`: ends the container, as runsc's state then says it (stopped), and, of one
  *   held paused, every container of its pod held paused, as the fork's runsc ends each of a
  *   sandbox restored paused; or fails, saying so, while a file `fail-kill` is beside it, or
@@ -212,6 +213,7 @@ if (rest[0] === "checkpoint") {
   setTimeout(() => process.stdout.write(JSON.stringify({ ended: Number(read("loads-ended", "1")) }) + "\\n"), Number(read("fail-load-ms", "0")));
 } else if (rest[0] === "resume") {
   if (existsSync(join(here, "fail-resume"))) { process.stderr.write("resume failed: the container is gone\\n"); process.exit(128); }
+  const held = setInterval(() => { if (!existsSync(join(here, "hold-resume"))) clearInterval(held); }, 20);
 } else if (rest[0] === "kill") {
   if (existsSync(join(here, "fail-kill"))) { process.stderr.write("kill failed: the sandbox is not running\\n"); process.exit(128); }
   if (existsSync(join(here, "hang-kill"))) { writeFileSync(join(here, "hung-kill"), String(process.pid)); setTimeout(() => {}, 60000); return; }
