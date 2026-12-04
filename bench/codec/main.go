@@ -168,22 +168,27 @@ func main() {
 		lz4Bytes += n
 	}
 
-	decs := make([]*zstd.Decoder, workers)
-	for i := range decs {
-		decs[i], _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(4<<20), zstd.WithDecoderMaxMemory(4<<20))
+	// A decoder of each worker's for each way: one that streams holds its block decoder until its stream is reset.
+	decoders := func() []*zstd.Decoder {
+		decs := make([]*zstd.Decoder, workers)
+		for i := range decs {
+			decs[i], _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(4<<20), zstd.WithDecoderMaxMemory(4<<20))
+		}
+		return decs
 	}
+	streams, wholes := decoders(), decoders()
 	stream := func(w, from, to int) error {
 		first, last := frameOf(from), frameOf(to-1)
-		if err := decs[w].Reset(bytes.NewReader(stored[fs[first].phys:fs[last].physEnd])); err != nil {
+		if err := streams[w].Reset(bytes.NewReader(stored[fs[first].phys:fs[last].physEnd])); err != nil {
 			return err
 		}
-		_, err := io.ReadFull(decs[w], dst[from:to])
+		_, err := io.ReadFull(streams[w], dst[from:to])
 		return err
 	}
 	whole := func(w, from, to int) error {
 		for i := frameOf(from); i <= frameOf(to-1); i++ {
 			f := fs[i]
-			out, err := decs[w].DecodeAll(stored[f.phys:f.physEnd], dst[f.log:f.log])
+			out, err := wholes[w].DecodeAll(stored[f.phys:f.physEnd], dst[f.log:f.log])
 			if err != nil {
 				return err
 			}
