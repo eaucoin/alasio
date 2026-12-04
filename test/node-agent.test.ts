@@ -2322,12 +2322,18 @@ test("a release's save lands though the store refuses every connection for 30 s 
       const here = yield* node("node-1");
       // Away as the image's first file goes up, every connection dropped, the upload's among them, and back 30 s later.
       const outage = { awayAt: 0, backAt: 0 };
+      /** Back once 30 s have passed since it went, by Date.now(), which a timer may fire a moment short of: waited on until. */
+      const backAfterOutage = (): void => {
+        const leftMs = outage.awayAt + 30_000 - Date.now();
+        if (leftMs > 0) setTimeout(backAfterOutage, leftMs);
+        else void s3.comeBack().then(() => (outage.backAt = Date.now()));
+      };
       let away: Promise<void> | null = null;
       s3.holdPut = (key) =>
         key.includes("/layers/")
           ? (away ??= s3.goAway().then(() => {
             outage.awayAt = Date.now();
-            setTimeout(() => void s3.comeBack().then(() => (outage.backAt = Date.now())), 30_000);
+            backAfterOutage();
           }))
           : null;
       const saved = yield* here.agent.checkpoint(request("fs-abc"));
