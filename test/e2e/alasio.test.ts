@@ -2107,7 +2107,7 @@ async function agentPost(node: string, path: string, body: unknown): Promise<{ r
   const answered = await kube.execOk(NAMESPACE, pod, [
     "sh",
     "-c",
-    `curl -sS -o /dev/null -w '%{http_code} %{time_total}' -X POST -H "authorization: Bearer ${NODE_AGENT_TOKEN_VARIABLE}" -H "content-type: application/json" --data "$2" "http://127.0.0.1:$0$1"`,
+    `curl -sS -o /dev/null -w '%{http_code} %{time_total}' -X POST -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" -H "content-type: application/json" --data "$2" "http://127.0.0.1:$0$1"`,
     String(NODE_AGENT_PORT),
     path,
     JSON.stringify(body),
