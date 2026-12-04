@@ -30,6 +30,7 @@ import { FetchHttpClient } from "effect/http";
 import { Binder } from "../binder/binder.ts";
 import { type BindingNamespaces, LiveBindings } from "../binder/live.ts";
 import { reconcile } from "../binder/bindings.ts";
+import { makeFreezes } from "../binder/freezes.ts";
 import { environmentKey } from "../binder/names.ts";
 import { serveBinder } from "../binder/server.ts";
 import type { HeldTo } from "../binder/tokens.ts";
@@ -104,6 +105,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     };
     const live = Context.get(yield* Layer.build(LiveBindings.layer({ namespaces })), LiveBindings);
     const baymaTelemetry = sandboxBaymaTelemetryEnv();
+    // The freezes of the sessions' pods, where they are frozen, which the front passes its requests by (../binder/freezes.ts).
+    const freezes = config.freeze ? makeFreezes() : undefined;
     const sessions = yield* makeSessions(
       {
         environments,
@@ -118,7 +121,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         telemetry: config.receiver && Object.keys(baymaTelemetry).length > 0 ? { ...config.receiver, env: baymaTelemetry } : undefined,
         // Idle sessions frozen rather than released, where the installation freezes them, once their last save is in the store and
         // newer than what they changed since: which nothing says yet, until an idle session is saved as it idles, so none is.
-        freeze: config.freeze ? { saved: () => Effect.succeed(false) } : undefined,
+        freeze: freezes ? { saved: () => Effect.succeed(false), freezes } : undefined,
       },
       agents,
       binder,
@@ -245,6 +248,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
           : sessions.operate(claims, operation),
       ...(promotes ? { promote: promotes.promote } : {}),
       routeHeld: live.holds,
+      freezes,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),
       // What a harness's bound host tells, told its environment's alasio as the gateway's, the host holding no principal of the log.
