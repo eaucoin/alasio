@@ -16,9 +16,7 @@ import { Effect, Schema, type Scope } from "effect";
 /** The namespace of containerd's kubelet's containers are in, as its CRI plugin names it. */
 export const KUBELET_NAMESPACE = "k8s.io";
 
-/** The topics of the events containerd tells of a task paused and resumed. */
-export const PAUSED_TOPIC = "/tasks/paused";
-export const RESUMED_TOPIC = "/tasks/resumed";
+export { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
 
 /**
  * How long a call of the task API may take: a pause or resume of a sandbox's, through its shim, takes some hundreds of ms.

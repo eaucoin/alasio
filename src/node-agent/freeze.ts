@@ -8,10 +8,12 @@
  * runsc both call it paused, and waits for the `/tasks/paused` event of each, which says it is.
  * Kubelet still calls the pod running and Ready, as its probe passes on gVisor's netstack: what
  * binds a session is told it is frozen by its binding's Lease, which the gateway writes. A thaw
- * resumes each task the freeze paused, and waits for their `/tasks/resumed` events, as long as
- * that took recorded (alasio.node_agent.thaw, its span, `alasio.node_agent.thaw_ms`). An event
- * that does not come within EVENT_WAIT_MS is said and counted, the call through all the same:
- * containerd answers a pause or resume once its shim has done it.
+ * resumes each task the freeze paused, and is through as containerd answers each resume, which it
+ * does once its shim has resumed it, as long as that took recorded (alasio.node_agent.thaw, its
+ * span, `alasio.node_agent.thaw_ms`); its `/tasks/resumed` events are heard in the background,
+ * for the count alone, as a request waits on the thaw. An event that does not come within
+ * EVENT_WAIT_MS is said and counted, the call through all the same; a freeze, off any request's
+ * path, waits for its events.
  *
  * What it freezes the agent records on the node (`<dir>/<namespace>_<pod>.json`), before it
  * pauses anything: the containers it is to pause, `freezing`, then `frozen` once all of them are.
@@ -27,7 +29,8 @@
  * lock its thaws take.
  *
  * Its sweep (sweep), every SWEEP_MS, takes up what no caller will: a record of a pod the node has
- * no more is removed; a pod whose freeze was cut short, as an agent that ended mid-freeze leaves
+ * no more is removed; one frozen whose pod kubelet is ending, as its eviction ends a pod and sets
+ * no deletion, is ended outright at once; a pod whose freeze was cut short, as an agent that ended mid-freeze leaves
  * it, `freezing` for STALE_MS, is thawed; and so is one frozen for STALE_MS whose binding's Lease
  * says it runs, or holds it no more, as a gateway that counted its freeze failed leaves it. One
  * frozen whose pod has been deleting for STALE_MS, no gateway having thawed it to save it, as one
@@ -43,10 +46,11 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { Clock, Effect, Exit, Schema, Semaphore } from "effect";
+import { Clock, Effect, Exit, Schema, Scope, Semaphore } from "effect";
 
 import { meter, withAlasioSpan } from "../telemetry/index.ts";
-import { type ContainerdError, type ContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "./containerd.ts";
+import type { ContainerdError, ContainerdTasks } from "./containerd.ts";
+import { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -110,11 +114,30 @@ export interface LeaseOfPod {
 export interface FreezesCluster {
   /** The binding Leases of `namespace`; null where they cannot be read. */
   readonly leases: (namespace: string) => Effect.Effect<readonly LeaseOfPod[] | null>;
-  /** Since when the pod `pod` of `namespace` has been deleting, in ms; `running` where it is not, `gone` where it is gone; null where that cannot be read. */
-  readonly deleting: (namespace: string, pod: string) => Effect.Effect<number | "running" | "gone" | null>;
+  /**
+   * Since when the pod `pod` of `namespace` has been deleting, in ms; `evicted` where kubelet is ending it, as its eviction does,
+   * which sets no deletion (its DisruptionTarget condition, or its phase Failed); `running` where neither; `gone` where it is
+   * gone; null where that cannot be read.
+   */
+  readonly deleting: (namespace: string, pod: string) => Effect.Effect<number | "evicted" | "running" | "gone" | null>;
   /** Ends the sandbox of the pod `pod` of `namespace` outright, every process of it killed, as an abandoned restore's is. */
   readonly end: (namespace: string, pod: string) => Effect.Effect<void, { readonly message: string }>;
 }
+
+/** Whether kubelet is ending `pod`, as its eviction does, which sets no deletion: its DisruptionTarget condition, or its phase Failed. */
+export const evicting = (pod: { readonly status?: { readonly phase?: string; readonly conditions?: readonly { readonly type: string; readonly status: string }[] } }): boolean =>
+  pod.status?.phase === "Failed" || (pod.status?.conditions ?? []).some(({ type, status }) => type === "DisruptionTarget" && status === "True");
+
+/**
+ * When the deletion of `pod` began, in ms, as its deletionTimestamp, the end of the grace its deletion was given, says it:
+ * that grace its deletion's own (deletionGracePeriodSeconds), as a delete or an eviction asked with a shorter one gives it,
+ * else its spec's, else the API server's default of 30 s; null where it is not being deleted.
+ */
+export const deletionBeganAt = (pod: { readonly metadata?: { readonly deletionTimestamp?: Date | string; readonly deletionGracePeriodSeconds?: number }; readonly spec?: { readonly terminationGracePeriodSeconds?: number } }): number | null => {
+  const ends = pod.metadata?.deletionTimestamp;
+  if (ends === undefined) return null;
+  return new Date(ends).getTime() - (pod.metadata?.deletionGracePeriodSeconds ?? pod.spec?.terminationGracePeriodSeconds ?? 30) * 1000;
+};
 
 /** The node agent's freezes; see makeFreezes. */
 export interface Freezes {
@@ -181,12 +204,12 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
     });
   const ofPod = (namespace: string, pod: string) =>
     Effect.map(runsc.containers, (listed) => listed.filter(({ annotations }) => annotations[POD_NAMESPACE] === namespace && annotations[POD_NAME] === pod));
-  /** Counts what was done, and says where events did not come. */
-  const counted = (action: "freeze" | "thaw", namespace: string, pod: string, seen: readonly boolean[]) =>
+  /** Counts what was done, and says where events did not come; on its span, where `annotated`. */
+  const counted = (action: "freeze" | "thaw", namespace: string, pod: string, seen: readonly boolean[], annotated = true) =>
     Effect.gen(function*() {
       const unseen = seen.filter((each) => !each).length;
       freezes.add(1, { "alasio.node_agent.freeze.action": action, "alasio.node_agent.freeze.events": unseen === 0 ? "seen" : "unseen" });
-      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.freeze.tasks": seen.length, "alasio.node_agent.freeze.events_unseen": unseen });
+      if (annotated) yield* Effect.annotateCurrentSpan({ "alasio.node_agent.freeze.tasks": seen.length, "alasio.node_agent.freeze.events_unseen": unseen });
       if (unseen > 0) yield* Effect.logWarning(`containerd told no event of ${unseen} of the ${seen.length} task(s) of ${namespace}/${pod} within ${eventWaitMs} ms of its ${action}, which it answered done`);
     });
 
@@ -208,18 +231,27 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       const began = yield* Clock.currentTimeMillis;
       // Of those it paused, those runsc holds paused still: one gone since is resumed by none.
       const held = new Set((yield* ofPod(namespace, pod)).filter(({ status }) => status === "paused").map(({ id }) => id));
-      const events = yield* tasks.events([RESUMED_TOPIC]);
+      // Its resumes' events heard in the background, for the count and the log alone: the thaw is through as containerd
+      // answers each resume, which it does once the shim has resumed the task, so a request waiting on it waits on no event.
+      const listening = yield* Scope.make();
+      const events = yield* tasks.events([RESUMED_TOPIC]).pipe(Scope.provide(listening));
       const resumed: string[] = [];
-      for (const id of recorded.containers.toReversed()) {
-        if (!held.has(id)) continue;
-        yield* tasks.resume(id);
-        resumed.push(id);
-      }
-      const seen = yield* Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" });
-      yield* record(namespace, pod, null);
-      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": (yield* Clock.currentTimeMillis) - began });
-      yield* counted("thaw", namespace, pod, seen);
-    }).pipe(Effect.scoped);
+      yield* Effect.gen(function*() {
+        for (const id of recorded.containers.toReversed()) {
+          if (!held.has(id)) continue;
+          yield* tasks.resume(id);
+          resumed.push(id);
+        }
+        yield* record(namespace, pod, null);
+      }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
+      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": (yield* Clock.currentTimeMillis) - began, "alasio.node_agent.freeze.tasks": resumed.length });
+      yield* Effect.forkDetach(
+        Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" }).pipe(
+          Effect.flatMap((seen) => counted("thaw", namespace, pod, seen, false)),
+          Effect.ensuring(Scope.close(listening, Exit.void)),
+        ),
+      );
+    });
 
   const freeze = ({ namespace, pod, lease }: FreezeRequest) =>
     locked(`${namespace}/${pod}`, Effect.gen(function*() {
@@ -268,6 +300,8 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       if (recorded.state === "freezing") return stale ? ({ thaw: "its freeze was cut short" } as const) : null;
       if (!cluster) return null;
       const deleting = yield* cluster.deleting(namespace, pod);
+      // Being evicted by kubelet, which thaws nothing: ended at once, as it is to end, its state its last save's.
+      if (deleting === "evicted") return { end: "kubelet is ending its pod, as its eviction does" } as const;
       if (typeof deleting === "number") return now - deleting >= staleMs ? ({ end: `its pod has been deleting for ${Math.round((now - deleting) / 1000)} s, no gateway thawing it to save it` } as const) : null;
       if (!stale || deleting === "gone") return null;
       const leases = yield* cluster.leases(namespace);

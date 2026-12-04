@@ -134,6 +134,10 @@ export const GVISOR_RELEASE_VARIABLE = "ALASIO_GVISOR_RELEASE";
 /** The variable that gives the node agent the first gVisor release that restores straight from the bucket (restoresFromBucket). */
 export const RESTORES_FROM_BUCKET_SINCE_VARIABLE = "ALASIO_GVISOR_RESTORES_FROM_BUCKET_SINCE";
 
+/** The topics of the events containerd tells of a task paused and resumed (./containerd.ts). */
+export const PAUSED_TOPIC = "/tasks/paused";
+export const RESUMED_TOPIC = "/tasks/resumed";
+
 /**
  * The variable that says the node agent freezes its node's sandboxes, as the installation's sessions.freeze says: "true" where
  * it does (./freeze.ts), its sandboxes' tiers then read from their bindings' Leases (./memory.ts); none frozen, and no Lease read,
