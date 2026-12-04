@@ -13,19 +13,37 @@
  * that does not come within EVENT_WAIT_MS is said and counted, the call through all the same:
  * containerd answers a pause or resume once its shim has done it.
  *
- * What it froze the agent records on the node (`<dir>/<namespace>_<pod>.json`, the containers it
- * paused), so an agent that starts again thaws what the one before froze, and tells a sandbox it
- * froze from one paused as a restore's is until its resume (frozenOf), which it never thaws.
- * Only a pod each of whose containers runs is frozen; one frozen already is left so, and one not
- * frozen thawed as it is, so each is asked again safely. A freeze or thaw of one pod waits for any
- * other of it under way. A freeze whose pause of a container fails resumes those it paused.
+ * What it freezes the agent records on the node (`<dir>/<namespace>_<pod>.json`), before it
+ * pauses anything: the containers it is to pause, `freezing`, then `frozen` once all of them are.
+ * So a sandbox it paused always has its record, and one paused with none, as a restore's is until
+ * its resume, is never thawed or counted as frozen by it (frozenOf). A freeze that does not end
+ * frozen, whatever ends it, its pause refused, timed out or interrupted, as its caller gives up,
+ * resumes every container it was to pause, the one whose pause failed among them, as containerd
+ * may have paused it all the same; its record is kept, `freezing`, for its sweep. Only a pod
+ * each of whose containers runs is frozen; one frozen already is left so, and one not frozen
+ * thawed as it is, so each is asked again safely. A freeze or thaw of one pod waits for any other
+ * of it under way. Where its gateway gives one, a freeze is of the binding's Lease at its version
+ * alone, and refused where it moved, as another binder's bind of it moves it, read under the same
+ * lock its thaws take.
+ *
+ * Its sweep (sweep), every SWEEP_MS, takes up what no caller will: a record of a pod the node has
+ * no more is removed; a pod whose freeze was cut short, as an agent that ended mid-freeze leaves
+ * it, `freezing` for STALE_MS, is thawed; and so is one frozen for STALE_MS whose binding's Lease
+ * says it runs, or holds it no more, as a gateway that counted its freeze failed leaves it. One
+ * frozen whose pod has been deleting for STALE_MS, no gateway having thawed it to save it, as one
+ * away does, is ended outright, its sandbox killed (`end`), never thawed: a frozen session's state
+ * is its save as it idled, which nothing has run since to change, while a sandbox thawed only to
+ * stop would run its bayma's stop, whose writes to its workspace would leave that save restoring
+ * no more; and so its pod ends within its grace whatever kubelet makes of a paused sandbox. An
+ * agent that starts again does nothing more at once: what the one before froze its sweep and its
+ * callers find by its records.
  *
  * Each freeze and thaw is counted (FREEZES), by what it did and whether its events came.
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { Clock, Effect, Schema, Semaphore } from "effect";
+import { Clock, Effect, Exit, Schema, Semaphore } from "effect";
 
 import { meter, withAlasioSpan } from "../telemetry/index.ts";
 import { type ContainerdError, type ContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "./containerd.ts";
@@ -34,8 +52,21 @@ import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
 export const EVENT_WAIT_MS = 2_000;
 
-/** What `POST /freeze` and `POST /thaw` are given: the pod, by its namespace and name. */
-export const FreezeRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString });
+/** How often the agent's sweep looks at what it recorded, as the module says. */
+export const SWEEP_MS = 10_000;
+
+/**
+ * How long a record is left to its freeze's caller before the sweep takes it up: past the
+ * longest a gateway's freeze runs on once its pause is answered, its Lease read again and a thaw
+ * asked where it moved, and past a pause containerd answered late.
+ */
+export const STALE_MS = 30_000;
+
+/** The binding's Lease a freeze is of: its name, and the version its gateway marked it frozen at. */
+const FreezeLease = Schema.Struct({ name: Schema.NonEmptyString, version: Schema.NonEmptyString });
+
+/** What `POST /freeze` and `POST /thaw` are given: the pod, by its namespace and name; and, of a freeze, its binding's Lease where its gateway gives it. */
+export const FreezeRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, lease: Schema.optional(FreezeLease) });
 export type FreezeRequest = typeof FreezeRequest.Type;
 
 /** No sandbox of the pod runs on this node. */
@@ -62,9 +93,28 @@ const freezes = meter.createCounter(FREEZES, {
 const POD_NAMESPACE = "io.kubernetes.cri.sandbox-namespace";
 const POD_NAME = "io.kubernetes.cri.sandbox-name";
 
-/** What a freeze recorded of a pod: the containers it paused. */
-const Frozen = Schema.Struct({ containers: Schema.Array(Schema.NonEmptyString) });
+/** What a freeze recorded of a pod: the containers it pauses, whether it is under way or through, and since when. */
+const Frozen = Schema.Struct({ containers: Schema.Array(Schema.NonEmptyString), state: Schema.Literals(["freezing", "frozen"]), at: Schema.Number });
+type Frozen = typeof Frozen.Type;
 const decodeFrozen = Schema.decodeUnknownOption(Schema.fromJsonString(Frozen));
+
+/** What a binding's Lease says, as the sweep and a freeze read it: its name, its version, the pod it holds, and whether it says it is frozen. */
+export interface LeaseOfPod {
+  readonly name: string;
+  readonly version: string;
+  readonly holder: string | null;
+  readonly frozen: boolean;
+}
+
+/** What the cluster says of the agent's pods, as its sweep and its freezes read it; none read where not given. */
+export interface FreezesCluster {
+  /** The binding Leases of `namespace`; null where they cannot be read. */
+  readonly leases: (namespace: string) => Effect.Effect<readonly LeaseOfPod[] | null>;
+  /** Since when the pod `pod` of `namespace` has been deleting, in ms; `running` where it is not, `gone` where it is gone; null where that cannot be read. */
+  readonly deleting: (namespace: string, pod: string) => Effect.Effect<number | "running" | "gone" | null>;
+  /** Ends the sandbox of the pod `pod` of `namespace` outright, every process of it killed, as an abandoned restore's is. */
+  readonly end: (namespace: string, pod: string) => Effect.Effect<void, { readonly message: string }>;
+}
 
 /** The node agent's freezes; see makeFreezes. */
 export interface Freezes {
@@ -72,40 +122,62 @@ export interface Freezes {
   readonly freeze: (asked: FreezeRequest) => Effect.Effect<void, NoSandbox | NotFreezable | ContainerdError | RunscError>;
   /** Thaws the pod's sandbox, as the module says. */
   readonly thaw: (asked: FreezeRequest) => Effect.Effect<void, ContainerdError | RunscError>;
+  /** Looks once at what the agent recorded, as the module says: the pods it thawed, those it ended, and those whose records it removed. */
+  readonly sweep: Effect.Effect<{ readonly thawed: readonly string[]; readonly ended: readonly string[]; readonly removed: readonly string[] }>;
 }
 
 /** Where the agent records what it froze of the pod `pod` of `namespace`, under `dir`. */
 const recordOf = (dir: string, namespace: string, pod: string): string => join(dir, `${namespace}_${pod}.json`);
 
-/**
- * The containers the agent froze of the pod `pod` of `namespace`, as it records them under
- * `dir`: none where it froze none of it.
- */
-export async function frozenOf(dir: string, namespace: string, pod: string): Promise<readonly string[]> {
+/** What the agent recorded of the pod `pod` of `namespace` under `dir`; null where it recorded nothing. */
+async function recordedOf(dir: string, namespace: string, pod: string): Promise<Frozen | null> {
   const text = await readFile(recordOf(dir, namespace, pod), "utf8").catch(() => null);
-  if (text === null) return [];
+  if (text === null) return null;
   const read = decodeFrozen(text);
-  return read._tag === "Some" ? read.value.containers : [];
+  return read._tag === "Some" ? read.value : null;
 }
 
-/** The node agent's freezes, through containerd's `tasks`, of the sandboxes runsc lists, what it froze recorded under `dir`. */
-export const makeFreezes = ({ runsc, tasks, dir, eventWaitMs = EVENT_WAIT_MS }: { readonly runsc: Pick<Runsc, "containers">; readonly tasks: ContainerdTasks; readonly dir: string; readonly eventWaitMs?: number }): Freezes => {
-  const locks = new Map<string, Semaphore.Semaphore>();
+/**
+ * The containers the agent froze, or is freezing, of the pod `pod` of `namespace`, as it records
+ * them under `dir`: none where it froze none of it.
+ */
+export async function frozenOf(dir: string, namespace: string, pod: string): Promise<readonly string[]> {
+  return (await recordedOf(dir, namespace, pod))?.containers ?? [];
+}
+
+/**
+ * The node agent's freezes, through containerd's `tasks`, of the sandboxes runsc lists, what it froze recorded under `dir`;
+ * its freezes of the binding's Lease, and its sweep, as `cluster` says, where it is given.
+ */
+export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WAIT_MS, staleMs = STALE_MS }: {
+  readonly runsc: Pick<Runsc, "containers">;
+  readonly tasks: ContainerdTasks;
+  readonly dir: string;
+  readonly cluster?: FreezesCluster | undefined;
+  readonly eventWaitMs?: number;
+  readonly staleMs?: number;
+}): Freezes => {
+  const locks = new Map<string, { readonly lock: Semaphore.Semaphore; holding: number }>();
   /** `effect` run while no other freeze or thaw of the pod `key` is. */
   const locked = <A, E>(key: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
     Effect.suspend(() => {
-      let lock = locks.get(key);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        locks.set(key, lock);
+      let entry = locks.get(key);
+      if (entry === undefined) {
+        entry = { lock: Semaphore.makeUnsafe(1), holding: 0 };
+        locks.set(key, entry);
       }
-      return Semaphore.withPermit(lock)(effect);
+      const held = entry;
+      held.holding += 1;
+      return Semaphore.withPermit(held.lock)(effect).pipe(Effect.ensuring(Effect.sync(() => {
+        held.holding -= 1;
+        if (held.holding === 0 && locks.get(key) === held) locks.delete(key);
+      })));
     });
-  const record = (namespace: string, pod: string, containers: readonly string[]) =>
+  const record = (namespace: string, pod: string, recorded: Frozen | null) =>
     Effect.promise(async () => {
       await mkdir(dir, { recursive: true });
-      if (containers.length === 0) await rm(recordOf(dir, namespace, pod), { force: true });
-      else await writeFile(recordOf(dir, namespace, pod), JSON.stringify({ containers }));
+      if (recorded === null) await rm(recordOf(dir, namespace, pod), { force: true });
+      else await writeFile(recordOf(dir, namespace, pod), JSON.stringify(recorded));
     });
   const ofPod = (namespace: string, pod: string) =>
     Effect.map(runsc.containers, (listed) => listed.filter(({ annotations }) => annotations[POD_NAMESPACE] === namespace && annotations[POD_NAME] === pod));
@@ -118,46 +190,129 @@ export const makeFreezes = ({ runsc, tasks, dir, eventWaitMs = EVENT_WAIT_MS }: 
       if (unseen > 0) yield* Effect.logWarning(`containerd told no event of ${unseen} of the ${seen.length} task(s) of ${namespace}/${pod} within ${eventWaitMs} ms of its ${action}, which it answered done`);
     });
 
-  const freeze = ({ namespace, pod }: FreezeRequest) =>
-    locked(`${namespace}/${pod}`, Effect.gen(function*() {
-      if ((yield* Effect.promise(() => frozenOf(dir, namespace, pod))).length > 0) return;
-      const containers: readonly ListedContainer[] = yield* ofPod(namespace, pod);
-      if (containers.length === 0) return yield* new NoSandbox({ namespace, pod });
-      const notRunning = containers.find(({ status }) => status !== "running");
-      if (notRunning) return yield* new NotFreezable({ namespace, pod, reason: `its container ${notRunning.id} is ${notRunning.status}, not running` });
-      const events = yield* tasks.events([PAUSED_TOPIC]);
-      const paused: string[] = [];
-      for (const { id } of containers) {
-        yield* tasks.pause(id).pipe(
-          // Those paused resumed, as none is frozen.
-          Effect.tapError(() => Effect.andThen(Effect.forEach(paused.toReversed(), (each) => Effect.ignore(tasks.resume(each)), { discard: true }), record(namespace, pod, []))),
-        );
-        paused.push(id);
-        yield* record(namespace, pod, paused);
+  /**
+   * Resumes each of `containers` of the pod `pod` of `namespace`, as a freeze that did not end frozen does, whatever it
+   * paused: each asked, as one whose pause failed may be paused all the same, what fails of it said. Its record is kept,
+   * `freezing`, for the sweep, which takes it up once it is stale.
+   */
+  const undone = (namespace: string, pod: string, containers: readonly string[]) =>
+    Effect.gen(function*() {
+      for (const id of containers.toReversed()) {
+        yield* tasks.resume(id).pipe(Effect.catch((error) => Effect.logDebug(`resuming ${id} of ${namespace}/${pod}, whose freeze did not end frozen: ${error.message}`)));
       }
-      const seen = yield* Effect.forEach(paused, (id) => events.seen(PAUSED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" });
-      yield* counted("freeze", namespace, pod, seen);
-    }).pipe(Effect.scoped, withAlasioSpan("alasio.node_agent.freeze", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
+    });
 
-  const thaw = ({ namespace, pod }: FreezeRequest) =>
-    locked(`${namespace}/${pod}`, Effect.gen(function*() {
-      const frozen = yield* Effect.promise(() => frozenOf(dir, namespace, pod));
-      if (frozen.length === 0) return;
+  /** Thaws the pod `pod` of `namespace` whose record is `recorded`, under its lock: each container runsc holds paused resumed, then its record removed. */
+  const thawRecorded = (namespace: string, pod: string, recorded: Frozen) =>
+    Effect.gen(function*() {
       const began = yield* Clock.currentTimeMillis;
       // Of those it paused, those runsc holds paused still: one gone since is resumed by none.
       const held = new Set((yield* ofPod(namespace, pod)).filter(({ status }) => status === "paused").map(({ id }) => id));
       const events = yield* tasks.events([RESUMED_TOPIC]);
       const resumed: string[] = [];
-      for (const id of frozen.toReversed()) {
+      for (const id of recorded.containers.toReversed()) {
         if (!held.has(id)) continue;
         yield* tasks.resume(id);
         resumed.push(id);
       }
       const seen = yield* Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" });
-      yield* record(namespace, pod, []);
+      yield* record(namespace, pod, null);
       yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": (yield* Clock.currentTimeMillis) - began });
       yield* counted("thaw", namespace, pod, seen);
-    }).pipe(Effect.scoped, withAlasioSpan("alasio.node_agent.thaw", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
+    }).pipe(Effect.scoped);
 
-  return { freeze, thaw };
+  const freeze = ({ namespace, pod, lease }: FreezeRequest) =>
+    locked(`${namespace}/${pod}`, Effect.gen(function*() {
+      const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
+      if (recorded?.state === "frozen") return;
+      // A freeze of it cut short before, its record left: undone first.
+      if (recorded) yield* thawRecorded(namespace, pod, recorded);
+      const containers: readonly ListedContainer[] = yield* ofPod(namespace, pod);
+      if (containers.length === 0) return yield* new NoSandbox({ namespace, pod });
+      const notRunning = containers.find(({ status }) => status !== "running");
+      if (notRunning) return yield* new NotFreezable({ namespace, pod, reason: `its container ${notRunning.id} is ${notRunning.status}, not running` });
+      // Of its binding's Lease as its gateway marked it, where it says one: refused where it moved since, as a bind of it moves it.
+      if (lease && cluster) {
+        const now = (yield* cluster.leases(namespace))?.find(({ name }) => name === lease.name);
+        if (!now || now.version !== lease.version || !now.frozen) {
+          return yield* new NotFreezable({ namespace, pod, reason: `its binding's Lease ${lease.name} is ${now ? `at version ${now.version}${now.frozen ? "" : ", running"}` : "gone"}, not frozen at version ${lease.version} as its freeze was asked` });
+        }
+      }
+      const events = yield* tasks.events([PAUSED_TOPIC]);
+      const ids = containers.map(({ id }) => id);
+      const at = yield* Clock.currentTimeMillis;
+      // Recorded before any is paused, so none is ever paused by it with no record of it.
+      yield* record(namespace, pod, { containers: ids, state: "freezing", at });
+      yield* Effect.gen(function*() {
+        for (const id of ids) yield* tasks.pause(id);
+        const seen = yield* Effect.forEach(ids, (id) => events.seen(PAUSED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" });
+        yield* record(namespace, pod, { containers: ids, state: "frozen", at });
+        yield* counted("freeze", namespace, pod, seen);
+      }).pipe(
+        // However it ends but frozen, every container it was to pause resumed: failed, timed out, or interrupted as its caller gave up.
+        Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : undone(namespace, pod, ids))),
+      );
+    }).pipe(Effect.scoped, withAlasioSpan("alasio.node_agent.freeze", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
+
+  const thaw = ({ namespace, pod }: FreezeRequest) =>
+    locked(`${namespace}/${pod}`, Effect.gen(function*() {
+      const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
+      if (recorded) yield* thawRecorded(namespace, pod, recorded);
+    }).pipe(withAlasioSpan("alasio.node_agent.thaw", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
+
+  /** What the sweep does of the pod `pod` of `namespace`, recorded as `recorded` at `now`, as the module says: why it thaws it, ends it, or removes its record; null where none. */
+  const sweptOf = (namespace: string, pod: string, recorded: Frozen, now: number) =>
+    Effect.gen(function*() {
+      if ((yield* ofPod(namespace, pod)).length === 0) return { remove: "its pod's sandbox runs here no more" } as const;
+      const stale = now - recorded.at >= staleMs;
+      if (recorded.state === "freezing") return stale ? ({ thaw: "its freeze was cut short" } as const) : null;
+      if (!cluster) return null;
+      const deleting = yield* cluster.deleting(namespace, pod);
+      if (typeof deleting === "number") return now - deleting >= staleMs ? ({ end: `its pod has been deleting for ${Math.round((now - deleting) / 1000)} s, no gateway thawing it to save it` } as const) : null;
+      if (!stale || deleting === "gone") return null;
+      const leases = yield* cluster.leases(namespace);
+      if (leases === null) return null;
+      const holding = leases.find(({ holder }) => holder === pod);
+      if (!holding) return { thaw: "no binding's Lease holds its pod" } as const;
+      if (!holding.frozen) return { thaw: `its binding's Lease ${holding.name} says it runs, at version ${holding.version}` } as const;
+      return null;
+    });
+
+  const sweep = Effect.gen(function*() {
+    const thawed: string[] = [];
+    const ended: string[] = [];
+    const removed: string[] = [];
+    const files = yield* Effect.promise(() => readdir(dir).catch(() => [] as string[]));
+    for (const file of files.filter((name) => name.endsWith(".json"))) {
+      const [namespace = "", pod = ""] = file.slice(0, -".json".length).split("_");
+      const key = `${namespace}/${pod}`;
+      // One under way is its caller's.
+      if ((locks.get(key)?.holding ?? 0) > 0) continue;
+      yield* locked(key, Effect.gen(function*() {
+        const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
+        if (!recorded) return;
+        const swept = yield* sweptOf(namespace, pod, recorded, yield* Clock.currentTimeMillis);
+        if (swept === null) return;
+        if ("remove" in swept) {
+          yield* record(namespace, pod, null);
+          removed.push(key);
+          return yield* Effect.logInfo(`removed the record of ${key}'s freeze, as ${swept.remove}`);
+        }
+        if ("end" in swept && cluster) {
+          yield* Effect.logWarning(`ending ${key}'s sandbox, frozen, never thawed, as ${swept.end}: its state is its last save's`);
+          yield* cluster.end(namespace, pod);
+          yield* record(namespace, pod, null);
+          ended.push(key);
+          return;
+        }
+        if (!("thaw" in swept)) return;
+        yield* Effect.logWarning(`thawing ${key}, as ${swept.thaw}`);
+        yield* thawRecorded(namespace, pod, recorded).pipe(withAlasioSpan("alasio.node_agent.thaw", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } }));
+        thawed.push(key);
+      }).pipe(Effect.catch((error) => Effect.logWarning(`the sweep of ${key}'s freeze failed, so it is looked at again: ${error.message}`))));
+    }
+    return { thawed, ended, removed };
+  });
+
+  return { freeze, thaw, sweep };
 };

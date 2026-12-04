@@ -76,7 +76,7 @@ function memoryNode() {
   const froze = (name: string) => {
     for (const container of [`${name}-pause`, `${name}-bayma`]) releases.held(container, "paused");
     mkdirSync(frozenDir, { recursive: true });
-    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`] }));
+    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`], state: "frozen", at: Date.now() }));
   };
   const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
   /** The binding Leases of each namespace, as the API server would list them, where the test gives any: each holding its pod, at its version, saying its tier. */
@@ -282,8 +282,10 @@ test("a sandbox the agent froze, its containers paused, is counted frozen, of al
     assert.equal(memory.budgetBytes, (16 * GIB - NODE_MEMORY_RESERVED_BYTES - NODE_MEMORY_SOFT_EVICTION_BYTES) / 2);
     assert.equal(memory.budgetedBytes, 2 * GIB);
     // And its gauges: counted, and its memory, frozen, and held ahead.
-    const gauges = await node.gauges(["alasio.node_agent.sandboxes", "alasio.node_agent.sandboxes.memory", "alasio.node_agent.memory.budgeted"]);
+    const gauges = await node.gauges(["alasio.node_agent.sandboxes", "alasio.node_agent.sandboxes.memory", "alasio.node_agent.memory.budgeted", "alasio.node_agent.sandboxes.lease_version"]);
     assert.deepEqual(gauges["alasio.node_agent.sandboxes"], { "alasio.sandbox.tier=bound": 0, "alasio.sandbox.tier=frozen": 1, "alasio.sandbox.tier=standby": 0, "alasio.sandbox.tier=free": 0 });
+    // Reading no Lease, as an agent that freezes none reads none, it says no Lease's version.
+    assert.deepEqual(gauges["alasio.node_agent.sandboxes.lease_version"], {});
     assert.equal(gauges["alasio.node_agent.sandboxes.memory"]?.["alasio.sandbox.tier=frozen,alasio.memory.part=cgroup"], 2 * GIB);
     assert.deepEqual(gauges["alasio.node_agent.memory.budgeted"], { "": 2 * GIB });
     // And as the guard reads them, without their split.

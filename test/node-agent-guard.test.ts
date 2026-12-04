@@ -199,7 +199,7 @@ function guardedNode() {
   const froze = (name: string) => {
     for (const container of [`${name}-pause`, `${name}-bayma`]) releases.held(container, "paused");
     mkdirSync(frozenDir, { recursive: true });
-    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`] }));
+    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`], state: "frozen", at: Date.now() }));
   };
   const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
   const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim() : null);
