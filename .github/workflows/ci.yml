@@ -16,6 +16,12 @@ on:
         description: "Release the upgrade shard upgrades from, as 10.0.29 (npm's latest if empty)"
         type: string
         default: ""
+      # How the end-to-end runs' restores read the snapshots bucket: the installation's default
+      # unless said; presigned on two agents is the test of that path across nodes.
+      restore-reads:
+        description: "How restores read the snapshots bucket, proxy or presigned (the installation's default if empty)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -196,6 +202,7 @@ jobs:
           ALASIO_E2E_SHARD: ${{ matrix.shard }}
           ALASIO_E2E_REGISTRY: ${{ needs.images.outputs.registry }}
           ALASIO_E2E_PREVIOUS: ${{ needs.images.outputs.previous }}
+          ALASIO_E2E_RESTORE_READS: ${{ inputs.restore-reads }}
       - name: ufw's rules are as they were before alasio
         if: matrix.firewall == 'ufw'
         run: |
