@@ -7,12 +7,15 @@
  *   node s3.ts mkbucket
  *   node s3.ts bytes <prefix>             the bytes of the objects under <prefix>
  *   node s3.ts copy <from> <to>           copies the object <from> as <to>, in the bucket
+ *   node s3.ts put <key> <file>           puts the file as the object <key>, saying its ETag
  *
  * Each prints one JSON object.
  */
 import { parseArgs } from "node:util";
 
-import { CopyObjectCommand, CreateBucketCommand, ListObjectsV2Command, S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
+import { createReadStream, statSync } from "node:fs";
+
+import { CopyObjectCommand, CreateBucketCommand, ListObjectsV2Command, PutObjectCommand, S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
 
 function variable(name: string): string {
   const value = process.env[name];
@@ -66,7 +69,8 @@ if (/(^|\/)s3\.(ts|mjs)$/u.test(process.argv[1] ?? "")) {
     })
     : command === "bytes" ? { prefix: first, bytes: (await list(store, first)).reduce((sum, { bytes }) => sum + bytes, 0) }
     : command === "copy" ? await store.client.send(new CopyObjectCommand({ Bucket: store.bucket, Key: second, CopySource: `${store.bucket}/${first}` })).then(() => ({ copied: first, to: second }))
+    : command === "put" ? await store.client.send(new PutObjectCommand({ Bucket: store.bucket, Key: first, Body: createReadStream(second), ContentLength: statSync(second).size })).then(({ ETag }) => ({ key: first, etag: ETag ?? "" }))
     : null;
-  if (said === null) throw new Error("usage: s3.ts mkbucket | bytes <prefix> | copy <from> <to>");
+  if (said === null) throw new Error("usage: s3.ts mkbucket | bytes <prefix> | copy <from> <to> | put <key> <file>");
   console.log(JSON.stringify(said));
 }

@@ -782,7 +782,15 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // their pods under them.
       // The benchmark's saved and released by its harness alone, and its images kept on the node for its warm restores.
       snapshots: SHARD === "bench"
-        ? { releaseAfter: "24h", liveEvery: "24h", nodeCache: "16Gi" }
+        ? {
+          releaseAfter: "24h",
+          liveEvery: "24h",
+          nodeCache: "16Gi",
+          // Spike: how the bench run keeps pages in the bucket and reads them back, as its settings say.
+          ...(process.env["BENCH_PAGES_COMPRESSION"] ? { pagesCompression: process.env["BENCH_PAGES_COMPRESSION"] } : {}),
+          ...(process.env["BENCH_RESTORE_READS"] ? { restoreReads: process.env["BENCH_RESTORE_READS"] } : {}),
+          ...(process.env["BENCH_RESTORE_WRITES_CACHE"] ? { restoreWritesCache: process.env["BENCH_RESTORE_WRITES_CACHE"] === "true" } : {}),
+        }
         : {
           releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.

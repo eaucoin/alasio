@@ -38,7 +38,7 @@ import type { V1Pod } from "@kubernetes/client-node";
 
 import { BINDING_LABEL, keyHash } from "../../src/binder/names.ts";
 import { compactionDue, type Manifest } from "../../src/node-agent/agent.ts";
-import { gvisorDirectory, RUNSC_ROOT } from "../../src/node-agent/names.ts";
+import { gvisorDirectory, RUNSC_ROOT, SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { dumpClusterState, kube, nodeAgents, onNode, SESSIONS, setUp, tearDown } from "../../test/e2e/harness.ts";
 import {
@@ -94,6 +94,29 @@ interface Held {
   result: Result;
   readonly fromMs: number;
   readonly toMs: number;
+}
+
+/**
+ * Spike: `manifest` as it would be had the node agent kept its pages files as they are: each the bucket keeps as its stored
+ * form put as it is beside it, from the node's cache, which holds every image of the snapshot once its warm restore has read
+ * them, its manifest's file naming that object's ETag and no stored form.
+ */
+async function rawManifestOf(node: string, workspace: string, manifest: Manifest): Promise<Manifest> {
+  const layers = [];
+  for (const layer of manifest.layers) {
+    const files = [];
+    for (const { stored, ...file } of layer.files) {
+      if (stored === undefined) {
+        files.push(file);
+        continue;
+      }
+      const key = `${SESSIONS}/${workspace}/layers/${layer.digest}/${file.path}`;
+      const put = JSON.parse(await inAgentNetwork(node, [new URL("dist/s3.mjs", COMMON).pathname, "put", key, `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${workspace}/layers/${layer.digest}/${file.path}`])) as { readonly etag: string };
+      files.push({ ...file, etag: put.etag });
+    }
+    layers.push({ ...layer, files });
+  }
+  return { ...manifest, layers };
 }
 
 /**
@@ -228,29 +251,43 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     letGo(warmHeld, await endUnsaved(workspace, warm.pod));
 
     phase = "restore-cold";
-    await agentOk(node, "DELETE", `/workspaces/${SESSIONS}/${workspace}`);
-    await agentOk(node, "POST", "/workspaces/clones", { from: { environment: SESSIONS, workspace: copy }, to: { environment: SESSIONS, workspace }, quotaBytes: quota.capacityBytes });
-    // Its snapshot current again, its manifest put back as current.json, as a checkpoint commits it (src/node-agent/agent.ts commit),
-    // and its release recorded again with that manifest, as the gateway records one (src/gateway/snapshots.ts recordRelease).
-    await inAgentNetwork(node, [new URL("dist/s3.mjs", COMMON).pathname, "copy", `${SESSIONS}/${workspace}/manifests/${manifest.snapshot}.json`, `${SESSIONS}/${workspace}/current.json`]);
-    await agentOk(node, "PUT", `/workspaces/${SESSIONS}/${workspace}/released`, { snapshot: manifest.snapshot, release: manifest.release, manifest });
-    const cacheRemoved = await coldCaches(workspace);
-    const coldStandby = await standbyFor(node, standbyArm(run));
-    const coldBeside = load === null ? null : await load.beside("cold");
-    // In cold-save, saved live as soon as every page is resident, before the node has fetched the restored image whole.
-    const afterCold = VARIANT === "cold-save" ? () => savedAfterCold(workspace, sessionId, fixture, sizeMib, run) : null;
-    const cold = await restore(node, workspace, sessionId, fixture, runId, manifest, "cold", afterCold ?? undefined);
-    const coldHeld = hold({
-      fixture, sizeMib, run, phase: "restore-cold", ...restoreOutcome(cold, "bucket"), metrics: cold.metrics, correctness: cold.probed.correctness,
-      details: { ...cold.details, standby_before: coldStandby, cache_removed: cacheRemoved, mixed: coldBeside === null ? null : await coldBeside() },
-    }, cold.window.fromMs, cold.window.toMs);
-    if (afterCold !== null) {
-      const saved = cold.during;
-      if (saved === null) throw new Error("the cold restore did not save it after");
-      hold(saved.result, saved.fromMs, saved.toMs);
-      if (!saved.result.ok) throw new Error(saved.result.failure ?? "the live checkpoint after the cold restore failed");
+    // Spike: where the installation keeps pages compressed, each run's cold restore made twice, of the same images, paired: as
+    // alasio stored them, and as it would have kept them as they are, each pages file put beside by the bench from the node's
+    // cache; the order turning each run.
+    const raw = process.env["BENCH_PAGES_COMPRESSION"] === "zstd" ? await rawManifestOf(node, workspace, manifest) : null;
+    const arms = raw === null ? ["as-installed"] : run % 2 === 0 ? ["stored", "raw"] : ["raw", "stored"];
+    for (const arm of arms) {
+      const restored = arm === "raw" && raw !== null ? raw : manifest;
+      await agentOk(node, "DELETE", `/workspaces/${SESSIONS}/${workspace}`);
+      await agentOk(node, "POST", "/workspaces/clones", { from: { environment: SESSIONS, workspace: copy }, to: { environment: SESSIONS, workspace }, quotaBytes: quota.capacityBytes });
+      // Its snapshot current again, its manifest put back as current.json, as a checkpoint commits it (src/node-agent/agent.ts commit),
+      // and its release recorded again with that manifest, as the gateway records one (src/gateway/snapshots.ts recordRelease).
+      if (restored === manifest) {
+        await inAgentNetwork(node, [new URL("dist/s3.mjs", COMMON).pathname, "copy", `${SESSIONS}/${workspace}/manifests/${manifest.snapshot}.json`, `${SESSIONS}/${workspace}/current.json`]);
+      } else {
+        const file = join(BENCH_DIR, `raw-${workspace}.json`);
+        writeFileSync(file, JSON.stringify(restored));
+        await inAgentNetwork(node, [new URL("dist/s3.mjs", COMMON).pathname, "put", `${SESSIONS}/${workspace}/current.json`, file]);
+      }
+      await agentOk(node, "PUT", `/workspaces/${SESSIONS}/${workspace}/released`, { snapshot: restored.snapshot, release: restored.release, manifest: restored });
+      const cacheRemoved = await coldCaches(workspace);
+      const coldStandby = await standbyFor(node, standbyArm(run));
+      const coldBeside = load === null ? null : await load.beside("cold");
+      // In cold-save, saved live as soon as every page is resident, before the node has fetched the restored image whole.
+      const afterCold = VARIANT === "cold-save" ? () => savedAfterCold(workspace, sessionId, fixture, sizeMib, run) : null;
+      const cold = await restore(node, workspace, sessionId, fixture, runId, restored, "cold", afterCold ?? undefined);
+      const coldHeld = hold({
+        fixture, sizeMib, run, phase: "restore-cold", ...restoreOutcome(cold, "bucket"), metrics: cold.metrics, correctness: cold.probed.correctness,
+        details: { ...cold.details, arm, standby_before: coldStandby, cache_removed: cacheRemoved, mixed: coldBeside === null ? null : await coldBeside() },
+      }, cold.window.fromMs, cold.window.toMs);
+      if (afterCold !== null) {
+        const saved = cold.during;
+        if (saved === null) throw new Error("the cold restore did not save it after");
+        hold(saved.result, saved.fromMs, saved.toMs);
+        if (!saved.result.ok) throw new Error(saved.result.failure ?? "the live checkpoint after the cold restore failed");
+      }
+      letGo(coldHeld, await endUnsaved(workspace, cold.pod));
     }
-    letGo(coldHeld, await endUnsaved(workspace, cold.pod));
     phase = "done";
   } catch (error) {
     if (error instanceof Uncalibrated) throw error;
