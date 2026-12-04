@@ -114,6 +114,7 @@ import {
   restartNodeContainer,
   RELEASE_AFTER_SECONDS,
   LIVE_EVERY_SECONDS,
+  RESTORE_READS,
   runCronJob,
   SESSIONS,
   setUp,
@@ -2305,6 +2306,9 @@ function assertNoCapability(pod: V1Pod | null): void {
   }
 }
 
+/** How the node agents say a restore from the bucket reads it, as the installation has them read it (RESTORE_READS). */
+const READ_BY = RESTORE_READS === "presigned" ? "read by URLs straight from the store" : "read through the node agent's proxy";
+
 if (inShard("snapshots")) {
   describe("sessions released into whole-sandbox snapshots, and restored from them", () => {
     /** The session released and restored, its REPL, the pod it ran in before, and its snapshot. */
@@ -2569,6 +2573,8 @@ if (inShard("snapshots")) {
       const node = (await sessionPod(session)).spec?.nodeName;
       assert.ok(node, `the session ${session} runs on no node`);
       await untilReleased(session, since);
+      const manifest = await snapshotOf(session);
+      assert.ok(manifest, `the session ${session} was released with no snapshot`);
       // Its node takes no pod of the session's, and has no agent to prepare its snapshot,
       // which another node's agent then reads from the bucket.
       const taints = (await kube.get<V1Node>(ref("Node", node)))?.spec?.taints ?? [];
@@ -2583,6 +2589,12 @@ if (inShard("snapshots")) {
         const restoredOn = (await bindSession(session)).node;
         const answered = Date.now() - binding;
         assert.ok(restoredOn && restoredOn !== node, `the session was restored on ${restoredOn}, where it was saved`);
+        // Read from the bucket by the other node's agent, as the installation has its restores read it: by URLs straight
+        // from the store, which another node's restore reaches across the cluster, or through that agent's proxy.
+        const there = (await nodeAgents()).get(restoredOn);
+        assert.ok(there, `no node agent runs ready on ${restoredOn}`);
+        const preparedThere = (await kube.logs(NAMESPACE, there, "node-agent")).split("\n").filter((line) => line.includes(`prepared the snapshot ${manifest.snapshot} of ${SESSIONS}/${session} from the `));
+        assert.ok(preparedThere.some((line) => line.includes(` from the bucket, ${READ_BY}: `)), `${restoredOn}'s agent prepared ${manifest.snapshot} so: ${preparedThere.join(" | ") || "not at all"}`);
         const seen = await repl.read(session, sessionId);
         assert.deepEqual([seen.live, seen.checkpointed], [`moved by ${session}`, `moved by ${session}`]);
         assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
@@ -2768,7 +2780,7 @@ if (inShard("snapshots")) {
         assert.equal(summed.sha256, sha256);
         assert.match(summed.notice ?? "", CAME_BACK_WHOLE);
         const line = await prepared(snapshot.snapshot);
-        assert.ok(line.includes(` from the ${from}: `), line);
+        assert.ok(line.includes(from === "cache" ? " from the cache: " : ` from the bucket, ${READ_BY}: `), line);
         t.diagnostic(`restored from the ${from}: the turn's answer came ${answered} ms after its prompt; ${line}`);
         // Its gateways held what it put and got within their memory, never killed for it.
         const gateways = await gatewaysMemory();
@@ -2845,9 +2857,13 @@ if (inShard("snapshots")) {
         await until(`a node agent ready again on ${node}`, async () => ((await nodeAgents()).has(node) ? true : undefined), 300_000);
       }
       if (throughSocket) {
-        // The agent that came back took the restore's token back, as the one stopped kept it on the node.
+        // The agent that came back took the restore's token back, as the one stopped kept it on the node; or, by URLs, the
+        // following of its reads.
         const again = (await nodeAgents()).get(node) ?? "";
-        assert.match(await kube.logs(NAMESPACE, again, "node-agent"), /the node agent took back the tokens of [1-9]\d* restores reading the snapshots bucket through it/u, again);
+        const tookBack = RESTORE_READS === "presigned"
+          ? /the node agent took back the following of [1-9]\d* restores reading the snapshots bucket by URLs/u
+          : /the node agent took back the tokens of [1-9]\d* restores reading the snapshots bucket through it/u;
+        assert.match(await kube.logs(NAMESPACE, again, "node-agent"), tookBack, again);
       }
       // Saved again, as a sandbox whose background reads failed could be no more.
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
@@ -2896,7 +2912,7 @@ if (inShard("snapshots")) {
       for (const { pod, store } of throttled) await store.undone().catch((error: unknown) => console.error(`# could not undo the throttle and cut of ${pod}'s store: ${error instanceof Error ? error.message : String(error)}`));
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's reads refused, its save failing, its pod gone; it comes back from bayma's checkpoints`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's reads refused, its save failing, its pod gone; it comes back from bayma's checkpoints`, { skip: RESTORE_READS === "presigned" && "its restore reads by URLs, not through the node agent whose store goes away" }, async (t) => {
       // Its node's agent bounding a release's save of a sandbox still loading by timings shorter than an installation may
       // set, for this test alone, rolled out on every node, so that its revocation comes before bayma's hook bounds itself,
       // and its latest so soon that runsc is given no load wait.
@@ -2949,7 +2965,7 @@ if (inShard("snapshots")) {
       assert.match(seen.notice ?? "", CAME_BACK_FROM_CHECKPOINT);
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, has a release's save of it still loading deferred once runsc's wait for its pages expires: its pod bound still, its sandbox running on, its restore's token held; its store back, it is released whole`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, has a release's save of it still loading deferred once runsc's wait for its pages expires: its pod bound still, its sandbox running on, its restore's token held; its store back, it is released whole`, { skip: RESTORE_READS === "presigned" && "its restore reads by URLs, not through the node agent whose store goes away" }, async (t) => {
       // Its node's agent giving runsc a load wait shorter than an installation's, for this test alone, rolled out on every node.
       await nodeAgentsWith(LOADING_SAVE_TEST_TIMINGS_VARIABLE, JSON.stringify(DEFERRING_TEST_TIMINGS));
       try {

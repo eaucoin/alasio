@@ -13,6 +13,9 @@
  *
  * ALASIO_E2E_AGENTS is the number of agent nodes beside the server (0 unless set), and
  * ALASIO_E2E_KEEP=1 keeps the cluster, its registry and the run's directory afterwards.
+ * ALASIO_E2E_RESTORE_READS, where set, is how the installation's restores read the snapshots
+ * bucket (sessions.snapshots.restoreReads): `presigned` runs them straight from the store, as a run
+ * on two agents proves that path across nodes.
  * ALASIO_E2E_REGISTRY names a registry the images were pushed to already, each as
  * `<registry>/<name>:e2e`, as CI's images job pushes them once for all its end-to-end
  * runs: `alasio init` pulls the node image, and the nodes alasio's, from there, without a
@@ -91,6 +94,8 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 export const TARGET = targetOf(process.env["ALASIO_E2E_TARGET"]);
 /** Agent nodes beside the server. */
 export const AGENTS = Number(process.env["ALASIO_E2E_AGENTS"] ?? 0);
+/** How the installation's restores read the snapshots bucket, where the run says (ALASIO_E2E_RESTORE_READS); its default otherwise. */
+export const RESTORE_READS = process.env["ALASIO_E2E_RESTORE_READS"] || "";
 /** Whether the cluster, and the run's directory, are kept afterwards. */
 export const KEEP = process.env["ALASIO_E2E_KEEP"] === "1";
 /** The cluster in Docker: one of its own for each number of agents, so runs of each can be kept side by side. */
@@ -787,6 +792,7 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
           releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.
           ...(SHARD === "snapshots" ? { liveEvery: `${LIVE_EVERY_SECONDS}s` } : {}),
+          ...(RESTORE_READS ? { restoreReads: RESTORE_READS } : {}),
         },
       // On one agent, but in the snapshots shard, where a session runs on any node, as it may be restored on another than it was saved on.
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
