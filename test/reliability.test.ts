@@ -308,6 +308,7 @@ test("alasio's services wire the durable outbox into final response delivery", a
       codexLoginUrl: CODEX_LOGIN_URL,
       bindSessionAhead: false,
       hintSessions: false,
+      hintGaps: false,
       pod: "alasio-composition",
       inKubernetes: false,
       harnessRole: HARNESS_ROLE,

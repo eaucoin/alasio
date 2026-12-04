@@ -23,6 +23,7 @@ import type {
 import { COMPUTE_CTL_PORT, COMPUTE_PORT, computeId, MAIN, REPLICA_SUFFIX, replicaId } from "../../../neon/control/branches.ts";
 import { SERVING_LABEL, SUSPEND_AFTER } from "../../../neon/control/endpoints.ts";
 import { DATABASE, PAGESERVER_ZONE, ROLE } from "../../../neon/control/secrets.ts";
+import { SESSIONS_PROMOTE_VARIABLE } from "../../../src/gateway/names.ts";
 import { imageReference } from "../images.ts";
 import { computeRestartPolicy, computeServingPolicy } from "./admission.ts";
 import {
@@ -133,6 +134,8 @@ function setup(config: InstallConfig): KubernetesObject[] {
               { name: "S3_BUCKET_LAKE", value: objectStore.buckets.lake },
               { name: "S3_BUCKET_BACKUPS", value: objectStore.buckets.backups },
               { name: "WEBHOOK_ADDRESS", value: config.webhook.publicAddress },
+              // The webhook intake's token for the gateway's promotes written, where chats' sessions are promoted.
+              ...(config.sessions.promote ? [{ name: SESSIONS_PROMOTE_VARIABLE, value: "1" }] : []),
               { name: "WORKSPACES_NAME", value: workspaceStorage.name },
               { name: "WORKSPACES_BUCKET", value: objectStore.buckets.workspaces },
               { name: "WORKSPACES_BUCKET_URL", value: workspacesBucketUrl(config) },

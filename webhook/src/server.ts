@@ -94,10 +94,14 @@ const produce = async (topic: string, key: string, value: Buffer): Promise<void>
 };
 
 // Where it promotes: each written update's chat's session, asked of the sandbox gateway; what fails of it logged, and counted.
+// One given the gateway's address but not yet its token, which the stack's setup writes after, promotes none, said once, and
+// takes Telegram's updates all the same: it is reached from the internet, and must not stop for a promote's token.
 const promoteUrl = process.env["PROMOTE_URL"]?.trim();
+const promoteToken = process.env["PROMOTE_TOKEN"]?.trim();
+if (promoteUrl && !promoteToken) log("promoting no chat's session, as no token for it is given yet", {});
 let unpromoted = 0;
-const promote = promoteUrl
-  ? promoteBy(promoteUrl, required("PROMOTE_TOKEN"), (why) => {
+const promote = promoteUrl && promoteToken
+  ? promoteBy(promoteUrl, promoteToken, (why) => {
     unpromoted += 1;
     log("a promote was not taken", { why });
   })
@@ -144,9 +148,10 @@ const health = createHttpServer((request, response) => {
       "# HELP webhook_requests_total Requests the intake answered, by outcome and environment",
       "# TYPE webhook_requests_total counter",
       ...[...counts].map(([labels, count]) => `webhook_requests_total{${labels}} ${count}`),
-      "# HELP webhook_promotes_failed_total Promotes the sandbox gateway did not take in time",
-      "# TYPE webhook_promotes_failed_total counter",
-      `webhook_promotes_failed_total ${unpromoted}`,
+      // Where it promotes alone.
+      ...(promote
+        ? ["# HELP webhook_promotes_failed_total Promotes the sandbox gateway did not take in time", "# TYPE webhook_promotes_failed_total counter", `webhook_promotes_failed_total ${unpromoted}`]
+        : []),
       "# HELP webhook_routes The environments the intake routes",
       "# TYPE webhook_routes gauge",
       `webhook_routes ${routes.size}`,
