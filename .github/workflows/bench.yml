@@ -196,6 +196,12 @@ jobs:
           npm ci
           (cd bench/common && bun install --frozen-lockfile && npm run typecheck && node driver/build.ts && npm test)
           node --test --test-concurrency=1 bench/alasio/test/*.test.ts
+      # Spike: the codec measure (bench/codec), built for the bench to run of each case's first release.
+      - name: The codec measure
+        run: |
+          curl -sSfL https://go.dev/dl/go1.24.0.linux-amd64.tar.gz | tar -C "$RUNNER_TEMP" -xz
+          (cd bench/codec && "$RUNNER_TEMP/go/bin/go" build -o "$RUNNER_TEMP/codec" .)
+          echo "BENCH_CODEC=$RUNNER_TEMP/codec" | tee --append "$GITHUB_ENV"
       - name: The runner
         run: |
           mkdir -p "$BENCH_DIR"

@@ -48,6 +48,16 @@ export async function bootLog(node: string, sandboxId: string): Promise<string[]
  * the node agent's guard gives memory.oom.group and limits, those as they are read back: its
  * oom.group, and its memory.max, null where it has none.
  */
+/** Spike: the CPU the pod of `uid` used and was throttled for, as its cgroup's cpu.stat says (usage_usec, nr_periods, nr_throttled, throttled_usec). */
+export async function podCpuStat(node: string, uid: string): Promise<Record<string, number>> {
+  const printed = await onNode(node, [
+    `dir=$(find /sys/fs/cgroup -maxdepth 6 -type d \\( -name '*pod${uid}*' -o -name '*pod${uid.replaceAll("-", "_")}*' \\) | head -n 1)`,
+    `[ -n "$dir" ] || exit 0`,
+    `grep -E '^(usage_usec|nr_periods|nr_throttled|throttled_usec) ' "$dir/cpu.stat"`,
+  ].join("; "));
+  return Object.fromEntries(printed.split("\n").map((line) => line.split(" ")).filter(([name, value]) => name && /^[0-9]+$/u.test(value ?? "")).map(([name, value]) => [name, Number(value)]));
+}
+
 export async function podMemory(node: string, uid: string): Promise<{
   readonly peak: number | null;
   readonly current: number | null;

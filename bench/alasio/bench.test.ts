@@ -97,6 +97,25 @@ interface Held {
 }
 
 /**
+ * Spike: the codec measure (bench/codec) of the pages file of `manifest`'s own image, kept stored by the node agent: its
+ * stored form fetched beside it, then measured as the process has the runner, and under a CPU quota of two cores, as a
+ * sandbox's, at GOMAXPROCS 2 and 4; each said in logs/codec-<case>-<how>.json.
+ */
+async function codecMeasures(node: string, workspace: string, fixture: string, sizeMib: number, manifest: Manifest): Promise<void> {
+  const [own] = manifest.layers;
+  const pages = own?.files.find(({ path }) => path === "pages.img");
+  if (own === undefined || pages?.stored === undefined) return;
+  const stored = join(BENCH_DIR, "codec-pages.img.zst");
+  await inAgentNetwork(node, [new URL("dist/s3.mjs", COMMON).pathname, "get", `${SESSIONS}/${workspace}/layers/${own.digest}/pages.img.zst`, stored]);
+  const file = `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${workspace}/layers/${own.digest}/pages.img`;
+  for (const [how, prefix] of [["free", ""], ["quota2-procs2", "systemd-run --scope --quiet -p CPUQuota=200% env GOMAXPROCS=2 "], ["quota2-procs4", "systemd-run --scope --quiet -p CPUQuota=200% env GOMAXPROCS=4 "]] as const) {
+    const out = join(BENCH_DIR, "logs", `codec-${fixture}-${sizeMib}-${how}.json`);
+    await onNode(node, `${prefix}${process.env["BENCH_CODEC"]} ${file} ${stored} ${out} >/dev/null`);
+  }
+  await onNode(node, `rm -f ${stored}`);
+}
+
+/**
  * Spike: `manifest` as it would be had the node agent kept its pages files as they are: each the bucket keeps as its stored
  * form put as it is beside it, from the node's cache, which holds every image of the snapshot once its warm restore has read
  * them, its manifest's file naming that object's ETag and no stored form.
@@ -233,6 +252,8 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       },
     }, stopT0, Date.now());
     await gone(request.pod);
+    // Spike: of the first run of each case, what decoding its release's pages costs (bench/codec), as the gofer would.
+    if (run === 1 && process.env["BENCH_CODEC"]) await codecMeasures(node, workspace, fixture, sizeMib, manifest);
     // The workspace as the release left it, for the cold restore's.
     const quota = JSON.parse(await agentOk(node, "GET", `/workspaces/${SESSIONS}/${workspace}/quota`)) as { readonly capacityBytes: number };
     await agentOk(node, "POST", "/workspaces/clones", { from: { environment: SESSIONS, workspace }, to: { environment: SESSIONS, workspace: copy }, quotaBytes: quota.capacityBytes });

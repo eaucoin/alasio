@@ -15,7 +15,7 @@ import { SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { agentOk, driver, gone, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
-import { bootLog, diskReadBytes, layerCacheBytes, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
+import { bootLog, diskReadBytes, layerCacheBytes, podCpuStat, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
 import type { Metrics } from "./results.ts";
 import { restoreLogged } from "./runsc-log.ts";
 import { compactionAtT0, orchestration, resumeSteps, type Span } from "./spans.ts";
@@ -75,6 +75,8 @@ export async function restore<D = null>(node: string, workspace: string, session
   const name = pod.metadata?.name ?? "";
   if (pod.spec?.nodeName !== node) throw new Error(`the restore's pod ${name} runs on ${pod.spec?.nodeName}, not on ${node}, whose counters the run reads`);
   const memory = await podMemory(node, pod.metadata?.uid ?? "");
+  // Spike: its pod's CPU, and the throttling of its quota, from its start to every page resident.
+  const cpuStat = await podCpuStat(node, pod.metadata?.uid ?? "");
   // What the node agent reads of the node's memory (src/node-agent/memory.ts): this sandbox's, as its pod's cgroup and its Sentry
   // say it, and the node's budget of what is held ahead; none from an agent that does not answer it.
   const nodeMemory = await agentOk(node, "GET", "/memory").then((said) => JSON.parse(said) as NodeMemory, () => null);
@@ -150,7 +152,7 @@ export async function restore<D = null>(node: string, workspace: string, session
   const details = {
     client,
     pod: name, node, standby, source, prepared, restored_snapshot: restoredSnapshot, chain: manifest.layers.length, runsc_restore_ms: logged.runscRestoreMs, logged: logged.said,
-    memory_stat: memory.stat, agent_memory: agentMemory, lease: { bound: lease }, resident_error: error, logs, refusals: probed.refusals, t0_wall_ms: probed.t0_wall_ms, end_wall_ms: Date.now(),
+    memory_stat: memory.stat, cpu_stat: cpuStat, agent_memory: agentMemory, lease: { bound: lease }, resident_error: error, logs, refusals: probed.refusals, t0_wall_ms: probed.t0_wall_ms, end_wall_ms: Date.now(),
     ...(timeline === null ? {} : { pod_timeline: await timeline.stop(pod) }),
   };
   return { probed, metrics, details, pod: name, window, during: duringIt };
