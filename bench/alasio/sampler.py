@@ -6,6 +6,8 @@ and the queues of the TCP connections they carry them on, as JSON lines to stdou
   sample before (only those that used some).
 - host: the runner's CPU ticks since the sample before, user, nice, system, idle, iowait, irq,
   softirq and steal.
+- cgroup: per cgroup of a watched process, the CPU it used and the periods it was throttled since
+  the sample before (only those that changed).
 - tcp: per connection to or from a port of PORTS, in every network namespace of a watched process,
   its receive and send queues (only those with bytes queued, or new since the sample before).
 
@@ -74,6 +76,28 @@ def host_ticks():
         return [int(v) for v in f.readline().split()[1:9]]
 
 
+def cgroup_of(pid):
+    """The cgroup v2 directory of pid's cgroup."""
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            for line in f:
+                if line.startswith("0::"):
+                    return "/sys/fs/cgroup" + line[3:].strip()
+    except OSError:
+        pass
+    return None
+
+
+def cpu_stat(directory):
+    """The usage and throttling of a cgroup, as its cpu.stat says them."""
+    try:
+        with open(f"{directory}/cpu.stat") as f:
+            stat = dict(line.split() for line in f)
+        return int(stat["usage_usec"]), int(stat.get("nr_throttled", 0)), int(stat.get("throttled_usec", 0))
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def watched():
     """The watched processes running, by pid, with their commands."""
     found = {}
@@ -88,6 +112,7 @@ def watched():
 def main():
     ticks, names, seen = {}, {}, set()
     pids = {}
+    groups, group_stats = {}, {}
     host = host_ticks()
     for sample in range(sys.maxsize):
         now = time.time()
@@ -107,13 +132,20 @@ def main():
             ticks[pid] = t
             if pid not in names:
                 names[pid] = args_of(pid)
-                lines.append({"t": now, "kind": "process", "pid": pid, "comm": comm, "args": names[pid]})
+                groups[pid] = cgroup_of(pid)
+                lines.append({"t": now, "kind": "process", "pid": pid, "comm": comm, "args": names[pid], "cgroup": groups[pid]})
             if before is not None and t != before:
                 lines.append({"t": now, "kind": "cpu", "pid": pid, "user": t[0] - before[0], "system": t[1] - before[1]})
             try:
                 namespaces.setdefault(os.readlink(f"/proc/{pid}/ns/net"), pid)
             except OSError:
                 pass
+        for directory in {groups.get(pid) for pid in pids} - {None}:
+            stat = cpu_stat(directory)
+            before = group_stats.get(directory)
+            group_stats[directory] = stat
+            if stat and before and stat != before:
+                lines.append({"t": now, "kind": "cgroup", "cgroup": directory, "usage_us": stat[0] - before[0], "throttled": stat[1] - before[1], "throttled_us": stat[2] - before[2]})
         for ns, pid in namespaces.items():
             for inode, local, remote, state, tx, rx in sockets_of(pid):
                 key = (ns, inode)
