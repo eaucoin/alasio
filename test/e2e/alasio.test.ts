@@ -36,7 +36,8 @@ import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
 import { neonStack } from "../../neon/test/stack.ts";
-import { BINDING_LABEL, FREE_LABEL, keyHash, POOL_LABEL } from "../../src/binder/names.ts";
+import { TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { BINDING_LABEL, FREE_LABEL, keyHash, leaseName, POOL_LABEL } from "../../src/binder/names.ts";
 import { SESSION_FS_ENVIRONMENTS_TOML } from "../../src/codex/sessionfs.ts";
 import { SESSION_FS_CLAUDE_TOOLS } from "../../src/harness/claude/sessionfs.ts";
 import { GATEWAY_RESTART_MS } from "../../src/sandbox/gateway-passing.ts";
@@ -1699,6 +1700,33 @@ if (inShard("sessions")) {
       assert.deepEqual(await harnessPods(), harnesses);
     });
 
+    test("a session frozen, its sandbox paused through containerd's task API as its Lease says it is, answers its next exec with its state once a bind thaws it", async (t) => {
+      const session = await newSession("none");
+      const pod = await sessionPod(session);
+      if (!pod.spec?.runtimeClassName?.startsWith("gvisor")) return t.skip(`its pod runs under ${pod.spec?.runtimeClassName ?? "runc"}, of whose sandboxes the node agent freezes none`);
+      const { sessionId } = await repl.set(session, `held by ${session} as it froze`);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec.nodeName ?? ""];
+      const asked = { namespace: SESSIONS, pod: name };
+      // Frozen and thawed by its node's agent alone, as long as a thaw takes, as the agent answers it.
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      const thawed = await agentPost(node, "/thaw", asked);
+      assert.equal(thawed.status, 204);
+      // Its Lease says it is frozen, the gateway's watch of it given a moment to hear of it, then its agent freezes it, as a
+      // gateway that freezes idle sessions does.
+      const lease = ref("Lease", leaseName(sessionKey(session)), SESSIONS);
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+      await sleep(2_000);
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      // Its next exec, through the gateway, binds it again, which thaws it: its REPL as it was, in the same pod.
+      const began = Date.now();
+      const seen = await repl.read(session, sessionId);
+      const answeredMs = Date.now() - began;
+      assert.equal(seen.live, `held by ${session} as it froze`);
+      assert.equal((await boundPodOf(session))?.name, name);
+      assert.equal((await kube.get(lease))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+      t.diagnostic(`thawed through containerd's task API in ${thawed.ms} ms, as its agent answered it; the exec after its freeze answered in ${answeredMs} ms`);
+    });
+
     test("a message runs a turn on Claude Code, the run's stand-in for it, whose answer reaches the operator, and its transcript the lake", async () => {
       await tg.say("/service claude");
       await tg.waitFor((call) => /^Active: Claude$/mu.test(call.payload.text ?? ""));
@@ -2183,6 +2211,22 @@ async function gatewaysMemory(): Promise<{ readonly text: string; readonly peakO
     return { text: `${name}: peak ${mib(peak)} of ${mib(max)}, ${kills} OOM kills, ${restarts} restarts`, over: /^\d+$/u.test(peak) && /^\d+$/u.test(max) && Number(peak) >= Number(max), kills: Number(kills) || 0, restarts };
   }));
   return { text: seen.map(({ text }) => text).join("; "), peakOverLimit: seen.some(({ over }) => over), oomKills: seen.reduce((sum, { kills }) => sum + kills, 0), restarts: seen.reduce((sum, { restarts }) => sum + restarts, 0) };
+}
+
+/** Asks the node agent on `node` `POST <path>` of `body` with its token, as the gateway asks it: its status, and how long it took, in ms, as curl timed it. */
+async function agentPost(node: string, path: string, body: unknown): Promise<{ readonly status: number; readonly ms: number }> {
+  const pod = (await nodeAgents()).get(node);
+  assert.ok(pod, `no node agent runs ready on ${node}`);
+  const answered = await kube.execOk(NAMESPACE, pod, [
+    "sh",
+    "-c",
+    `curl -sS -o /dev/null -w '%{http_code} %{time_total}' -X POST -H "authorization: Bearer ${NODE_AGENT_TOKEN_VARIABLE}" -H "content-type: application/json" --data "$2" "http://127.0.0.1:$0$1"`,
+    String(NODE_AGENT_PORT),
+    path,
+    JSON.stringify(body),
+  ], { container: "node-agent" });
+  const [status = "", seconds = ""] = answered.trim().split(" ");
+  return { status: Number(status), ms: Math.round(Number(seconds) * 1000) };
 }
 
 /** The session's current snapshot, as a node agent's API gives it to alasio, from the bucket; null when it has none. */
