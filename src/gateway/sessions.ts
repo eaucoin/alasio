@@ -53,6 +53,18 @@
  * of its clients that died (cli/src/manifests/workspace-storage.ts staleSessions), and blocks
  * the workspace restored elsewhere until then.
  *
+ * Where its gateway freezes sessions (`freeze`), a session found idle as one is released is frozen
+ * instead, where its last save is in the store and newer than anything it changed since
+ * (SessionsFreeze `saved`): its binding's Lease says so first (../binder/bindings.ts
+ * TIER_ANNOTATION), and its gateway waits `settleMs` for every front's watch of the Leases to
+ * hear of it, so none routes a request to it but through a bind, which thaws it; then its node's
+ * agent pauses its sandbox (../node-agent/freeze.ts), unless a request of it came meanwhile, its
+ * Lease stamped active, which leaves it running. A bind of it, as a request of it or its promote
+ * asks one, thaws it before it serves (place's `thaw`). One frozen that no bind thaws within
+ * `releaseAfterMs` of its last request is released as an idle one is, thawed first so its save
+ * runs, as one released by its caller, or ending, is. One its agent could not freeze is released
+ * as today; and where nothing says its last save is durable, none is frozen.
+ *
  * Its metrics: how long each attach and detach took (ATTACH_DURATION, DETACH_DURATION), and
  * each binding released, by why (./releases.ts RELEASES): `idle`, released by its sweep; `asked`, by its
  * caller; `lost`, its pod gone while it was bound; `deleted`, its pod ended by other than the
@@ -66,10 +78,10 @@ import type { V1Pod } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
-import { activeAt, type BindingLease, heldLeases } from "../binder/bindings.ts";
+import { activeAt, type BindingLease, frozen, heldLeases, markTier, readLease } from "../binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
-import { baymaIdleness, IDLE_POLL_MS, makeSweep } from "../binder/sweep.ts";
+import { baymaIdleness, IDLE_POLL_MS, lingered, makeSweep } from "../binder/sweep.ts";
 import { bindingToken, type TokenClaims } from "../binder/tokens.ts";
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
@@ -105,6 +117,28 @@ const timed = <A, E, R>(histogram: typeof attachDuration, pool: Pool, effect: Ef
 /** A session's internet. */
 export type NetMode = "none" | "full";
 
+/** The count of the sessions the gateway froze, and thawed, as the module says. */
+export const FREEZES = "alasio.gateway.freezes";
+const freezes = meter.createCounter(FREEZES, { description: "Sessions the gateway froze as they idled, and thawed as they were bound again, by what it did (frozen, thawed)" });
+
+/** How long a frozen session is kept frozen past its last request before it is released as an idle one is, unless the gateway's freezes say. */
+export const FROZEN_RELEASE_AFTER_MS = 30 * 60_000;
+
+/** How long after a session's Lease says it is frozen its gateway waits to freeze it, unless the gateway's freezes say: for every front's watch of the Leases to hear of it. */
+export const FREEZE_SETTLE_MS = 1_000;
+
+/** How the gateway freezes idle sessions, as the module says. */
+export interface SessionsFreeze {
+  /**
+   * Whether the last save of the session `key` of `pool`, bound to `pod` by `lease`, is in the
+   * store and newer than anything it changed since: what a freeze of it waits for, so that losing
+   * a frozen session loses nothing a release would have kept.
+   */
+  readonly saved: (pool: Pool, key: string, lease: BindingLease, pod: V1Pod) => Effect.Effect<boolean>;
+  readonly settleMs?: number | undefined;
+  readonly releaseAfterMs?: number | undefined;
+}
+
 /** What the gateway's sessions are given: its environments, each pool's name by its internet, and when a pod is released. */
 export interface SessionsOptions {
   readonly environments: Environments;
@@ -131,6 +165,8 @@ export interface SessionsOptions {
   readonly mainNamespace?: string;
   /** How long after a restore on a node the next standby is made there, as ./standbys.ts says unless given. */
   readonly standbyAfterMs?: number;
+  /** How idle sessions are frozen rather than released, as the module says: none is unless given. */
+  readonly freeze?: SessionsFreeze | undefined;
 }
 
 /** The most of a workspace's file read where the caller says no less: a received file's, as the node agents write one. */
@@ -214,7 +250,7 @@ export interface Sessions {
 
 /** The gateway's sessions, as the module says, on the node agents, the binder, and the KubeClient, what they run in the background run while the scope lasts. */
 export const makeSessions = Effect.fnUntraced(function*(
-  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, statusPoll = STATUS_POLL, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs }: SessionsOptions,
+  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, statusPoll = STATUS_POLL, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs, freeze }: SessionsOptions,
   agents: NodeAgents,
   binder: Binder["Service"],
 ): Effect.fn.Return<Sessions, never, KubeClient | Scope.Scope> {
@@ -224,6 +260,26 @@ export const makeSessions = Effect.fnUntraced(function*(
   /** The address `host` resolves to. */
   const addressOf = (host: string): Effect.Effect<string, BindStepFailed> =>
     Effect.tryPromise({ try: () => lookup(host), catch: (error) => new BindStepFailed({ reason: `${host} did not resolve: ${String(error)}` }) }).pipe(Effect.map(({ address }) => address));
+
+  /** Thaws `pod`, the frozen pod of `pool`'s binding, by its node's agent. */
+  const thaw = (pool: Pool, pod: V1Pod): Effect.Effect<void, BindStepFailed> =>
+    agents.thaw(pod.spec?.nodeName ?? "", pool.namespace, pod.metadata?.name ?? "").pipe(
+      Effect.tap(() => Effect.sync(() => freezes.add(1, { "alasio.gateway.freeze.action": "thawed" }))),
+      Effect.mapError((error) => new BindStepFailed({ reason: `its frozen pod could not be thawed: ${error.message}` })),
+    );
+
+  /**
+   * Thaws the pod `name` of `key`'s binding in `pool` where its Lease says it is frozen, as a release or a drain of it does
+   * first, for its save to run. Its Lease, which the release holds and renews, is left as it is, as the release ends it: one
+   * whose release fails, kept frozen as it says, is thawed again by its next bind, which thaws what runs already as nothing.
+   */
+  const thawed = (pool: Pool, key: string, name: string): Effect.Effect<void, KubeApiError | BindStepFailed> =>
+    Effect.gen(function*() {
+      const lease = yield* Effect.provideService(readLease(pool, key), KubeClient, kube);
+      if (!lease || !frozen(lease) || lease.spec?.holderIdentity !== name) return;
+      const pod = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
+      if (pod) yield* thaw(pool, pod);
+    });
 
   const place = (key: string, options: Readonly<Record<string, string>>, onlyOn?: ReadonlySet<string>): Effect.Effect<Placement, PlacementRefused> =>
     Effect.gen(function*() {
@@ -257,6 +313,8 @@ export const makeSessions = Effect.fnUntraced(function*(
       return {
         pool,
         make: restoring.make,
+        // A frozen one thawed as it is bound again.
+        thaw: (pod) => thaw(pool, pod),
         // Released as it is when idle: saved whole first, then, as the release is answered, ended and detached, then deleted.
         release: savedThenEnded(pool, volumeId, released(pool, "asked")),
         // A free pod's workspace attached; what was attached into one whose readying failed,
@@ -307,6 +365,8 @@ export const makeSessions = Effect.fnUntraced(function*(
     return {
       before: ({ pod: name }) =>
         Effect.gen(function*() {
+          // A frozen one thawed first, as its save runs in it.
+          yield* thawed(pool, sessionKey(volumeId), name);
           saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
           if (saved && (yield* snapshots.save(pool, volumeId, name)) === "keep") return yield* new BindStepFailed({ reason: `its sandbox was not saved, and runs on` });
           yield* through;
@@ -314,6 +374,42 @@ export const makeSessions = Effect.fnUntraced(function*(
       after: () => (saved ? endAndDetach(pool, saved) : Effect.void),
     };
   };
+
+  /**
+   * Freezes the session `key` of `pool`, bound to `pod` by `lease`, as the module says: `frozen`; `changed`, its Lease
+   * changed meanwhile, as by a request of it, so it runs on; or `failed`, its agent not freezing it, which leaves it running.
+   */
+  const frozenNow = (pool: Pool, key: string, lease: BindingLease, pod: V1Pod, settleMs: number): Effect.Effect<"frozen" | "changed" | "failed", KubeApiError> =>
+    Effect.gen(function*() {
+      const read = <A, E>(effect: Effect.Effect<A, E, KubeClient>) => Effect.provideService(effect, KubeClient, kube);
+      const node = pod.spec?.nodeName ?? "";
+      const name = pod.metadata?.name ?? "";
+      const marked = yield* read(markTier(lease, "T1"));
+      if (!marked) return "changed" as const;
+      yield* Effect.sleep(settleMs);
+      const settled = yield* read(readLease(pool, key));
+      if (!settled || settled.metadata?.resourceVersion !== marked.metadata?.resourceVersion) {
+        if (settled && frozen(settled)) yield* read(markTier(settled, "T0"));
+        return "changed" as const;
+      }
+      const done = yield* Effect.result(agents.freeze(node, pool.namespace, name));
+      if (done._tag === "Failure") {
+        yield* Effect.logWarning(`${key}'s pod ${name} could not be frozen, so it is released as an idle one is: ${done.failure.message}`);
+        yield* read(markTier(settled, "T0"));
+        return "failed" as const;
+      }
+      // A bind that thawed it as it was frozen marked it running: thawed again, as nothing thaws it after.
+      const after = yield* read(readLease(pool, key));
+      if (!after || !frozen(after)) {
+        yield* agents.thaw(node, pool.namespace, name).pipe(Effect.catch((error) => Effect.logWarning(`${key}'s pod ${name}, bound again as it was frozen, could not be thawed: ${error.message}`)));
+        return "changed" as const;
+      }
+      freezes.add(1, { "alasio.gateway.freeze.action": "frozen" });
+      yield* Effect.logInfo(`froze ${key}'s pod ${name}, idle, its last save in the store`);
+      return "frozen" as const;
+    });
+
+  const idle = baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey });
 
   // The idle release is the sweep's alone, on asks of its own, which the look at bound pods' asks, however seldom, never
   // delay: a binding found idle is asked again once its wait could be over (../binder/sweep.ts lingered), and the sweep runs
@@ -323,7 +419,20 @@ export const makeSessions = Effect.fnUntraced(function*(
   // idlePollMs later, at the first sweep after, up to SWEEP_MS later still; each bound plus a sweep's own time.
   const sweep = yield* makeSweep({
     pools,
-    idleness: baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey }),
+    parkedPollMs: idlePollMs,
+    // A frozen one's bayma is not asked, as it answers nothing frozen: idle since its last request.
+    idleness: (lease, pod, now) => (frozen(lease) ? Effect.succeed(lingered(0, lease, pod, now, { releaseAfterMs: freeze?.releaseAfterMs ?? FROZEN_RELEASE_AFTER_MS, idlePollMs })) : idle(lease, pod, now)),
+    // Frozen rather than released, where its gateway freezes sessions and its last save is durable; one frozen already, idle
+    // past its time frozen, released.
+    ...(freeze
+      ? {
+        park: (pool: Pool, key: string, lease: BindingLease, pod: V1Pod | null) =>
+          Effect.gen(function*() {
+            if (frozen(lease) || !pod || !(yield* freeze.saved(pool, key, lease, pod))) return false;
+            return (yield* frozenNow(pool, key, lease, pod, freeze.settleMs ?? FREEZE_SETTLE_MS)) !== "failed";
+          }).pipe(Effect.catch((error) => Effect.as(Effect.logWarning(`freezing ${key} failed: ${error.message}`), true))),
+      }
+      : {}),
     release: (pool: Pool, key: string) =>
       binder.release(pool, key, savedThenEnded(pool, volumeIdOfKey(key) ?? "")).pipe(
         Effect.tap((done) =>
@@ -344,6 +453,8 @@ export const makeSessions = Effect.fnUntraced(function*(
   const drained = (pool: Pool, workspace: string, pod: V1Pod): Effect.Effect<void, KubeApiError | NodeAgentError | BindStepFailed> =>
     Effect.gen(function*() {
       const name = pod.metadata?.name ?? "";
+      // A frozen one thawed first, as its bayma's stop runs in it.
+      yield* thawed(pool, sessionKey(workspace), name);
       yield* snapshots.saveStopping(pool, workspace, pod);
       yield* stopped(pool, name);
       yield* timed(detachDuration, pool, agents.detach(pod.spec?.nodeName ?? "", pool.namespace, name, containerIdsOf(pod)));
@@ -492,6 +603,8 @@ export const makeSessions = Effect.fnUntraced(function*(
         }
         // Restored, its snapshot spent, where its restore's bind did not spend it.
         yield* snapshots.spendRestored(pool, workspace, pod);
+        // Frozen, its bayma answers nothing until it is thawed, and changes nothing meanwhile.
+        if (frozen(lease)) continue;
         // Its bayma asked how it stands only once its next ask is due.
         const now = yield* Clock.currentTimeMillis;
         const last = asked.get(binding);

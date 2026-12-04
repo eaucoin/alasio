@@ -7,7 +7,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { Binder, type MakePod } from "../src/binder/binder.ts";
-import { readLease, touchLease } from "../src/binder/bindings.ts";
+import { markTier, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import type { Pool } from "../src/binder/names.ts";
 import { type Placement, serveBinder } from "../src/binder/server.ts";
 import { mintToken, type TokenClaims } from "../src/binder/tokens.ts";
@@ -63,6 +63,8 @@ interface Restores {
   readonly made: string[];
   readonly onlyOn: (ReadonlySet<string> | undefined)[];
   readonly released: string[];
+  /** The pods a bind thawed, found frozen. */
+  readonly thawed: string[];
   gate: Deferred.Deferred<void> | null;
   snapshotted: boolean;
   /** What a release of a session runs before it, as its save, unless none is given. */
@@ -83,7 +85,8 @@ function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores
       return pod;
     }).pipe(Effect.provide(KubeClient.layer), Effect.orDie);
   return {
-    place: (key, _options, onlyOn) => Effect.sync((): Placement => (restores.onlyOn.push(onlyOn), { pool: env.pool, make: restore(key) })),
+    place: (key, _options, onlyOn) =>
+      Effect.sync((): Placement => (restores.onlyOn.push(onlyOn), { pool: env.pool, make: restore(key), thaw: (pod) => Effect.sync(() => void restores.thawed.push(pod.metadata?.name ?? "")) })),
     releaseUnclaimed: (pool, key, pod) =>
       Effect.andThen(Effect.sync(() => void restores.released.push(pod)), binder.release(pool, key, restores.save ? { before: () => restores.save ?? Effect.void } : {}, pod)),
   };
@@ -133,7 +136,7 @@ const forking = <A, E>(effect: Effect.Effect<A, E>): Fiber.Fiber<A, E> => {
 /** The promotes of a fresh environment, held `holdMs`, its restores stood in for, its node's memory as `memory` says, and the binder they bind on. */
 async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } = {}) {
   const env = await environment();
-  const restores: Restores = { made: [], onlyOn: [], released: [], gate: null, snapshotted: true, save: null };
+  const restores: Restores = { made: [], onlyOn: [], released: [], thawed: [], gate: null, snapshotted: true, save: null };
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const scope = yield* Scope.make();
@@ -362,4 +365,22 @@ test("a promote racing a release of its session is refused, never restoring it w
   await leaseOnce(env.pool, key, (holder) => Boolean(holder), "the promote after the release bound nothing");
   assert.equal(restores.made.length, 2);
   await Effect.runPromise(Fiber.interrupt(promoted));
+});
+
+test("a promote of a session bound and frozen thaws it, as a bind of it does, its binding left as it is and nothing restored; one bound and running is refused", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes } = await promotesOf();
+  const key = sessionKey("fs-frozen");
+  await hinted(promotes, env, "8001", "fs-frozen");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(env.pool, key, placement));
+  const lease = await run(readLease(env.pool, key));
+  assert.ok(await run(markTier(lease!, "T1")));
+  const counted = await added(PROMOTES, async () => {
+    assert.equal(await outcome(promotes, env, "8001"), "thawed");
+    assert.equal(await outcome(promotes, env, "8001"), "refused-bound");
+  });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=thawed": 1, "alasio.gateway.promote.outcome=refused-bound": 1 });
+  assert.deepEqual([restores.thawed, restores.made.length], [[bound.pod], 1]);
+  const after = await run(readLease(env.pool, key));
+  assert.deepEqual([after?.spec?.holderIdentity, after?.metadata?.annotations?.[TIER_ANNOTATION]], [bound.pod, "T0"]);
 });

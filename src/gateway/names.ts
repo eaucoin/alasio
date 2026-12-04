@@ -265,6 +265,8 @@ export const GatewayConfig = Schema.Struct({
   snapshots: Schema.NullOr(GatewaySnapshots),
   /** Whether a chat's session is promoted, restored ahead of its turn as its message reaches the webhook intake (./promotes.ts). */
   promote: Schema.Boolean,
+  /** Whether an idle session is frozen rather than released, where its last save is durable (./sessions.ts SessionsFreeze). */
+  freeze: Schema.Boolean,
   /** Each pool's name, by its sessions' internet. */
   pools: Schema.Struct({ none: Schema.String, full: Schema.String }),
   /** Where the node agents are, and the gateway's release, whose agents alone restore (../sandbox/node-agents.ts). */

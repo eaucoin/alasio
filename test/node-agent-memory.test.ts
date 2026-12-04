@@ -3,16 +3,18 @@
  * their pods' state, from their pods' cgroups, on a stand-in of runsc and of the node's cgroups and
  * /proc/meminfo; the agent's own; and the budget of what is held ahead.
  */
+import { collected } from "./support/metrics.ts";
+
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Effect } from "effect";
+import { Effect, Exit, Scope } from "effect";
 
 import { STANDBY_ANNOTATION, STANDBY_SOCKETS } from "../src/kube/sandbox-shape.ts";
-import { meminfoOf, nodeMemory, ownMemory, podCgroup, sandboxesOf, statOf } from "../src/node-agent/memory.ts";
+import { meminfoOf, nodeMemory, observeNodeMemory, ownMemory, podCgroup, sandboxesOf, statOf } from "../src/node-agent/memory.ts";
 import { NODE_MEMORY_RESERVED_BYTES, NODE_MEMORY_SOFT_EVICTION_BYTES, RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { fakeReleases } from "./support/fake-runsc.ts";
@@ -67,9 +69,29 @@ function memoryNode() {
     mkdirSync(join(attachRoot, "alasio-sessions", name), { recursive: true });
     writeFileSync(join(attachRoot, "alasio-sessions", name, "token"), "a binding's token");
   };
+  /** Where the agent records what it froze (src/node-agent/freeze.ts). */
+  const frozenDir = join(root, "frozen");
+  /** Freezes the pod `name`, as the agent does: its containers paused, as runsc holds them, and recorded frozen. */
+  const froze = (name: string) => {
+    for (const container of [`${name}-pause`, `${name}-bayma`]) releases.held(container, "paused");
+    mkdirSync(frozenDir, { recursive: true });
+    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`] }));
+  };
   const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
-  const read = () => Effect.runPromise(nodeMemory({ runsc, nodeRoot, attachRoot, ownProc, ownCgroups }));
-  return { root, releases, runsc, nodeRoot, attachRoot, cgroupOf, processes, pod, bound, read, done: () => rmSync(root, { recursive: true, force: true }) };
+  const read = () => Effect.runPromise(nodeMemory({ runsc, nodeRoot, attachRoot, frozenDir, ownProc, ownCgroups }));
+  /** What the agent's gauges say, by their names and points, as they are read once, observed for as long as that. */
+  const gauges = async (names: readonly string[]) => {
+    const scope = Effect.runSync(Scope.make());
+    try {
+      await Effect.runPromise(observeNodeMemory({ runsc, nodeRoot, attachRoot, frozenDir, ownProc, ownCgroups }).pipe(Scope.provide(scope)));
+      const read: Record<string, Record<string, number>> = {};
+      for (const name of names) read[name] = Object.fromEntries((await collected(name)).map(({ attributes, value }) => [attributes, value]));
+      return read;
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  };
+  return { root, releases, runsc, nodeRoot, attachRoot, frozenDir, cgroupOf, processes, pod, bound, froze, read, gauges, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("memory.stat's and /proc/meminfo's values are read by their keys, none of a key they lack", () => {
@@ -226,6 +248,37 @@ test("no budget is left where the bound sandboxes and what kubelet keeps take th
     const memory = await node.read();
     assert.deepEqual(memory.sandboxes, []);
     assert.equal(memory.budgetBytes, (16 * GIB - NODE_MEMORY_RESERVED_BYTES - NODE_MEMORY_SOFT_EVICTION_BYTES) / 2);
+  } finally {
+    node.done();
+  }
+});
+
+test("a sandbox the agent froze, its containers paused, is counted frozen, of all its cgroup holds: held ahead within the budget, not bound; one paused as a restore's is until its resume, which the agent froze none of, is not", async () => {
+  const node = memoryNode();
+  try {
+    // A session's, bound, then frozen.
+    node.pod("sandboxes-none-0aaa", "aaaa-0001");
+    node.cgroupOf("aaaa-0001", 2 * GIB, 64 * MIB, 1900 * MIB);
+    node.bound("sandboxes-none-0aaa");
+    node.froze("sandboxes-none-0aaa");
+    // A restore's, its containers paused until its resume.
+    node.pod("sandboxes-none-restore-1bbb", "bbbb-0002");
+    node.cgroupOf("bbbb-0002", 512 * MIB, 16 * MIB, 400 * MIB);
+    node.bound("sandboxes-none-restore-1bbb");
+    for (const container of ["sandboxes-none-restore-1bbb-pause", "sandboxes-none-restore-1bbb-bayma"]) node.releases.held(container, "paused");
+    const memory = await node.read();
+    assert.deepEqual(memory.sandboxes.map(({ pod, state, bytes }) => [pod, state, bytes]), [["sandboxes-none-0aaa", "frozen", 2 * GIB]]);
+    // Held ahead, as standbys and free pods are: no bound sandbox's, so the budget is of the node's whole.
+    assert.equal(memory.budgetBytes, (16 * GIB - NODE_MEMORY_RESERVED_BYTES - NODE_MEMORY_SOFT_EVICTION_BYTES) / 2);
+    assert.equal(memory.budgetedBytes, 2 * GIB);
+    // And its gauges: counted, and its memory, frozen, and held ahead.
+    const gauges = await node.gauges(["alasio.node_agent.sandboxes", "alasio.node_agent.sandboxes.memory", "alasio.node_agent.memory.budgeted"]);
+    assert.deepEqual(gauges["alasio.node_agent.sandboxes"], { "alasio.sandbox.state=bound": 0, "alasio.sandbox.state=frozen": 1, "alasio.sandbox.state=standby": 0, "alasio.sandbox.state=free": 0 });
+    assert.equal(gauges["alasio.node_agent.sandboxes.memory"]?.["alasio.sandbox.state=frozen,alasio.memory.part=cgroup"], 2 * GIB);
+    assert.deepEqual(gauges["alasio.node_agent.memory.budgeted"], { "": 2 * GIB });
+    // And as the guard reads them, without their split.
+    const [sandbox] = await Effect.runPromise(sandboxesOf({ runsc: node.runsc, nodeRoot: node.nodeRoot, attachRoot: node.attachRoot, frozenDir: node.frozenDir }, false));
+    assert.deepEqual([sandbox?.pod, sandbox?.state, sandbox?.bytes], ["sandboxes-none-0aaa", "frozen", 2 * GIB]);
   } finally {
     node.done();
   }

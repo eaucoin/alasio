@@ -361,6 +361,7 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
     room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor") },
     promote: config.sessions.promote,
+    freeze: config.sessions.freeze,
   };
 }
 

@@ -1,7 +1,8 @@
 /**
  * What the node's memory holds, as its node agent reads it: each gVisor sandbox's, by the state
  * of its pod (`bound` to a session or harness's binding, its workspace's token written beside it;
- * a `standby`, which a restore may claim, found by its shim's socket, as runsc lists none of a
+ * `frozen`, one the agent froze (./freeze.ts), its containers paused, as runsc lists them, which
+ * holds all it held, parked ahead of its session's next turn; a `standby`, which a restore may claim, found by its shim's socket, as runsc lists none of a
  * standby's containers, created and none started; or `free`, a pool's pod waiting for a binding),
  * as its pod's cgroup counts it (memory.current, and of it
  * its anonymous and file-backed memory and what zswap holds compressed, memory.stat and
@@ -14,11 +15,12 @@
  * memory, which only the agent's own work holds, and its page cache, which the kernel takes back
  * as the agent nears its limit; and its cgroup's events.
  *
- * And the budget of what is held ahead of a session's need, standbys and free pods now (frozen
- * and reclaimed sessions as alasio's tiers come): half of what the node's memory leaves once
- * kubelet's reservations (NODE_MEMORY_RESERVED_BYTES), its soft eviction threshold
- * (NODE_MEMORY_SOFT_EVICTION_BYTES) and the bound sandboxes are counted, so that what is held
- * ahead is given up before kubelet evicts what runs, with as much again to spare.
+ * And the budget of what is held ahead of a session's need, the frozen sandboxes, standbys and
+ * free pods: half of what the node's memory leaves once kubelet's reservations
+ * (NODE_MEMORY_RESERVED_BYTES), its soft eviction threshold (NODE_MEMORY_SOFT_EVICTION_BYTES) and
+ * the bound sandboxes are counted, so that what is held ahead is given up before kubelet evicts
+ * what runs, with as much again to spare. A frozen sandbox is held ahead, within the budget, and
+ * not bound: it runs nothing until it is thawed.
  *
  * All of it as the agent's gauges (observeNodeMemory), read as metrics are exported, and as
  * nodeMemory answers it, which the agent serves (`GET /memory`). A pod whose cgroup cannot be
@@ -32,12 +34,15 @@ import { Effect, type Scope } from "effect";
 
 import { STANDBY_ANNOTATION, STANDBY_SOCKETS } from "../kube/sandbox-shape.ts";
 import { meter } from "../telemetry/index.ts";
+import { frozenOf } from "./freeze.ts";
 import { NODE_MEMORY_RESERVED_BYTES, NODE_MEMORY_SOFT_EVICTION_BYTES } from "./names.ts";
 import type { ListedContainer, Runsc } from "./runsc.ts";
 
 /** The state of a sandbox's pod, as the module says. */
-export type SandboxState = "bound" | "standby" | "free";
-const STATES: readonly SandboxState[] = ["bound", "standby", "free"];
+export type SandboxState = "bound" | "frozen" | "standby" | "free";
+const STATES: readonly SandboxState[] = ["bound", "frozen", "standby", "free"];
+/** The states of the sandboxes held ahead of a session's need, within the budget. */
+const HELD_AHEAD: readonly SandboxState[] = ["frozen", "standby", "free"];
 
 /** What a sandbox holds of the node's memory, in bytes, as the module says. */
 export interface SandboxMemory {
@@ -94,6 +99,8 @@ export interface MemoryOptions {
   readonly nodeRoot: string;
   /** Where its pods' directories are (./workspaces.ts), each bound one's with its binding's token. */
   readonly attachRoot: string;
+  /** Where the agent records the sandboxes it froze (./freeze.ts frozenOf); none frozen where not given. */
+  readonly frozenDir?: string | undefined;
   /** Where the agent's process says its cgroup is (its /proc/self/cgroup), and where it sees the cgroups' root. */
   readonly ownProc?: string;
   readonly ownCgroups?: string;
@@ -229,27 +236,31 @@ export interface SandboxCgroup extends SandboxMemory {
  * cgroup holds where `split` is false, its memory.stat not read, as each read of it has the kernel
  * gather its counts from every processor.
  */
-export const sandboxesOf = ({ runsc, nodeRoot, attachRoot }: Pick<MemoryOptions, "runsc" | "nodeRoot" | "attachRoot">, split = true): Effect.Effect<readonly SandboxCgroup[]> =>
+export const sandboxesOf = ({ runsc, nodeRoot, attachRoot, frozenDir }: Pick<MemoryOptions, "runsc" | "nodeRoot" | "attachRoot" | "frozenDir">, split = true): Effect.Effect<readonly SandboxCgroup[]> =>
   Effect.gen(function*() {
     const cgroups = join(nodeRoot, "sys", "fs", "cgroup");
     const listed = yield* runsc.containers.pipe(
       Effect.catch((error) => Effect.as(Effect.logWarning(`the node's sandboxes' memory could not be read, as runsc could not list them: ${error.message}`), [] as readonly ListedContainer[])),
     );
-    // Each pod's containers, by its uid, of the pods some container of which runs.
+    // Each pod's containers, by its uid, of the pods some container of which runs, or which the agent froze, a container of
+    // which runsc holds paused: not one paused as a restore's is until its resume, which the agent froze none of.
     const pods = new Map<string, ListedContainer[]>();
     for (const container of listed) {
       const uid = container.annotations[POD_UID];
       if (uid !== undefined) pods.set(uid, [...(pods.get(uid) ?? []), container]);
     }
-    const running = yield* Effect.forEach([...pods].filter(([, containers]) => containers.some(({ status }) => status === "running")), ([uid, containers]) =>
+    const found = yield* Effect.forEach([...pods], ([uid, containers]) =>
       Effect.gen(function*() {
         const [first] = containers;
         const namespace = first?.annotations[POD_NAMESPACE] ?? "";
         const pod = first?.annotations[POD_NAME] ?? "";
+        const frozen = frozenDir !== undefined && containers.some(({ status }) => status === "paused") && (yield* Effect.promise(() => frozenOf(frozenDir, namespace, pod))).length > 0;
+        if (!frozen && !containers.some(({ status }) => status === "running")) return [];
         const bound = (yield* Effect.promise(() => text(join(attachRoot, namespace, pod, "token")))) !== null;
-        const state: SandboxState = bound ? "bound" : containers.some(({ annotations }) => annotations[STANDBY_ANNOTATION] !== undefined) ? "standby" : "free";
-        return { uid, namespace, pod, state };
+        const state: SandboxState = frozen ? "frozen" : bound ? "bound" : containers.some(({ annotations }) => annotations[STANDBY_ANNOTATION] !== undefined) ? "standby" : "free";
+        return [{ uid, namespace, pod, state }];
       }));
+    const running = found.flat();
     // And the standbys, which runsc lists none of, their shims having booted their sandboxes with none of their containers
     // started: each by its shim's socket, of those whose pod's cgroup is there.
     const standbys = yield* Effect.forEach((yield* Effect.promise(() => standbysOf(nodeRoot, cgroups))).filter(({ uid }) => !pods.has(uid)), (standby) =>
@@ -276,9 +287,9 @@ export const sandboxesOf = ({ runsc, nodeRoot, attachRoot }: Pick<MemoryOptions,
   });
 
 /** The node's memory and its sandboxes', as the module says. */
-export const nodeMemory = ({ runsc, nodeRoot, attachRoot, ownProc = OWN_PROC, ownCgroups = OWN_CGROUPS }: MemoryOptions): Effect.Effect<NodeMemory> =>
+export const nodeMemory = ({ runsc, nodeRoot, attachRoot, frozenDir, ownProc = OWN_PROC, ownCgroups = OWN_CGROUPS }: MemoryOptions): Effect.Effect<NodeMemory> =>
   Effect.gen(function*() {
-    const sandboxes = (yield* sandboxesOf({ runsc, nodeRoot, attachRoot })).map(({ cgroup: _cgroup, ...memory }) => memory);
+    const sandboxes = (yield* sandboxesOf({ runsc, nodeRoot, attachRoot, frozenDir })).map(({ cgroup: _cgroup, ...memory }) => memory);
     const meminfo = yield* Effect.promise(() => text(join(nodeRoot, "proc", "meminfo")));
     const totalBytes = meminfoOf(meminfo, "MemTotal") ?? 0;
     const sum = (state: SandboxState | readonly SandboxState[]) =>
@@ -288,17 +299,17 @@ export const nodeMemory = ({ runsc, nodeRoot, attachRoot, ownProc = OWN_PROC, ow
       availableBytes: meminfoOf(meminfo, "MemAvailable") ?? 0,
       ...(yield* Effect.promise(() => ownMemory(ownProc, ownCgroups))),
       budgetBytes: Math.max(0, Math.floor((totalBytes - NODE_MEMORY_RESERVED_BYTES - NODE_MEMORY_SOFT_EVICTION_BYTES - sum("bound")) / 2)),
-      budgetedBytes: sum(["standby", "free"]),
+      budgetedBytes: sum(HELD_AHEAD),
       sandboxes,
     };
   });
 
 const sandboxMemory = meter.createObservableGauge("alasio.node_agent.sandboxes.memory", {
-  description: "The memory the node's gVisor sandboxes hold, by their pods' state (bound, standby, free) and part: as their pods' cgroups count it (cgroup); of it anonymous (anon) and file-backed (file); their MemoryFiles', their applications' memory with its page cache and tmpfs (memoryfile), and the rest, their Sentries', gofers' and shims' (overhead), of it their gofers' own, as their proportional set size (gofer); and zswap's (zswap)",
+  description: "The memory the node's gVisor sandboxes hold, by their pods' state (bound, frozen, standby, free) and part: as their pods' cgroups count it (cgroup); of it anonymous (anon) and file-backed (file); their MemoryFiles', their applications' memory with its page cache and tmpfs (memoryfile), and the rest, their Sentries', gofers' and shims' (overhead), of it their gofers' own, as their proportional set size (gofer); and zswap's (zswap)",
   unit: "By",
 });
 const sandboxCount = meter.createObservableGauge("alasio.node_agent.sandboxes", {
-  description: "The node's gVisor sandboxes that run, by their pods' state (bound, standby, free)",
+  description: "The node's gVisor sandboxes that run, or are frozen, by their pods' state (bound, frozen, standby, free)",
   unit: "{sandbox}",
 });
 const nodeTotal = meter.createObservableGauge("alasio.node.memory.total", { description: "The node's memory, as its /proc/meminfo says (MemTotal)", unit: "By" });
@@ -315,7 +326,7 @@ const budget = meter.createObservableGauge("alasio.node_agent.memory.budget", {
   description: "What of the node's memory may be held ahead of a session's need: half of what kubelet's reservations, its soft eviction threshold and the bound sandboxes leave",
   unit: "By",
 });
-const budgeted = meter.createObservableGauge("alasio.node_agent.memory.budgeted", { description: "What of the node's memory is held ahead of a session's need: its standbys' and free pods' sandboxes'", unit: "By" });
+const budgeted = meter.createObservableGauge("alasio.node_agent.memory.budgeted", { description: "What of the node's memory is held ahead of a session's need: its frozen sandboxes', its standbys' and its free pods'", unit: "By" });
 
 /** Observes nodeMemory's as the agent's gauges, read as metrics are exported, for as long as the scope is open. */
 export const observeNodeMemory = (options: MemoryOptions): Effect.Effect<void, never, Scope.Scope> =>

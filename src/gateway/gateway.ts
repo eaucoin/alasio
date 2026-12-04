@@ -17,7 +17,8 @@
  * them to are given it every ROOM_MS (./room.ts); where restores read the bundled store from the
  * nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
  * (./store-admission.ts); and, where its configuration says so, chats' sessions are promoted
- * ahead of their turns as the webhook intake asks (./promotes.ts). What stops it is logged.
+ * ahead of their turns as the webhook intake asks (./promotes.ts), and idle sessions frozen
+ * rather than released (./sessions.ts). What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
@@ -115,6 +116,9 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         mainNamespace: config.environment.namespace,
         // Bound pods' bayma exports each signal the gateway exports, to the receiver, where the installation exports any.
         telemetry: config.receiver && Object.keys(baymaTelemetry).length > 0 ? { ...config.receiver, env: baymaTelemetry } : undefined,
+        // Idle sessions frozen rather than released, where the installation freezes them, once their last save is in the store and
+        // newer than what they changed since: which nothing says yet, until an idle session is saved as it idles, so none is.
+        freeze: config.freeze ? { saved: () => Effect.succeed(false) } : undefined,
       },
       agents,
       binder,

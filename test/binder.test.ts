@@ -8,7 +8,7 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import { added } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { BIND_DURATION, BindStepFailed, BindTimeout, Binder, type BinderOptions } from "../src/binder/binder.ts";
-import { type BindingLease, claim, markReleasing, readLease, reconcile, releaseLease, renewLease, takeLease } from "../src/binder/bindings.ts";
+import { type BindingLease, claim, markReleasing, markTier, readLease, reconcile, releaseLease, renewLease, takeLease, TIER_ANNOTATION } from "../src/binder/bindings.ts";
 import { BINDING_LABEL, boundLabels, FREE_LABEL, freeLabels, KEY_ANNOTATION, keyHash, leaseName, type Pool, POOL_LABEL } from "../src/binder/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
@@ -191,6 +191,28 @@ test("a bind with no free pod waits for one, counted waiting meanwhile, and one 
     assert.equal(yield* each.waiting(of), 0);
   }), layer));
   assert.equal(await run(binder(), readLease(of, "sessionfs:never")), null);
+});
+
+test("a key bound to a pod frozen, as its Lease says, Ready as kubelet says it, is not served by it until thawed: a bind given no way to thaw it waits for it and gives up, and its binding as it is now is none; one that thaws it thaws it once, marks it running, and is served", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const layer = binderOf({ waitMs: 2_000 });
+  const key = "sessionfs:frozen";
+  const first = await bindIn(layer, (each) => each.bind(of, key));
+  const held = await run(binder(), readLease(of, key));
+  assert.ok(await run(binder(), markTier(held!, "T1")));
+  const waited = await bindIn(layer, (each) => Effect.flip(each.bind(of, key)));
+  assert.ok(waited instanceof BindTimeout && waited.waited === "pod serving", String(waited));
+  assert.equal(await bindIn(layer, (each) => each.bound(of, key)), null);
+  const thawed: string[] = [];
+  const thaw = { thaw: (pod: V1Pod) => Effect.sync(() => void thawed.push(pod.metadata?.name ?? "")) };
+  assert.deepEqual(await bindIn(layer, (each) => each.bind(of, key, thaw)), first);
+  assert.deepEqual(thawed, [first.pod]);
+  assert.equal((await run(binder(), readLease(of, key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+  // Running again: bound again, nothing thawed; and its binding as it is now its pod's.
+  assert.deepEqual(await bindIn(layer, (each) => each.bind(of, key, thaw)), first);
+  assert.deepEqual(thawed, [first.pod]);
+  assert.deepEqual(await bindIn(layer, (each) => each.bound(of, key)), first);
 });
 
 test("a key whose Lease names a pod gone is bound anew, to another pod", async () => {
