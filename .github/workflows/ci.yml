@@ -91,8 +91,10 @@ jobs:
   # Kubernetes, workspaces on JuiceFS, Neon, alasio's telemetry, branch environments, and
   # how alasio is scaled, sized and drained, sessions' whole-sandbox snapshots, conversations'
   # harnesses in pools of their own, and, on the
-  # host target alone, as the box's, alasio upgraded from the release before
-  # (test/e2e/harness.ts). All of them, or those the run's shards input names, each word of
+  # host target alone, alasio upgraded from the release before, sessions frozen
+  # and promoted, a session held frozen for an hour (hold) and conversations soaked for five
+  # (soak) (test/e2e/harness.ts). All of them but the hold and soak shards, which run only
+  # when named, as they run for hours, or those the run's shards input names, each word of
   # it a shard on every cluster, target/shard on its target's, or target/agents/shard on
   # one; a word that names none fails the run before any starts.
   shards:
@@ -113,16 +115,16 @@ jobs:
               else [.target, (.agents | tostring), .shard] end;
             def named($word): ($word | split("/")) as $parts | name($parts | length) == $parts;
             [({target: "docker", agents: (0, 2)}, {target: "host", agents: 0}) as $cluster
-              | ("sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "tiers", "upgrade", "agents", "wake") as $shard
+              | ("sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake") as $shard
               | $cluster + {shard: $shard}
-              | select((.shard != "upgrade" and .shard != "tiers") or .target == "host")
+              | select((.shard | IN("upgrade", "tiers", "hold", "soak") | not) or .target == "host")
               | if .target == "host" and .shard == "sessions" then . + {firewall: "ufw"} else . end]
             | . as $jobs
             | [$shards | splits("[\\s,]+") | select(. != "")] as $words
             | [$words[] | select(. as $word | $jobs | any(named($word)) | not)] as $unnamed
             | if $unnamed != [] then
                 "::error::shards names no end-to-end job by \($unnamed | join(", "))\n" | halt_error(1)
-              elif $words == [] then .
+              elif $words == [] then map(select(.shard | IN("hold", "soak") | not))
               else map(select(any(named($words[]); .))) end
             | "matrix=\({include: .} | tojson)"')
           echo "$matrix" | tee --append "$GITHUB_OUTPUT"
@@ -130,7 +132,8 @@ jobs:
   e2e:
     needs: [shards, images]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # The soak shard's five hours, and its cluster's install and removal, within the six a hosted runner's job runs at most.
+    timeout-minutes: ${{ matrix.shard == 'soak' && 360 || 150 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
@@ -196,6 +199,15 @@ jobs:
           ALASIO_E2E_SHARD: ${{ matrix.shard }}
           ALASIO_E2E_REGISTRY: ${{ needs.images.outputs.registry }}
           ALASIO_E2E_PREVIOUS: ${{ needs.images.outputs.previous }}
+          ALASIO_E2E_ARTIFACTS: ${{ runner.temp }}/e2e-measured
+      # What the hold and soak shards measured, kept whether or not their assertions held.
+      - name: Keep what the shard measured
+        if: always() && (matrix.shard == 'hold' || matrix.shard == 'soak')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.target }}-${{ matrix.shard }}-measured
+          path: ${{ runner.temp }}/e2e-measured
+          if-no-files-found: warn
       - name: ufw's rules are as they were before alasio
         if: matrix.firewall == 'ufw'
         run: |

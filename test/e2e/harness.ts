@@ -48,7 +48,9 @@ import {
   CoreV1Api,
   KubeConfig,
   type KubernetesObject,
+  PatchStrategy,
   PortForward,
+  setHeaderOptions,
   type V1ConfigMap,
   type V1CronJob,
   type V1Deployment,
@@ -111,6 +113,8 @@ export const HOST_PROFILE = AGENTS < 2;
 const OPERATOR = "1001";
 /** Another user the bot is for, whose own chat a suite may talk in beside the operator's. */
 export const OTHER_OPERATOR = 1002;
+/** The users of the soak shard's conversations, each in a chat of their own, whom the bot is for there besides. */
+export const SOAK_OPERATORS: readonly number[] = Array.from({ length: 10 }, (_, index) => 2001 + index);
 /** The user folder workspaces run as. */
 export const HOST_USER = 1000;
 
@@ -122,7 +126,7 @@ export function targetOf(value: string | undefined): "host" | "docker" {
 }
 
 /** The shards of the suites, each run on a cluster of its own. */
-export const SHARDS = ["sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "tiers", "upgrade", "agents", "wake", "bench"] as const;
+export const SHARDS = ["sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake", "bench"] as const;
 export type Shard = (typeof SHARDS)[number];
 
 /** The shard `value` names, or none, when it is unset or empty. */
@@ -143,18 +147,21 @@ export function shardOf(value: string | undefined): Shard | undefined {
  * `snapshots`, sessions released into whole-sandbox snapshots and restored from them, on an
  * installation that releases them within RELEASE_AFTER_SECONDS; `tiers`, sessions frozen as they idle and promoted as their
  * chat's messages come, on an installation that freezes them after RELEASE_AFTER_SECONDS and holds them frozen for
- * FROZEN_HOLD_MAX_SECONDS at most; `upgrade`, what alasio keeps upgraded from the release before;
+ * FROZEN_HOLD_MAX_SECONDS at most; `hold`, a session held frozen for HOLD_FROZEN_SECONDS, as long as a frozen session is
+ * held at most by default, its pod watched throughout; `soak`, conversations of chats of their own, their turns coming
+ * as the sample's gaps come, compressed, for SOAK_SECONDS, on an installation that freezes and promotes sessions;
+ * `upgrade`, what alasio keeps upgraded from the release before;
  * `wake`, a press waking alasio from none, its gate's own at the default scale, sleeping within the run; or `bench`, the
  * memory-snapshot benchmark of alasio (bench/alasio/bench.test.ts), its sessions as large as its fixtures; every suite
- * but those six shards' unless set, as each needs an installation of its own.
+ * but those eight shards' unless set, as each needs an installation of its own.
  * Each shard runs the command line's suite, and uninstall's, as well.
  */
 export const SHARD = shardOf(process.env["ALASIO_E2E_SHARD"]);
 
 /** The shards whose suites need an installation of their own, run only when selected. */
-const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "upgrade", "agents", "wake", "bench"];
+const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake", "bench"];
 
-/** Whether a run of the shard `selected`, or of none, runs the suites of `shard`: the snapshots, tiers, upgrade, agents, wake and bench shards' only when selected. */
+/** Whether a run of the shard `selected`, or of none, runs the suites of `shard`: the snapshots, tiers, hold, soak, upgrade, agents, wake and bench shards' only when selected. */
 export const runsShard = (selected: Shard | undefined, shard: Shard): boolean => selected === shard || (selected === undefined && !OWN_INSTALLATION.includes(shard));
 
 /** Whether the run runs the suites of `shard`. */
@@ -170,6 +177,15 @@ export const HARNESS_RELEASE_AFTER_SECONDS = 45;
 export const RELEASE_AFTER_SECONDS = 60;
 /** How long a session of the tiers shard is held frozen at most, past its last request, before it is released, whatever the tier policy says. */
 export const FROZEN_HOLD_MAX_SECONDS = 150;
+/** How long the hold shard holds its session frozen: frozenHoldMax's default, an hour. */
+export const HOLD_FROZEN_SECONDS = 3_600;
+/**
+ * How long the soak shard's conversations run: five hours, as a hosted runner's job runs six at most, its cluster's install
+ * and removal among them.
+ */
+export const SOAK_SECONDS = 5 * 3_600;
+/** Where a run's shard writes what it measured, which the job keeps: ALASIO_E2E_ARTIFACTS, or none. */
+export const ARTIFACTS = process.env["ALASIO_E2E_ARTIFACTS"] || undefined;
 /** How often a session of the snapshots shard whose execs run is saved live as they run. */
 export const LIVE_EVERY_SECONDS = 30;
 /** How much a REPL of the snapshots shard holds live, whose snapshots it times. */
@@ -389,6 +405,12 @@ export const kube = {
     await kubeConfig.makeApiClient(CoreV1Api).deleteNamespacedPod({ namespace, name: pod, gracePeriodSeconds: 0 });
   },
 
+  /** Patches the status of the pod `pod` with `status`, merged as kubelet's patches are, its conditions by their type, as kubelet writes it. */
+  patchPodStatus: async (namespace: string, pod: string, status: object): Promise<void> => {
+    if (!kubeConfig) throw new Error("the end-to-end run has no cluster yet");
+    await kubeConfig.makeApiClient(CoreV1Api).patchNamespacedPodStatus({ namespace, name: pod, body: { status }, fieldManager: "alasio-e2e" }, setHeaderOptions("Content-Type", PatchStrategy.StrategicMergePatch));
+  },
+
   /** Waits until each of `refs` is ready, as alasio up waits: a workload rolled out, a Job complete. */
   awaitReady: (refs: readonly ObjectRef[], timeout: Duration.Input): Promise<void> =>
     Effect.runPromise(Effect.provideService(awaitReady(refs, { timeout, poll: "2 seconds" }), KubeApi, kubeApi())),
@@ -546,10 +568,10 @@ export async function mainKeyToken(key: string): Promise<string> {
 }
 
 /**
- * What the gateway answers `method path` with, asked as alasio asks it, from its pod, with `token`, `body` sent as it is: its status, what it said, and when it asked to be asked again (its Retry-After), if it did.
+ * What the gateway answers `method path` with, asked as alasio asks it, from its pod, with `token`, `body` sent as it is: its status, what it said, when it asked to be asked again (its Retry-After), if it did, and how long it took to answer, in ms, as curl timed it in alasio's pod.
  * The token goes in on the command's input, its first line, and to curl as a header file, so it is in no command's arguments.
  */
-export async function gatewayCall(token: string, method: string, path: string, body?: string, { bind = true } = {}): Promise<{ readonly status: number; readonly said: string; readonly retryAfter: string }> {
+export async function gatewayCall(token: string, method: string, path: string, body?: string, { bind = true } = {}): Promise<{ readonly status: number; readonly said: string; readonly retryAfter: string; readonly ms: number }> {
   const alasioPod = await kube.runningPod(NAMESPACE, RELEASE);
   const printed = await kube.execOk(NAMESPACE, alasioPod, [
     "sh",
@@ -557,7 +579,7 @@ export async function gatewayCall(token: string, method: string, path: string, b
     [
       // The shell's read takes the first line alone, so curl reads the body from what follows it.
       "IFS= read -r token",
-      `curl -sS -w '\n%header{retry-after}\n%{http_code}' -X ${method} -H @/dev/fd/3${bind ? "" : ` -H '${NO_BIND_HEADER}: never'`}${body === undefined ? "" : " --data-binary @-"} "http://${GATEWAY}.${NAMESPACE}.svc:${GATEWAY_PORT}$1" 3<<HEADER`,
+      `curl -sS -w '\n%header{retry-after}\n%{time_total}\n%{http_code}' -X ${method} -H @/dev/fd/3${bind ? "" : ` -H '${NO_BIND_HEADER}: never'`}${body === undefined ? "" : " --data-binary @-"} "http://${GATEWAY}.${NAMESPACE}.svc:${GATEWAY_PORT}$1" 3<<HEADER`,
       "authorization: Bearer $token",
       "HEADER",
     ].join("\n"),
@@ -565,7 +587,7 @@ export async function gatewayCall(token: string, method: string, path: string, b
     path,
   ], { container: "alasio", stdin: `${token}\n${body ?? ""}` });
   const lines = printed.split("\n");
-  return { status: Number(lines.at(-1)), said: lines.slice(0, -2).join("\n"), retryAfter: lines.at(-2) ?? "" };
+  return { status: Number(lines.at(-1)), said: lines.slice(0, -3).join("\n"), retryAfter: lines.at(-3) ?? "", ms: Math.round(Number(lines.at(-2)) * 1000) };
 }
 
 /** The pod of `namespace`'s sessions, main's unless said, bound to `workspace`, not one being deleted: its name and node; null where none is. */
@@ -780,13 +802,19 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       storage: { size: "1Gi" },
       // The snapshots shard's sessions hold a REPL of BIG_REPL_MEBIBYTES live, with room for bayma and gVisor.
       // The benchmark's, as every system's instance is: 2 CPUs and 5 GiB, its largest fixture's 3 GiB with room for bayma and gVisor.
-      resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: SHARD === "bench" ? { cpu: "2", memory: "5Gi" } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
+      // The soak shard's request alasio's own, so its nodes hold as many sessions as alasio's would, and its tier policy prices
+      // them as it would.
+      resources: { requests: { cpu: "50m", memory: SHARD === "soak" ? "512Mi" : "128Mi" }, limits: SHARD === "bench" ? { cpu: "2", memory: "5Gi" } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
       // Never released within the run but in the snapshots, upgrade and wake shards: the other suites
       // reach sessions by exec in their pods, which is no exec of bayma's, and a release would end
       // their pods under them.
       // The benchmark's saved and released by its harness alone, and its images kept on the node for its warm restores.
       snapshots: SHARD === "bench"
         ? { releaseAfter: "24h", liveEvery: "24h", nodeCache: "16Gi" }
+        // The soak's as alasio's are by default. The hold shard's never within the run, so its session's freeze is the test's
+        // and its tier policy, which holds a session no less than releaseAfter, holds it as long as the test does.
+        : SHARD === "soak"
+        ? {}
         : {
           releaseAfter: SHARD === "snapshots" || SHARD === "tiers" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.
@@ -796,6 +824,9 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
       // Frozen as they idle, held so FROZEN_HOLD_MAX_SECONDS at most, and promoted as their chat's messages come, in the tiers shard.
       ...(SHARD === "tiers" ? { freeze: true, promote: true, frozenHoldMax: `${FROZEN_HOLD_MAX_SECONDS}s` } : {}),
+      // Frozen in the hold shard; frozen and promoted, frozenHoldMax its default, in the soak shard.
+      ...(SHARD === "hold" ? { freeze: true } : {}),
+      ...(SHARD === "soak" ? { freeze: true, promote: true } : {}),
     },
     // Three, where the run proves the log a quorum: each node's access applier writes the
     // credentials through whichever is KRaft's active controller, and its node is ready.
@@ -920,7 +951,7 @@ export async function setUp(): Promise<void> {
     const { port } = telegram.server.address() as AddressInfo;
     const folders = HOST_PROFILE ? ["--folder-workspaces", "--user", `${HOST_USER}:${HOST_USER}`, "--home", home] : ["--no-folder-workspaces"];
     const ran = await capture(
-      spawn(current().bin, ["init", "--non-interactive", "--bot-token-file", botToken, "--allowed-user-ids", `${OPERATOR},${OTHER_OPERATOR}`, ...folders, "--telemetry-endpoint", urlOf(OTLP), "--no-up"], {
+      spawn(current().bin, ["init", "--non-interactive", "--bot-token-file", botToken, "--allowed-user-ids", [OPERATOR, OTHER_OPERATOR, ...(SHARD === "soak" ? SOAK_OPERATORS : [])].join(","), ...folders, "--telemetry-endpoint", urlOf(OTLP), "--no-up"], {
         env: { ...env, TELEGRAM_API_ROOT: `http://127.0.0.1:${port}` },
         stdio: ["ignore", "pipe", "pipe"],
       }),
