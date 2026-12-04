@@ -259,7 +259,8 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
        * Tells the gateway, in the background, which session the turn `start` runs in, where it is a Telegram chat's turn in a
        * session, so the gateway promotes that session as the chat's next message comes (../gateway/promotes.ts): only a
        * Telegram conversation has a chat the webhook intake names; and its conversation's latest GAPS_TOLD idle gaps, binned,
-       * which its tier policy reads (../gateway/tiers.ts). What fails of it is logged: a promote is a head start alone.
+       * which its tier policy logs with its decisions (../gateway/tiers.ts), kept for the decision log, from which a learned
+       * policy may later be fitted; no hold depends on them. What fails of it is logged: a promote is a head start alone.
        */
       const hinted = (start: TurnRequest): Effect.Effect<void> => {
         const workspace = parseWorkspace(start.workingDirectory);
