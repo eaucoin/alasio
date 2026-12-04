@@ -116,9 +116,9 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         mainNamespace: config.environment.namespace,
         // Bound pods' bayma exports each signal the gateway exports, to the receiver, where the installation exports any.
         telemetry: config.receiver && Object.keys(baymaTelemetry).length > 0 ? { ...config.receiver, env: baymaTelemetry } : undefined,
-        // Idle sessions frozen rather than released, where the installation freezes them, once their last save is in the store and
-        // newer than what they changed since: which nothing says yet, until an idle session is saved as it idles, so none is.
-        freeze: freezes ? { saved: () => Effect.succeed(false), freezes } : undefined,
+        // Idle sessions frozen rather than released, where the installation freezes them, once a save of theirs as they idled is in
+        // the store and holds them as they are.
+        freeze: freezes ? { freezes } : undefined,
       },
       agents,
       binder,
