@@ -16,7 +16,7 @@
  * - `release`: lets its binding go (POST /release), saved whole first where it is snapshotted.
  * - `hint`: tells the gateway that a chat's turn ran in it (PUT /hints/<environment>/<chat>), for
  *   the gateway to promote it ahead of the chat's next turn (../gateway/promotes.ts), with its
- *   conversation's idle gaps, binned (`{ gaps }`), for its tier policy (../gateway/tiers.ts).
+ *   conversation's idle gaps, binned (`{ gaps }`), for its tier policy's decision log (../gateway/tiers.ts).
  * - `create`, `remove`, `quota`, `list`, `readFile`, `writeFile`, `fork`: the workspace itself,
  *   as the gateway answers them, through its node agents (POST and DELETE /workspace,
  *   GET /workspace/quota, GET /workspace/all, GET and PUT /workspace/files, POST /workspace/forks);

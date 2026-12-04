@@ -154,7 +154,7 @@ export class SessionSandboxes extends Context.Service<SessionSandboxes, {
   readonly bindSession: (volumeId: string) => Effect.Effect<void, SessionError>;
   /**
    * Tells the gateway that the chat `chat`'s turn ran in the session, for it to promote the session ahead of the chat's next
-   * turn (../gateway/promotes.ts), and its conversation's idle gaps `gaps`, as GAP_BINS count them, for its tier policy
+   * turn (../gateway/promotes.ts), and its conversation's idle gaps `gaps`, as GAP_BINS count them, for its tier policy's decision log
    * (../gateway/tiers.ts).
    */
   readonly hint: (volumeId: string, chat: string, gaps: readonly number[]) => Effect.Effect<void, SessionError>;
