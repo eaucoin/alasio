@@ -401,7 +401,7 @@ const LOOKUPS_MS = 15_000;
  * past OPERATION_LIMIT_SECONDS, holds the longest.
  */
 export const CHANGE_BOUNDS = {
-  /** A copy, a collection, a clone or a standby's restore: as long as an operation may, as the gateway waits for it. */
+  /** A copy, a collection, a clone (its quota's repairs cut to fit, ./workspaces.ts CLONE_WITHIN_MS) or a standby's restore: as long as an operation may, as the gateway waits for it. */
   operation: OPERATION_LIMIT_SECONDS * 1000,
   /** `POST /sync`: runsc's exec of `sync` (SYNC_TIMEOUT_MS), under the 90 s the gateway waits. */
   sync: SYNC_TIMEOUT_MS + LOOKUPS_MS,

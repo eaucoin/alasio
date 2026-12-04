@@ -746,6 +746,29 @@ test("a clone whose quota cannot be counted anew once it is whole is kept, and s
   }
 });
 
+test("a clone whose quota's repairs would run past its bound, as each check of a large tree may take JuiceFS's command's bound, ends within it, whole, its count left to the daily quota check", { timeout: 30_000 }, async () => {
+  const at = workspacesNode({ cloneWithinMs: 1_000 });
+  try {
+    const source = { environment: "main", workspace: "fs-source" };
+    await Effect.runPromise(at.workspaces.create(source, 1024 ** 3));
+    writeFileSync(join(at.workspacesRoot, "main", "fs-source", "files", "workspace", "kept"), "from the source");
+    const fork = { environment: "main", workspace: "fs-fork" };
+    // Every check, its repairs' among them, held: as long as QUOTA_REPAIRS of them, each twice JuiceFS's bound, take.
+    at.checksHold(true);
+    const begun = Date.now();
+    const cloned = Effect.runPromise(at.workspaces.clone(source, fork, 1024 ** 3)).then(() => Date.now() - begun);
+    const tookMs = await Promise.race([cloned, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);
+    at.checksHold(false);
+    await cloned;
+    assert.ok(tookMs !== null && tookMs >= 1_000, `the clone took ${tookMs} ms, against its bound of 1000 ms`);
+    assert.equal(readFileSync(join(at.workspacesRoot, "main", "fs-fork", "files", "workspace", "kept"), "utf8"), "from the source");
+    assert.equal(existsSync(join(at.workspacesRoot, "main", "fs-fork", CLONING_FILE)), false);
+    assert.equal((await Effect.runPromise(at.workspaces.quota(fork)))?.capacityBytes, 1024 ** 3);
+  } finally {
+    at.done();
+  }
+});
+
 test("nothing is made, cloned, attached or recorded where workspace storage is not mounted at the root, as for the moment its mount is handed over, nor written beneath it", async () => {
   const at = workspacesNode();
   try {
