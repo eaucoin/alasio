@@ -37,8 +37,9 @@ export const WEBHOOK_COMPONENT = "webhook";
 export const ROUTES_SECRET = componentName("webhook-routes");
 /** The Secret of its certificate and key, which the stack's setup writes. */
 export const TLS_SECRET = componentName("webhook-tls");
-/** The Secret of its token for the sandbox gateway's promotes, which the stack's setup writes. */
+/** The Secret of its token for the sandbox gateway's promotes, which the stack's setup writes, and where it is mounted. */
 export const PROMOTE_SECRET = componentName("webhook-promote");
+const PROMOTE_TOKEN_DIR = "/etc/webhook/promote";
 /** The port its health, its environments and its metrics are served on, inside the cluster. */
 export const WEBHOOK_HEALTH_PORT = 8080;
 
@@ -94,8 +95,7 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
               ...(config.sessions.promote
                 ? [
                   { name: "PROMOTE_URL", value: `http://${GATEWAY}.${NAMESPACE}.svc.cluster.local:${GATEWAY_PORT}` },
-                  // Optional, as the stack's setup writes it after: an intake without it promotes nothing, and takes Telegram's updates all the same.
-                  { name: "PROMOTE_TOKEN", valueFrom: { secretKeyRef: { name: PROMOTE_SECRET, key: "token", optional: true } } },
+                  { name: "PROMOTE_TOKEN_DIR", value: PROMOTE_TOKEN_DIR },
                 ]
                 : []),
             ],
@@ -104,12 +104,19 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
             livenessProbe: { httpGet: { path: "/healthz", port: "health" }, periodSeconds: 20, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
             resources: webhook.resources,
-            volumeMounts: [{ name: "tls", mountPath: "/etc/webhook/tls", readOnly: true }, { name: "routes", mountPath: "/etc/webhook/routes", readOnly: true }],
+            volumeMounts: [
+              { name: "tls", mountPath: "/etc/webhook/tls", readOnly: true },
+              { name: "routes", mountPath: "/etc/webhook/routes", readOnly: true },
+              ...(config.sessions.promote ? [{ name: "promote", mountPath: PROMOTE_TOKEN_DIR, readOnly: true }] : []),
+            ],
           }],
           volumes: [
             { name: "tls", secret: { secretName: TLS_SECRET } },
             // None until alasio's command line registers a bot: the intake serves no route until then.
             { name: "routes", secret: { secretName: ROUTES_SECRET, optional: true } },
+            // Its promote token, optional, as the stack's setup writes it after: the intake reads it again with its routes, and
+            // promotes nothing until it has it, taking Telegram's updates all the same.
+            ...(config.sessions.promote ? [{ name: "promote", secret: { secretName: PROMOTE_SECRET, optional: true } }] : []),
           ],
         },
       },

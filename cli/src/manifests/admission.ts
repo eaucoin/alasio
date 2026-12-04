@@ -381,7 +381,7 @@ interface SandboxPodScope {
    * ServiceAccount's user's name; the templates a snapshot restores onto, each pool's current
    * one and the one before it; and the RuntimeClasses of the releases it restores under.
    */
-  readonly restores?: { readonly restorer: string; readonly templates: readonly V1PodTemplateSpec[]; readonly runtimeClasses: readonly string[] } | null;
+  readonly restores?: { readonly restorer: string; readonly templates: readonly V1PodTemplateSpec[]; readonly runtimeClasses: readonly string[]; readonly promoteClass?: string | null } | null;
 }
 
 /**
@@ -404,7 +404,7 @@ const OWN_DIRECTORY = new Check((expression) => `${expression} == ${JSON.stringi
  * restored paused from the image its node's agent prepared, under one of `runtimeClasses`, on that
  * node, its own directory there its volume's, ready once resumed, and never started again.
  */
-function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClasses: readonly string[]): string {
+function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClasses: readonly string[], promoteClass: string | null): string {
   // Its own directory named by its volume's path, its own name's (ownDirectory).
   const owned = ownDirectory(template.spec ?? { containers: [] }, "", "");
   const volumes = (owned.volumes ?? []).map((volume) => (volume.name === ATTACH_VOLUME ? { name: ATTACH_VOLUME, hostPath: { path: OWN_DIRECTORY, type: "Directory" } } : volume));
@@ -421,6 +421,8 @@ function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClass
       runtimeClassName: oneOf(...runtimeClasses),
       readinessGates: [...((template.spec?.readinessGates ?? []) as unknown as Pinned[]), { conditionType: RESUMED_CONDITION }],
       affinity: restoredOn,
+      // Its template's class, or a promote's, one below, where chats' sessions are promoted.
+      ...(promoteClass && template.spec?.priorityClassName ? { priorityClassName: oneOf(template.spec.priorityClassName, promoteClass) } : {}),
     } as unknown as V1PodSpec,
   });
   const { [FREE_LABEL]: _free, ...own } = (template.metadata?.labels ?? {}) as PinnedMap;
@@ -504,7 +506,7 @@ export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sess
     return { name: `made${index}`, expression: `${pinned("object.spec", poolPodSpec(template))} && ${pinned("variables.labels", labels)} && ${pinned("variables.annotations", annotations)}` };
   });
   const restoring = [
-    ...(restores?.templates ?? []).map((template, index) => ({ name: `restored${index}`, expression: restorePod(template, sessionsNamespace, restores?.runtimeClasses ?? []) })),
+    ...(restores?.templates ?? []).map((template, index) => ({ name: `restored${index}`, expression: restorePod(template, sessionsNamespace, restores?.runtimeClasses ?? [], restores?.promoteClass ?? null) })),
     ...(restores?.templates ?? []).map((template, index) => ({ name: `standby${index}`, expression: standbyPod(template, restores?.runtimeClasses ?? []) })),
   ];
   const restored = restores

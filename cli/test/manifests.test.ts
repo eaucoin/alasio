@@ -2366,30 +2366,45 @@ describe("the webhook intake", () => {
       const variables = (name: string) => Object.fromEntries((container(one<V1Deployment>(objects, "Deployment", name)).env ?? []).map(({ name: variable, value, valueFrom }) => [variable, value ?? `${valueFrom?.secretKeyRef?.name}/${valueFrom?.secretKeyRef?.key}`]));
       const egress = (one<NetworkPolicyObject>(objects, "NetworkPolicy", "alasio-webhook").spec as { egress?: readonly { readonly ports: readonly { readonly port: number }[] }[] }).egress ?? [];
       const webhook = variables("alasio-webhook");
-      const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly promote?: boolean };
+      const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly promote?: boolean; readonly promotePriorityClass?: string | null };
+      const classes = Object.fromEntries(all<V1PriorityClass>(objects, "PriorityClass").map(({ metadata, value, preemptionPolicy }) => [metadata?.name ?? "", `${value}/${preemptionPolicy}`]));
+      // A restore's pod of a promote's class admitted by the sandbox pods' policy, where any is.
+      const admitted = JSON.stringify(all(objects, "ValidatingAdmissionPolicy")).includes(`\\"alasio-promote\\"`);
       return {
         // The gateway's port taken from the webhook, which reaches it.
         admitted: admits(policies, pod("alasio-webhook"), pod("alasio-sandbox-gateway"), 8080),
         reached: egress.flatMap(({ ports }) => ports.map(({ port }) => port)),
-        webhook: [webhook["PROMOTE_URL"], webhook["PROMOTE_TOKEN"]],
+        webhook: [webhook["PROMOTE_URL"], webhook["PROMOTE_TOKEN_DIR"]],
         promote: config.promote,
         pods: one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-nodes").rules?.map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`),
         hints: [variables("alasio")["ALASIO_GATEWAY_HINTS"], variables("alasio")["ALASIO_GATEWAY_HINT_GAPS"]],
         setup: one<V1Job>(objects, "Job", "alasio-neon-setup").spec?.template.spec?.containers[0]?.env?.find(({ name }) => name === "SESSIONS_PROMOTE")?.value,
-        optional: (container(one<V1Deployment>(objects, "Deployment", "alasio-webhook")).env ?? []).find(({ name }) => name === "PROMOTE_TOKEN")?.valueFrom?.secretKeyRef?.optional,
+        // A promote's restore's pod's class, one below a turn's, which takes no other's place.
+        promoteClass: [config.promotePriorityClass, classes["alasio-promote"], classes["alasio-turn"], admitted],
+        // Its token's Secret mounted, optional, and read again as it is written, never a variable fixed as its pod starts.
+        optional: (() => {
+          const spec = one<V1Deployment>(objects, "Deployment", "alasio-webhook").spec?.template.spec;
+          const volume = spec?.volumes?.find(({ name }) => name === "promote");
+          const mount = spec?.containers[0]?.volumeMounts?.find(({ name }) => name === "promote");
+          return volume ? [volume.secret?.secretName, volume.secret?.optional, mount?.mountPath] : undefined;
+        })(),
       };
     };
     assert.deepEqual(flowOf(install({ sessions: { promote: true } })), {
       admitted: true,
       reached: [53, 53, 9092, 8080],
-      webhook: ["http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", "alasio-webhook-promote/token"],
+      webhook: ["http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", "/etc/webhook/promote"],
       promote: true,
       pods: ["nodes:get"],
       hints: ["1", undefined],
       setup: "1",
-      optional: true,
+      optional: ["alasio-webhook-promote", true, "/etc/webhook/promote"],
+      promoteClass: ["alasio-promote", "99999/Never", "100000/PreemptLowerPriority", true],
     });
-    assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: [undefined, undefined], setup: undefined, optional: undefined });
+    assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: [undefined, undefined], setup: undefined, optional: undefined, promoteClass: [null, undefined, "100000/PreemptLowerPriority", false] });
+    // What a node's pods outside alasio's namespaces request, as the gateway counts a node's room: k3s's own unless said.
+    const reserve = (objects: readonly KubernetesObject[]) => (JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly otherPodsReserveBytes?: number }).otherPodsReserveBytes;
+    assert.deepEqual([reserve(install()), reserve(install({ sessions: { otherPodsReserve: "3Gi" } }))], [256 * 1024 ** 2, 3 * 1024 ** 3]);
   });
 
   test("where idle sessions are frozen, the gateway is told to freeze them, holding one frozen for as long as its tier policy says, no longer than frozenHoldMax, an hour unless given, listing no pod of any namespace but alasio's for a pod's room, main's alasio telling it its chats' sessions and their gaps, and the node agents told to freeze, given the Leases of its sessions' namespaces alone to read, reaching containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen, no Lease read, by default", () => {
@@ -4148,6 +4163,8 @@ describe("the sandbox service", () => {
       // No idle session frozen, as by default, nor a cap on how long one is.
       freeze: false,
       frozenHoldMaxSeconds: 3_600,
+      promotePriorityClass: null,
+      otherPodsReserveBytes: 256 * 1024 ** 2,
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

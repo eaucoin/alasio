@@ -81,7 +81,7 @@ interface Restores {
 }
 
 /** The sessions of `env`'s pool, of the stand-in restores `restores`, on `binder`. */
-function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores: Restores, binder: Binder["Service"]): Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn"> {
+function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores: Restores, binder: Binder["Service"]): Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn" | "pools"> {
   const restore = (key: string): MakePod => (labels, annotations) =>
     Effect.gen(function*() {
       if (restores.gate) yield* Deferred.await(restores.gate);
@@ -102,6 +102,8 @@ function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores
         Effect.tap((done) => Effect.sync(() => void (done === "released" && restores.released.push(pod)))),
       ),
     promoting: (_pool, _key, effect) => effect,
+    // Its environment's pools of each internet.
+    pools: Effect.succeed([env.pool, { name: "sandboxes-full", namespace: env.namespace }]),
     holdTurn: (_pool, key, untilMs) => Effect.sync(() => void restores.heldTurns.push([key, untilMs])),
   };
 }
@@ -353,14 +355,16 @@ test("a promote is refused, nothing bound, while its node's memory is under pres
   await Effect.runPromise(Fiber.interrupt(promoted));
 });
 
-test("a promote is refused, nothing restored, while a bind of its pool waits for a pod, or a turn's bind of its session is under way", { timeout: TEST_MS }, async () => {
+test("a promote is refused, nothing restored, while a bind of a pool of its environment's sessions, of either internet, waits for a pod, or a turn's bind of its session is under way", { timeout: TEST_MS }, async () => {
   const { env, restores, binder, sessions, promotes } = await promotesOf();
   await hinted(promotes, env, "9001", "fs-waited");
-  // A bind of another session of the pool, waiting for a free pod, as there is none.
-  const waiting = forking(binder.bind(env.pool, sessionKey("fs-waiting")));
-  for (const deadline = Date.now() + 5_000; (await Effect.runPromise(binder.waiting(env.pool))) === 0; await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "the bind never waited");
-  assert.equal(await outcome(promotes, env, "9001"), "refused-waiting");
-  await Effect.runPromise(Fiber.interrupt(waiting));
+  // A bind of another session of each pool, waiting for a free pod, as there is none.
+  for (const pool of [env.pool, { name: "sandboxes-full", namespace: env.namespace }]) {
+    const waiting = forking(binder.bind(pool, sessionKey(`fs-waiting-${pool.name}`)));
+    for (const deadline = Date.now() + 5_000; (await Effect.runPromise(binder.waiting(pool))) === 0; await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "the bind never waited");
+    assert.equal(await outcome(promotes, env, "9001"), "refused-waiting", pool.name);
+    await Effect.runPromise(Fiber.interrupt(waiting));
+  }
   // The session's own turn's bind under way, its restore held up: the promote leaves it to it.
   restores.gate = gate();
   const key = sessionKey("fs-waited");

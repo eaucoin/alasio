@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { intakeHandler, MAX_BODY_BYTES, type Outcome, PROMOTE_TIMEOUT_MS, promoteBy, rateLimiter } from "../webhook/src/intake.ts";
+import { intakeHandler, MAX_BODY_BYTES, type Outcome, PROMOTE_TIMEOUT_MS, promoteBy, rateLimiter, readPromoteToken } from "../webhook/src/intake.ts";
 import { parseRoute, readRoutes, type Route } from "../webhook/src/routes.ts";
 import { admitted, senderOf } from "../webhook/src/updates.ts";
 
@@ -200,7 +200,7 @@ describe("a promote", () => {
       produce: async () => {},
       allow: () => true,
       counted: () => {},
-      promote: promotes ? promoteBy(gatewayUrl, "promote-token", (why) => failures.push(why)) : undefined,
+      promote: promotes ? promoteBy(gatewayUrl, () => "promote-token", (why) => failures.push(why)) : undefined,
     })(incoming, outgoing)
   );
 
@@ -252,4 +252,31 @@ describe("a promote", () => {
     assert.equal((await askedAfter(PROMOTE_TIMEOUT_MS + 300)).length, 1);
     assert.equal(failures.length, 1);
   });
+});
+
+test("an intake given the gateway's address before its promote token is written promotes nothing, said, and promotes once the token's file is written, read again as it is, a token written anew used from its next read", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "alasio-promote-"));
+  const asked: (string | undefined)[] = [];
+  const fetching = (async (_url: string, init?: RequestInit) => {
+    asked.push((init?.headers as Record<string, string> | undefined)?.["authorization"]);
+    return new Response(null, { status: 202 });
+  }) as typeof fetch;
+  try {
+    let untokened = 0;
+    let token = readPromoteToken(dir);
+    const promote = promoteBy("http://gateway", () => token, () => {}, () => void (untokened += 1), fetching);
+    promote("main", "1001");
+    assert.deepEqual([asked, untokened, token], [[], 1, null]);
+    // Written by the stack's setup, as its Secret's file, and read again as the intake reads its routes.
+    writeFileSync(join(dir, "token"), "first-token\n");
+    token = readPromoteToken(dir);
+    promote("main", "1001");
+    writeFileSync(join(dir, "token"), "second-token");
+    token = readPromoteToken(dir);
+    promote("main", "1001");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([asked, untokened], [["Bearer first-token", "Bearer second-token"], 1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -134,8 +134,11 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
             promoteHoldMs: config.promote ? PROMOTE_HOLD_MS : undefined,
           }
           : undefined,
-        // A node's room, as the pods of alasio's own namespaces hold it, those whose bindings it watches.
+        // A node's room, as the pods of alasio's own namespaces hold it, those whose bindings it watches, and its other pods' reserve.
         roomNamespaces: namespaces.current,
+        otherPodsReserveBytes: config.otherPodsReserveBytes,
+        // A promote's restore's pod of a class one below a turn's.
+        ...(config.promotePriorityClass ? { promotePriorityClass: config.promotePriorityClass } : {}),
       },
       agents,
       binder,
@@ -152,6 +155,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         requestBytes: (mode) => memoryRequestOf((config.snapshots?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec),
         inputs: tierInputs,
         roomNamespaces: namespaces.current,
+        otherPodsReserveBytes: config.otherPodsReserveBytes,
       })
       : null;
     // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).

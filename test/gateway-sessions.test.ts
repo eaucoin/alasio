@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
-import { type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, KEY_ANNOTATION, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
@@ -821,49 +821,77 @@ test("a frozen session is priced by its pod's memory request where that is more 
   }
 });
 
-test("where a pod of alasio's namespaces is Pending for want of memory, a harness's as a pool's, the oldest frozen session is released for it as each sweep finds it, counted as room, one at a time while the one released holds its pod; a promote's Pending pod has none released", async () => {
-  const env = await environment(2, { gvisor: true });
+/** A node `name`, Ready, with `memory` for pods and `labels`; its memory for pods set anew where it is there already. */
+async function sizedNode(name: string, memory: string, labels: Readonly<Record<string, string>> = {}): Promise<void> {
+  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name, labels: { ...labels } } } }).catch(() => undefined);
+  const node = await core().readNode({ name });
+  await core().replaceNodeStatus({ name, body: { ...node, status: { allocatable: { memory }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+}
+
+test("where a pod of alasio's namespaces is Pending for want of memory, a harness's as a pool's, the oldest frozen session on a node it may run on, whose room and frozen sessions' requests cover its own, is released for it, counted as room, one at a time on a node while the one released holds its pod and a while after; none for a pod it would not help, nor for a promote's", async () => {
+  // A node of 4 GiB for pods, labelled, its sessions' pods requesting 512 MiB each, as their limits default their requests.
+  await sizedNode("node-p", "4Gi", { "alasio.dev/test-pool": "p" });
+  const env = await environment(2, { gvisor: true, node: "node-p", memoryLimit: "512Mi" });
   const harnesses = `harnesses-${(namespaces += 1)}`;
   await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: harnesses } })));
   const stand = await bayma();
   const recorded = agents();
-  /** A pod of `namespace` the scheduler could not place, Pending for want of memory, of the binding of `key` where given. */
-  const pending = (namespace: string, name: string, key?: string) =>
+  /**
+   * A pod of `namespace` the scheduler could not place for want of memory, requesting `request`, held to nodes `selected`
+   * where given, of the binding of `key` where given, wanting CPU too where `cpu`.
+   */
+  const pending = (namespace: string, name: string, { key, request = "512Mi", selected, cpu = false }: { key?: string; request?: string; selected?: Record<string, string>; cpu?: boolean } = {}) =>
     run(withKube((kube) =>
       Effect.gen(function*() {
-        yield* kube.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name, namespace, ...(key ? { annotations: { [KEY_ANNOTATION]: key } } : {}) }, spec: { containers: [{ name: "host", image: "host", resources: { requests: { memory: "512Mi" } } }] } });
-        yield* kube.patchPodStatus(namespace, name, { status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod." }] } });
+        yield* kube.create<V1Pod>({
+          apiVersion: "v1",
+          kind: "Pod",
+          metadata: { name, namespace, ...(key ? { annotations: { [KEY_ANNOTATION]: key } } : {}) },
+          spec: { ...(selected ? { nodeSelector: selected } : {}), containers: [{ name: "host", image: "host", resources: { requests: { memory: request } } }] },
+        });
+        const wants = cpu ? "1 Insufficient cpu, 1 Insufficient memory" : "1 Insufficient memory";
+        yield* kube.patchPodStatus(namespace, name, { status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: `0/1 nodes are available: ${wants}. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.` }] } });
       })
     ));
   /** Deletes the pod `name` of `namespace` at once, as kubelet would once it ended. */
   const gone = (namespace: string, name: string) => core().deleteNamespacedPod({ name, namespace, gracePeriodSeconds: 0 });
   try {
-    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0 };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, roomGoneSettleMs: 2_000 };
     const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze, roomNamespaces: Effect.succeed([env.namespace, harnesses]) }, recorded.agents);
     const sweep = () => Effect.runPromise(Effect.provide(of.sessions.sweep, Layer.fresh(KubeClient.layer)));
-    const older = await frozenSession(env, of, stand, recorded, "fs-pending-older");
-    const newer = await frozenSession(env, of, stand, recorded, "fs-pending-newer");
+    const older = await frozenSession(env, of, stand, recorded, "fs-pending-older", "node-p");
+    const newer = await frozenSession(env, of, stand, recorded, "fs-pending-newer", "node-p");
     await run(touchLease(env.none, older.key, Date.now() - 1_000));
     await run(touchLease(env.none, newer.key, Date.now()));
     // No pod waits for room: both held.
     assert.deepEqual(await sweep(), []);
-    // A conversation's harness's pod, Pending for want of memory: the older released for it.
-    await pending(harnesses, "harness-0");
+    // Pods a release would not help: held to nodes none of which holds a frozen session, wanting more than its room and its
+    // frozen sessions free, or CPU too.
+    await pending(harnesses, "elsewhere", { selected: { "alasio.dev/test-pool": "q" } });
+    await pending(harnesses, "too-large", { request: "64Gi" });
+    await pending(harnesses, "cpu-too", { cpu: true });
+    assert.deepEqual(await sweep(), []);
+    for (const name of ["elsewhere", "too-large", "cpu-too"]) await gone(harnesses, name);
+    // A conversation's harness's pod, Pending for want of memory, which may run on the node: the older released for it.
+    await pending(harnesses, "harness-0", { selected: { "alasio.dev/test-pool": "p" } });
     const before = await releasedFor(env.namespace, "room");
     const decided = await added(TIER_DECISIONS, async () => assert.deepEqual(await sweep(), [older.key]));
     assert.deepEqual(decided, { "alasio.gateway.tier=T1,alasio.gateway.tier.decision=room": 1 });
     await letGo(env.none, older.key);
     await countedReleased(env.namespace, "room", before);
-    // While the pod released holds its request still, ending, none other is, however the harness's pod waits.
+    // While the pod released holds its request still, ending, none other is, however the harness's pod waits; nor just after
+    // it went, the scheduler's next try to come.
+    assert.deepEqual(await sweep(), []);
+    await gone(env.namespace, older.pod);
     assert.deepEqual(await sweep(), []);
     assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
-    // Its pod gone, the harness's scheduled: a promote's restore's pod Pending for want of memory has none released for it.
-    await gone(env.namespace, older.pod);
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    // The harness's scheduled: a promote's restore's pod Pending for want of memory has none released for it.
     await gone(harnesses, "harness-0");
     const promoted = sessionKey("fs-pending-promoted");
     const promoting = Effect.runFork(of.sessions.promoting(env.none, promoted, Effect.never));
     try {
-      await pending(env.namespace, "restore-promoted", promoted);
+      await pending(env.namespace, "restore-promoted", { key: promoted });
       assert.deepEqual(await sweep(), []);
       assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
     } finally {
@@ -877,11 +905,84 @@ test("where a pod of alasio's namespaces is Pending for want of memory, a harnes
   }
 });
 
+test("a node holding frozen sessions keeps a sandbox's request of room free: one with less has its oldest frozen session released as each sweep finds it, before any pod waits, one at a time while its pod goes; and an idle session there is released, never frozen", async () => {
+  // A node of 2 GiB for pods, its three sessions' pods requesting 512 MiB each.
+  await sizedNode("node-h", "2304Mi");
+  const env = await environment(3, { gvisor: true, node: "node-h", memoryLimit: "512Mi" });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0 };
+    const given = options(env, stand.port);
+    const of = await sessionsOf({ ...given, releaseAfterMs: 0, idlePollMs: 100, freeze }, recorded.agents);
+    const sweep = () => Effect.runPromise(Effect.provide(of.sessions.sweep, Layer.fresh(KubeClient.layer)));
+    // Room of 2304 - 3 x 512 - 256 MiB, 512 MiB: a sandbox's request, kept free, so two are frozen.
+    const older = await frozenSession(env, of, stand, recorded, "fs-headroom-older", "node-h");
+    const newer = await frozenSession(env, of, stand, recorded, "fs-headroom-newer", "node-h");
+    await run(touchLease(env.none, older.key, Date.now() - 1_000));
+    await run(touchLease(env.none, newer.key, Date.now()));
+    assert.deepEqual(await sweep(), []);
+    // The node's room shrunk below a sandbox's request, as another pod of it came: the older released, though no pod waits.
+    await sizedNode("node-h", "2048Mi");
+    const decided = await added(TIER_DECISIONS, async () => assert.deepEqual(await sweep(), [older.key]));
+    assert.deepEqual(decided, { "alasio.gateway.tier=T1,alasio.gateway.tier.decision=room": 1 });
+    await letGo(env.none, older.key);
+    // Its pod still holding its request, ending: none other released.
+    assert.deepEqual(await sweep(), []);
+    assert.equal((await run(readLease(env.none, newer.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T1");
+    // An idle session on that node is released rather than frozen.
+    const key = sessionKey("fs-headroom-idle");
+    const placement = await Effect.runPromise(of.sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(of.binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    await savedIdle(of.sessions, recorded, bound.pod, "node-h");
+    recorded.asked.splice(0);
+    const idled = await added(TIER_DECISIONS, async () => assert.ok((await sweep()).includes(key)));
+    assert.equal(idled["alasio.gateway.tier=T0,alasio.gateway.tier.decision=release"], 1);
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("freeze ")), []);
+  } finally {
+    stand.close();
+  }
+});
+
+test("an unclaimed promote's release keeps the session where a request of it is stamped between the hold's read of its Lease and the release's mark, as the release reads the Lease it marks by its version", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    /** Armed, the next read of the session's Lease by the sessions has a request stamped on it just after, as a turn's front would. */
+    let stampAfterRead: { readonly pool: Pool; readonly key: string } | null = null;
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 60_000 }, recorded.agents, (kube) => ({
+      ...kube,
+      read: (apiVersion, kind, namespace, name) =>
+        Effect.tap(kube.read(apiVersion, kind, namespace, name), () => {
+          const armed = stampAfterRead;
+          if (kind !== "Lease" || !armed) return Effect.void;
+          stampAfterRead = null;
+          return Effect.promise(() => run(touchLease(armed.pool, armed.key, Date.now() + 1)));
+        }),
+    }));
+    const key = sessionKey("fs-stamped-between");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    const heldAt = activeAt((await run(readLease(env.none, key)))!) ?? 0;
+    stampAfterRead = { pool: env.none, key };
+    const done = await Effect.runPromise(Effect.provide(sessions.releaseUnclaimed(env.none, key, bound.pod, heldAt), Layer.fresh(KubeClient.layer)));
+    assert.equal(done, "kept");
+    assert.equal(stampAfterRead, null, "the Lease was never read");
+    const lease = await run(readLease(env.none, key));
+    assert.deepEqual([lease?.spec?.holderIdentity, lease?.metadata?.annotations?.["alasio.dev/releasing"]], [bound.pod, undefined]);
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("checkpoint ") && !each.endsWith(" live")), []);
+  } finally {
+    stand.close();
+  }
+});
+
 test("a bind whose restore finds no node with room for its pod's request has the oldest frozen session there released first, counted as room, and binds; a bind of a free pod, or where a node's room is unknown, releases none", async () => {
-  // A node of 1 GiB for pods, its three pods requesting 512 MiB each, as their limits default their requests.
-  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-r" } } });
-  const made = await core().replaceNode({ name: "node-r", body: { ...(await core().readNode({ name: "node-r" })), spec: { taints: [] } } });
-  await core().replaceNodeStatus({ name: "node-r", body: { ...made, status: { allocatable: { memory: "1Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  // A node with room for its pods, requesting 512 MiB each, as their limits default their requests, as its sessions are frozen;
+  // then of 1 GiB for pods, as others came, before a sweep has kept room on it.
+  await sizedNode("node-r", "8Gi");
   const env = await environment(4, { gvisor: true, node: "node-r", memoryLimit: "512Mi" });
   const stand = await bayma();
   const recorded = agents();
@@ -909,6 +1010,7 @@ test("a bind whose restore finds no node with room for its pod's request has the
     const of = await sessionsOf({ ...given, snapshots, releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
     const older = await frozenSession(env, of, stand, recorded, "fs-room-older", "node-r");
     const newer = await frozenSession(env, of, stand, recorded, "fs-room-newer", "node-r");
+    await sizedNode("node-r", "1Gi");
     await run(touchLease(env.none, older.key, Date.now() - 1_000));
     await run(touchLease(env.none, newer.key, Date.now()));
     recorded.asked.splice(0);
@@ -1660,6 +1762,30 @@ test("a workspace released into its snapshot is restored from it as it is next b
   assert.deepEqual(counted, { "alasio.sandbox.restore.outcome=restored": 1 });
   // A free pod of the pool's claimed by none.
   assert.equal(((await run(withKube((kube) => kube.list("v1", "Pod", env.namespace, "alasio.dev/free=true")))) as V1Pod[]).length, 1);
+});
+
+test("a promote's restore makes its pod of the promotes' class, one below a turn's, so a turn's pod waiting with it is placed first; a turn's restore, of its template's", async () => {
+  const env = await environment(0, { gvisor: true });
+  await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
+  await run(withKube((kube) => kube.create({ apiVersion: "scheduling.k8s.io/v1", kind: "PriorityClass", metadata: { name: "promotes-below-turns" }, value: 99_999, preemptionPolicy: "Never" } as never)).pipe(Effect.ignore));
+  for (const [workspace, promote] of [["fs-promoted-class", true], ["fs-turn-class", false]] as const) {
+    const snapshot = `20261017T120000000Z-${promote ? "0000002a" : "0000002b"}`;
+    const recorded = restoringAgents(manifestOf(env, workspace, snapshot), { snapshot, release: "r1" });
+    const { binder, sessions } = await sessionsOf({ ...options(env, 7290), promotePriorityClass: "promotes-below-turns" }, recorded.agents);
+    const key = sessionKey(workspace);
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }, undefined, promote));
+    const binding = Effect.runFork(binder.bind(placement.pool, key, placement));
+    try {
+      let restored: V1Pod | undefined;
+      for (const deadline = Date.now() + 10_000; !restored; await new Promise((resolve) => setTimeout(resolve, 100))) {
+        assert.ok(Date.now() < deadline, `no pod was made to restore ${workspace}`);
+        restored = ((await run(withKube((kube) => kube.list("v1", "Pod", env.namespace, "alasio.dev/binding")))) as V1Pod[]).find((pod) => pod.metadata?.annotations?.["alasio.dev/binding-key"] === key);
+      }
+      assert.equal(restored.spec?.priorityClassName, promote ? "promotes-below-turns" : undefined, workspace);
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(binding));
+    }
+  }
 });
 
 test("a restore's bind is traced step by step: its Lease taken; its pod got, the restore's record read, its nodes found, a standby looked for, its snapshot prepared beside its workspace's attach, and its pod made; its pod readied, waited for to run, its network policies listed, its sandbox resumed in the trace its node's agent continues, its condition set and its record cleared; and its wait to serve; its spend a trace of its own, linked to its readying", async () => {
