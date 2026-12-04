@@ -237,8 +237,11 @@ export interface NodeAgents {
    * container; refused as a stop is.
    */
   readonly sync: (node: string, request: SyncRequest) => Effect.Effect<void, NodeAgentError | KubeApiError>;
-  /** Freezes the sandbox of the pod `pod` of `namespace`, on `node` (../node-agent/freeze.ts); one frozen already is left so. */
-  readonly freeze: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /**
+   * Freezes the sandbox of the pod `pod` of `namespace`, on `node` (../node-agent/freeze.ts), of its binding's Lease `lease` at
+   * its version alone, where it is given; one frozen already is left so.
+   */
+  readonly freeze: (node: string, namespace: string, pod: string, lease?: { readonly name: string; readonly version: string }) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** Thaws it; one not frozen is left so. */
   readonly thaw: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** The pods of `node` a workspace is attached into, each by whether what is attached is reachable still. */
@@ -291,6 +294,12 @@ const SHORT_CALL: Duration.Input = "30 seconds";
 const HOLDINGS_CALL: Duration.Input = Duration.millis(HOLDINGS_WAIT_MS + Duration.toMillis(SHORT_CALL));
 /** How long a sandbox's sync may take: what it writes through, which the agent waits a minute for. */
 const SYNC_CALL: Duration.Input = "90 seconds";
+/**
+ * How long a freeze or thaw of a pod's sandbox may take: its two tasks' pauses or resumes, each bounded by the agent's own
+ * call of containerd (../node-agent/containerd.ts CALL_TIMEOUT_MS), and their events' wait, with room. Short, as a request of
+ * the session waits on it; one given up is undone by the agent, and thawed by its caller (../gateway/sessions.ts).
+ */
+const FREEZE_CALL: Duration.Input = "15 seconds";
 
 /**
  * A call of an agent: what, with what (JSON, or bytes as they are), for how long; with
@@ -528,8 +537,9 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     attachments: (node) =>
       ask(node, "say what is attached on it", { method: "GET", path: "/attachments", timeout: SHORT_CALL }, Attachments).pipe(Effect.map(({ attachments }) => attachments)),
     stop: (node, request) => send(node, `tell ${request.namespace}/${request.pod}'s bayma to go on with its stop`, { method: "POST", path: "/stop", body: request, timeout: SHORT_CALL }).pipe(Effect.asVoid),
-    freeze: (node, namespace, pod) => send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod }, timeout: SHORT_CALL }).pipe(Effect.asVoid),
-    thaw: (node, namespace, pod) => send(node, `thaw ${namespace}/${pod}`, { method: "POST", path: "/thaw", body: { namespace, pod }, timeout: SHORT_CALL }).pipe(Effect.asVoid),
+    freeze: (node, namespace, pod, lease) =>
+      send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod, ...(lease ? { lease } : {}) }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
+    thaw: (node, namespace, pod) => send(node, `thaw ${namespace}/${pod}`, { method: "POST", path: "/thaw", body: { namespace, pod }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
     sync: (node, request) =>
       send(node, `have ${request.namespace}/${request.pod}'s sandbox write its files through`, { method: "POST", path: "/sync", body: request, timeout: SYNC_CALL }).pipe(Effect.asVoid),
     released: (workspace) =>

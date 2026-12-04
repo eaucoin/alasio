@@ -24,9 +24,8 @@
  * (./freeze.ts) is limited as a bound one is, its share counted among theirs, as it holds as much
  * and runs again once thawed; but it is never the one the guard ends, as it cannot grow while
  * frozen. A sandbox not bound, a pool's free pod or a standby, holds little and is left as kubelet
- * makes it. What it
- * last set of each, and what it ended, it keeps (GuardRecords), for the gateway to tell a session
- * that ran out of memory what it ran out of.
+ * makes it. What it last set of each, and what it ended, it keeps (GuardRecords), for the gateway
+ * to tell a session that ran out of memory what it ran out of.
  *
  * Where the node nonetheless comes near its end, what is available over kubelet's hard eviction
  * threshold or under a cgroup above the pods less than SANDBOX_MEMORY_SLACK_BYTES, the agent ends
