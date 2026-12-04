@@ -407,7 +407,7 @@ const budget = meter.createObservableGauge("alasio.node_agent.memory.budget", {
 });
 const budgeted = meter.createObservableGauge("alasio.node_agent.memory.budgeted", { description: "What of the node's memory is held ahead of a session's need: its frozen sandboxes', its standbys' and its free pods'", unit: "By" });
 
-/** Observes nodeMemory's as the agent's gauges, read as metrics are exported, for as long as the scope is open. */
+/** Observes nodeMemory's as the agent's gauges, read as metrics are exported, for as long as the scope is open: the Leases' versions where it reads them alone. */
 export const observeNodeMemory = (options: MemoryOptions): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function*() {
     // The gauges are read as metrics are exported, outside every fiber of the agent's.
@@ -419,8 +419,8 @@ export const observeNodeMemory = (options: MemoryOptions): Effect.Effect<void, n
           runPromise(Effect.map(nodeMemory(options), (memory) => {
             for (const [tier, { sandboxes, memory: parts, leaseVersion }] of Object.entries(memoryByTier(memory.sandboxes))) {
               result.observe(sandboxCount, sandboxes, { "alasio.sandbox.tier": tier });
-              // The API server's versions are etcd's revisions, numbers, as its text says them.
-              result.observe(sandboxLeases, Number(leaseVersion ?? 0) || 0, { "alasio.sandbox.tier": tier });
+              // The API server's versions are etcd's revisions, numbers, as its text says them; said where Leases are read alone.
+              if (options.leases) result.observe(sandboxLeases, Number(leaseVersion ?? 0) || 0, { "alasio.sandbox.tier": tier });
               for (const [part, bytes] of Object.entries(parts)) result.observe(sandboxMemory, bytes, { "alasio.sandbox.tier": tier, "alasio.memory.part": part });
             }
             result.observe(nodeTotal, memory.totalBytes);

@@ -20,8 +20,12 @@ export const KUBELET_NAMESPACE = "k8s.io";
 export const PAUSED_TOPIC = "/tasks/paused";
 export const RESUMED_TOPIC = "/tasks/resumed";
 
-/** How long a call of the task API may take: a pause or resume of a sandbox's, through its shim, takes some hundreds of ms. */
-const CALL_TIMEOUT_MS = 10_000;
+/**
+ * How long a call of the task API may take: a pause or resume of a sandbox's, through its shim, takes some hundreds of ms.
+ * Short, so a freeze of a pod's two containers, and its events' wait, are through well within the gateway's call of it
+ * (../sandbox/node-agents.ts FREEZE_CALL): one that is not is undone (./freeze.ts).
+ */
+export const CALL_TIMEOUT_MS = 5_000;
 
 /** What containerd was asked and could not do, and what it said. */
 export class ContainerdError extends Schema.TaggedError<ContainerdError>()("ContainerdError", {
@@ -116,8 +120,8 @@ export interface ContainerdTasks {
 
 const identity = (bytes: Buffer): Buffer => bytes;
 
-/** containerd's tasks of `namespace`, over its socket `socket`, its connection closed as the scope closes. */
-export const makeContainerdTasks = ({ socket, namespace = KUBELET_NAMESPACE }: { readonly socket: string; readonly namespace?: string }): Effect.Effect<ContainerdTasks, never, Scope.Scope> =>
+/** containerd's tasks of `namespace`, over its socket `socket`, each call given `callTimeoutMs`, its connection closed as the scope closes. */
+export const makeContainerdTasks = ({ socket, namespace = KUBELET_NAMESPACE, callTimeoutMs = CALL_TIMEOUT_MS }: { readonly socket: string; readonly namespace?: string; readonly callTimeoutMs?: number }): Effect.Effect<ContainerdTasks, never, Scope.Scope> =>
   Effect.gen(function*() {
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new GrpcClient(`unix://${socket}`, credentials.createInsecure())),
@@ -137,7 +141,7 @@ export const makeContainerdTasks = ({ socket, namespace = KUBELET_NAMESPACE }: {
           identity,
           fieldOf(1, containerId),
           metadata(),
-          { deadline: Date.now() + CALL_TIMEOUT_MS },
+          { deadline: Date.now() + callTimeoutMs },
           (error: ServiceError | null) => resume(error ? Effect.fail(new ContainerdError({ call: `${method} of ${containerId}`, reason: error.details || error.message })) : Effect.void),
         );
         return Effect.sync(() => call.cancel());

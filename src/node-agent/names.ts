@@ -134,7 +134,17 @@ export const GVISOR_RELEASE_VARIABLE = "ALASIO_GVISOR_RELEASE";
 /** The variable that gives the node agent the first gVisor release that restores straight from the bucket (restoresFromBucket). */
 export const RESTORES_FROM_BUCKET_SINCE_VARIABLE = "ALASIO_GVISOR_RESTORES_FROM_BUCKET_SINCE";
 
-/** Where k3s's containerd serves its API, under the node's /run, which the agent has at the same path (cli/src/manifests/node-agent.ts). */
+/**
+ * The variable that says the node agent freezes its node's sandboxes, as the installation's sessions.freeze says: "true" where
+ * it does (./freeze.ts), its sandboxes' tiers then read from their bindings' Leases (./memory.ts); none frozen, and no Lease read,
+ * unless it says so.
+ */
+export const NODE_AGENT_FREEZES_VARIABLE = "ALASIO_NODE_AGENT_FREEZES";
+/**
+ * Where k3s's containerd serves its API, under the node's /run, which the agent has at the same path
+ * (cli/src/manifests/node-agent.ts): k3s's alone, alasio's targets all running k3s. Where no containerd serves there, each
+ * freeze fails, answered 502, and its gateway releases the session as it would have unfrozen (../gateway/sessions.ts).
+ */
 export const CONTAINERD_SOCKET = "/run/k3s/containerd/containerd.sock";
 /** Where k3s's containerd reads its template, and runsc its options. */
 export const CONTAINERD = "/var/lib/rancher/k3s/agent/etc/containerd";

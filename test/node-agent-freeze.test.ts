@@ -2,21 +2,23 @@
  * The node agent's freezes (src/node-agent/freeze.ts): a pod's sandbox paused and resumed through
  * containerd's task API, over its socket, a stand-in of containerd's serving it as containerd does,
  * its tasks' state runsc's stand-in's, and the events of each; and the agent's routes that ask them.
+ * The stand-in reads and writes containerd's messages by a protobuf reader and writer of the test's
+ * own, never the agent's, so a field the agent numbers wrongly is not read back as it wrote it.
  */
 import { added } from "./support/metrics.ts";
 import { endedSpan } from "./support/spans.ts";
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerWritableStream } from "@grpc/grpc-js";
-import { Effect, Exit, Scope } from "effect";
+import { Effect, Exit, Fiber, Scope } from "effect";
 
-import { fieldOf, fieldsOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
-import { FREEZES, frozenOf, makeFreezes } from "../src/node-agent/freeze.ts";
+import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
+import { FREEZES, type FreezesCluster, frozenOf, makeFreezes } from "../src/node-agent/freeze.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
@@ -35,32 +37,85 @@ afterEach(async () => {
   for (const close of closing.splice(0).toReversed()) await close();
 });
 
+/** Protobuf as the test writes and reads it, of its own, for the stand-in of containerd: a varint, and length-delimited fields. */
+const varint = (value: number): Buffer => {
+  const bytes: number[] = [];
+  for (let left = value; ; left = Math.floor(left / 128)) {
+    if (left < 128) return Buffer.from([...bytes, left]);
+    bytes.push((left % 128) + 128);
+  }
+};
+const delimited = (field: number, value: string | Buffer): Buffer => {
+  const bytes = typeof value === "string" ? Buffer.from(value) : value;
+  return Buffer.concat([varint(field * 8 + 2), varint(bytes.length), bytes]);
+};
+/** The length-delimited fields of `message`, as text, by their numbers; varints read past. */
+const read = (message: Buffer): Map<number, string[]> => {
+  const fields = new Map<number, string[]>();
+  let at = 0;
+  const next = (): number => {
+    let value = 0;
+    for (let scale = 1; ; scale *= 128) {
+      const byte = message[at++];
+      assert.ok(byte !== undefined, "a varint is cut short");
+      value += (byte % 128) * scale;
+      if (byte < 128) return value;
+    }
+  };
+  while (at < message.length) {
+    const key = next();
+    if (key % 8 === 0) {
+      next();
+      continue;
+    }
+    assert.equal(key % 8, 2, `field ${Math.floor(key / 8)} is of wire type ${key % 8}`);
+    const length = next();
+    fields.set(Math.floor(key / 8), [...(fields.get(Math.floor(key / 8)) ?? []), message.subarray(at, at + length).toString("utf8")]);
+    at += length;
+  }
+  return fields;
+};
+
+/** The event `topic` of the container `id`, as containerd's Envelope holds it: its timestamp (1), namespace (2), topic (3), and an Any (4) of its event, whose container_id is its field 1. */
+const envelope = (topic: string, id: string, type: string): Buffer =>
+  Buffer.concat([
+    delimited(1, Buffer.concat([varint(8), varint(9_999_999), varint(16), varint(123_456_789)])),
+    delimited(2, "k8s.io"),
+    delimited(3, topic),
+    delimited(4, Buffer.concat([delimited(1, `containerd.events.${type}`), delimited(2, delimited(1, id))])),
+  ]);
+
 /**
- * A node of the test's own: runsc's stand-in, its pod's sandbox, of its pause container and its
- * bayma's, both running; and a stand-in of containerd on a socket, which pauses and resumes a
- * task as runsc's state says it, and tells the events of each to those subscribed to their
- * topic, unless `silent`; a pause of a container in `failing` fails.
+ * A node of the test's own: runsc's stand-in, its pod's sandbox, of its pause container and its bayma's, both running; and a
+ * stand-in of containerd on a socket, which pauses and resumes a task as runsc's state says it, and tells the events of each
+ * to those subscribed to their topic, unless `silent`. A pause of a container in `failing` fails, refused, pausing nothing; one
+ * in `late` pauses it, then answers past the agent's call's bound; one in `held` pauses it, then answers once `release` is
+ * called. Whether the agent's record of the pod was there as each pause was asked is kept (`recordedAtPause`).
  */
-async function freezingNode({ silent = false, failing = new Set<string>() } = {}) {
+async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; cluster?: FreezesCluster } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-freeze-"));
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
   releases.rooted("pause");
   const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
   const socket = join(root, "containerd.sock");
+  const dir = join(root, "frozen");
   const asked: string[] = [];
+  const recordedAtPause: boolean[] = [];
+  const answers: (() => void)[] = [];
   const subscribed = new Set<{ readonly call: ServerWritableStream<Buffer, Buffer>; readonly filters: string }>();
   const identity = (bytes: Buffer) => bytes;
   const method = (path: string, responseStream: boolean) => ({ path, requestStream: false, responseStream, requestSerialize: identity, requestDeserialize: identity, responseSerialize: identity, responseDeserialize: identity });
-  /** The event `topic` of the container `id`, as containerd's envelope holds it, an Any of its event. */
-  const envelope = (topic: string, id: string, type: string) =>
-    Buffer.concat([fieldOf(2, "k8s.io"), fieldOf(3, topic), fieldOf(4, Buffer.concat([fieldOf(1, `containerd.events.${type}`), fieldOf(2, fieldOf(1, id))]))]);
   const task = (name: "Pause" | "Resume", topic: string, type: string, status: string) => (call: ServerUnaryCall<Buffer, Buffer>, answer: (error: { code: number; details: string } | null, value?: Buffer) => void) => {
-    const id = fieldsOf(call.request).get(1)?.[0]?.toString("utf8") ?? "";
+    // PauseTaskRequest and ResumeTaskRequest: container_id, field 1.
+    const id = read(call.request).get(1)?.[0] ?? "";
     asked.push(`${name} ${id} in ${String(call.metadata.get("containerd-namespace")[0])}`);
+    if (name === "Pause") recordedAtPause.push(existsSync(join(dir, `${NAMESPACE}_${POD}.json`)));
     if (name === "Pause" && failing.has(id)) return answer({ code: 2, details: `runsc could not pause ${id}` });
     releases.held(id, status);
     if (!silent) for (const { call: each, filters } of subscribed) if (filters.includes(`topic=="${topic}"`)) each.write(envelope(topic, id, type));
+    if (name === "Pause" && late.has(id)) return void setTimeout(() => answer(null, Buffer.alloc(0)), 1_000);
+    if (name === "Pause" && held.has(id)) return void answers.push(() => answer(null, Buffer.alloc(0)));
     answer(null, Buffer.alloc(0));
   };
   const server = new Server();
@@ -70,7 +125,8 @@ async function freezingNode({ silent = false, failing = new Set<string>() } = {}
   });
   server.addService({ Subscribe: method("/containerd.services.events.v1.Events/Subscribe", true) }, {
     Subscribe: (call: ServerWritableStream<Buffer, Buffer>) => {
-      const subscription = { call, filters: (fieldsOf(call.request).get(1) ?? []).map((filter) => filter.toString("utf8")).join(" ") };
+      // SubscribeRequest: its filters, field 1.
+      const subscription = { call, filters: (read(call.request).get(1) ?? []).join(" ") };
       subscribed.add(subscription);
       call.sendMetadata(new Metadata());
       call.on("cancelled", () => subscribed.delete(subscription));
@@ -78,20 +134,48 @@ async function freezingNode({ silent = false, failing = new Set<string>() } = {}
   });
   await new Promise<void>((resolve, reject) => server.bindAsync(`unix://${socket}`, ServerCredentials.createInsecure(), (error) => (error ? reject(error) : resolve())));
   const scope = Effect.runSync(Scope.make());
-  const tasks = await Effect.runPromise(makeContainerdTasks({ socket }).pipe(Scope.provide(scope)));
-  const dir = join(root, "frozen");
-  const freezes = makeFreezes({ runsc, tasks, dir, eventWaitMs: 500 });
+  // A call of the task API bounded far below the agent's own, so one answered late is past it.
+  const tasks = await Effect.runPromise(makeContainerdTasks({ socket, callTimeoutMs: 300 }).pipe(Scope.provide(scope)));
+  /** The agent's freezes on this node, as an agent started anew makes them, its records read back. */
+  const agent = (staleMs?: number) => makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }) });
+  const freezes = agent();
   const done = async () => {
+    for (const answer of answers.splice(0)) answer();
     await Effect.runPromise(Scope.close(scope, Exit.void));
     server.forceShutdown();
     rmSync(root, { recursive: true, force: true });
   };
   closing.push(done);
-  const statuses = async () => Object.fromEntries((await Effect.runPromise(runsc.containers)).map(({ id, status: held }) => [id, held]));
-  return { releases, runsc, asked, freezes, dir, statuses };
+  const statuses = async () => Object.fromEntries((await Effect.runPromise(runsc.containers)).map(({ id, status: state }) => [id, state]));
+  const answerHeld = () => {
+    for (const answer of answers.splice(0)) answer();
+  };
+  return { releases, runsc, asked, recordedAtPause, freezes, agent, dir, statuses, answerHeld };
 }
 
 const asked = { namespace: NAMESPACE, pod: POD };
+
+test("containerd's own TaskPaused and TaskResumed envelopes, as it writes them with their timestamps, are read for their topic, namespace and 64-character container id", () => {
+  const id = "f3a1c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffee";
+  /** Envelope: timestamp (1, a Timestamp of seconds 9999999 and nanos 123456789), namespace (2), topic (3), event (4, an Any). */
+  const fixture = (topic: string, type: string, anyLength: string) =>
+    Buffer.from(
+      [
+        "0a0a" + "08" + "fface204" + "10" + "959aef3a",
+        "1206" + "6b38732e696f",
+        topic,
+        "22" + anyLength + type + "1242" + "0a40" + Buffer.from(id).toString("hex"),
+      ].join(""),
+      "hex",
+    );
+  const paused = fixture("1a0d" + "2f7461736b732f706175736564", "0a1c" + "636f6e7461696e6572642e6576656e74732e5461736b506175736564", "62");
+  const resumed = fixture("1a0e" + "2f7461736b732f726573756d6564", "0a1d" + "636f6e7461696e6572642e6576656e74732e5461736b526573756d6564", "63");
+  assert.deepEqual(envelopeOf(paused), { namespace: "k8s.io", topic: PAUSED_TOPIC, containerId: id });
+  assert.deepEqual(envelopeOf(resumed), { namespace: "k8s.io", topic: RESUMED_TOPIC, containerId: id });
+  // The test's own writer writes them byte for byte so.
+  assert.deepEqual(envelope(PAUSED_TOPIC, id, "TaskPaused"), paused);
+  assert.deepEqual(envelope(RESUMED_TOPIC, id, "TaskResumed"), resumed);
+});
 
 test("a freeze pauses each task of the pod's sandbox once, through containerd's task API in kubelet's namespace, and records its events and what it froze; its thaw resumes each once, its time recorded; asked again, each does nothing", async () => {
   const node = await freezingNode();
@@ -123,15 +207,107 @@ test("a sandbox paused as a restore's is until its resume, which the agent froze
   assert.deepEqual(node.asked, []);
   assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
   assert.equal((await Effect.runPromise(Effect.flip(node.freezes.freeze({ namespace: NAMESPACE, pod: "sandboxes-none-9zzz" }))))._tag, "NoSandbox");
+  // Nor does its sweep thaw it: paused with no record, as a restore's is.
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [], ended: [], removed: [] });
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
 });
 
-test("a freeze one of whose pauses fails resumes the tasks it paused, and records nothing frozen", async () => {
+test("a freeze records the pod before it pauses any of it; one whose pause fails, refused, resumes every task it was to pause, the one refused among them", async () => {
   const node = await freezingNode({ failing: new Set(["bayma"]) });
   const failed = await Effect.runPromise(Effect.flip(node.freezes.freeze(asked)));
   assert.equal(failed._tag, "ContainerdError");
-  assert.deepEqual(node.asked, ["Pause pause in k8s.io", "Pause bayma in k8s.io", "Resume pause in k8s.io"]);
+  assert.deepEqual(node.recordedAtPause, [true, true]);
+  assert.deepEqual(node.asked, ["Pause pause in k8s.io", "Pause bayma in k8s.io", "Resume bayma in k8s.io", "Resume pause in k8s.io"]);
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
+  // Its record kept, freezing, for the sweep, which, once it is stale, finds nothing paused and removes it.
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [`${NAMESPACE}/${POD}`], ended: [], removed: [] });
+  assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), []);
+});
+
+test("a pause containerd does, but answers past the agent's bound, fails the freeze, which resumes it and every other task of the pod", async () => {
+  const node = await freezingNode({ late: new Set(["bayma"]) });
+  const failed = await Effect.runPromise(Effect.flip(node.freezes.freeze(asked)));
+  assert.equal(failed._tag, "ContainerdError");
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
+  assert.deepEqual(node.asked, ["Pause pause in k8s.io", "Pause bayma in k8s.io", "Resume bayma in k8s.io", "Resume pause in k8s.io"]);
+});
+
+test("a freeze interrupted as its pause runs, as its caller gives it up, resumes every task it was to pause", async () => {
+  const node = await freezingNode({ held: new Set(["bayma"]) });
+  const freezing = Effect.runFork(node.freezes.freeze(asked));
+  closing.push(() => Effect.runPromise(Fiber.interrupt(freezing)).then(() => {}));
+  for (const deadline = Date.now() + 5_000; !node.asked.includes("Pause bayma in k8s.io"); await new Promise((resolve) => setTimeout(resolve, 10))) assert.ok(Date.now() < deadline, "the pause was never asked");
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
+  await Effect.runPromise(Fiber.interrupt(freezing));
+  node.answerHeld();
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
+});
+
+test("an agent that ended mid-freeze leaves its record freezing, its pod paused: the sweep of the agent started again thaws it once the record is stale, never before", async () => {
+  const node = await freezingNode();
+  // As the agent that ended left it: its record written, its pod paused.
+  for (const container of ["pause", "bayma"]) node.releases.held(container, "paused");
+  mkdirSync(node.dir, { recursive: true });
+  writeFileSync(join(node.dir, `${NAMESPACE}_${POD}.json`), JSON.stringify({ containers: ["pause", "bayma"], state: "freezing", at: Date.now() }));
+  assert.deepEqual(await Effect.runPromise(node.agent(60_000).sweep), { thawed: [], ended: [], removed: [] });
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [`${NAMESPACE}/${POD}`], ended: [], removed: [] });
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
   assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), []);
+});
+
+test("the sweep ends outright, never thawing it, a pod frozen whose pod has been deleting for its while, no gateway having thawed it; thaws one frozen whose binding's Lease says it runs, or holds it no more, once stale; removes the record of a pod gone; and leaves one its Lease says is frozen", async () => {
+  const cluster = { deleting: "running" as number | "running", lease: { name: "binding-a", version: "7", holder: POD as string | null, frozen: true } };
+  const ended: string[] = [];
+  const node = await freezingNode({
+    cluster: {
+      leases: () => Effect.sync(() => [cluster.lease]),
+      deleting: () => Effect.sync(() => cluster.deleting),
+      end: (namespace, pod) => Effect.sync(() => void ended.push(`${namespace}/${pod}`)),
+    },
+  });
+  const frozenAgain = () => Effect.runPromise(node.freezes.freeze({ ...asked, lease: { name: "binding-a", version: "7" } }));
+  await frozenAgain();
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [], ended: [], removed: [] });
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
+  // Deleting a moment ago: left to a gateway that thaws it to save it.
+  cluster.deleting = Date.now();
+  assert.deepEqual(await Effect.runPromise(node.agent(60_000).sweep), { thawed: [], ended: [], removed: [] });
+  // Deleting for its while, no gateway having thawed it: ended, never thawed, its record let go.
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [], ended: [`${NAMESPACE}/${POD}`], removed: [] });
+  assert.deepEqual(ended, [`${NAMESPACE}/${POD}`]);
+  assert.deepEqual(node.asked.filter((each) => each.startsWith("Resume")), []);
+  assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), []);
+  // Its Lease saying it runs, as a gateway that counted its freeze failed marks it: thawed once stale.
+  cluster.deleting = "running";
+  for (const container of ["pause", "bayma"]) node.releases.held(container, "running");
+  await frozenAgain();
+  cluster.lease = { ...cluster.lease, frozen: false, version: "8" };
+  assert.deepEqual(await Effect.runPromise(node.agent(60_000).sweep), { thawed: [], ended: [], removed: [] });
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [`${NAMESPACE}/${POD}`], ended: [], removed: [] });
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
+  // Its Lease holding another pod: thawed so too.
+  cluster.lease = { name: "binding-a", version: "9", holder: POD, frozen: true };
+  await Effect.runPromise(node.freezes.freeze({ ...asked, lease: { name: "binding-a", version: "9" } }));
+  cluster.lease = { ...cluster.lease, holder: "another" };
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [`${NAMESPACE}/${POD}`], ended: [], removed: [] });
+  // A record of a pod the node has no more: removed.
+  mkdirSync(node.dir, { recursive: true });
+  writeFileSync(join(node.dir, `${NAMESPACE}_sandboxes-none-gone.json`), JSON.stringify({ containers: ["gone"], state: "frozen", at: 0 }));
+  assert.deepEqual(await Effect.runPromise(node.agent(0).sweep), { thawed: [], ended: [], removed: [`${NAMESPACE}/sandboxes-none-gone`] });
+});
+
+test("a freeze of its binding's Lease is refused, nothing paused, where the Lease moved since its gateway marked it, as another binder's bind moves it", async () => {
+  const lease = { name: "binding-a", version: "7", holder: POD, frozen: true };
+  const node = await freezingNode({ cluster: { leases: () => Effect.sync(() => [lease]), deleting: () => Effect.succeed("running" as const), end: () => Effect.void } });
+  for (const given of [{ name: "binding-a", version: "6" }, { name: "binding-b", version: "7" }]) {
+    const refused = await Effect.runPromise(Effect.flip(node.freezes.freeze({ ...asked, lease: given })));
+    assert.equal(refused._tag, "NotFreezable", JSON.stringify(given));
+  }
+  lease.frozen = false;
+  assert.equal((await Effect.runPromise(Effect.flip(node.freezes.freeze({ ...asked, lease: { name: "binding-a", version: "7" } }))))._tag, "NotFreezable");
+  assert.deepEqual(node.asked, []);
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
 });
 
 test("events containerd does not tell within their wait are counted unseen, the freeze and thaw through all the same", async () => {
