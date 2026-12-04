@@ -10,7 +10,7 @@
  * api/events), of a few string fields each, which are written and read here as protobuf lays
  * them out, rather than from their .proto files: the agent reads nothing else of them.
  */
-import { Client, credentials, Metadata, type ServiceError } from "@grpc/grpc-js";
+import { Client as GrpcClient, credentials, Metadata, type ServiceError } from "@grpc/grpc-js";
 import { Effect, Schema, type Scope } from "effect";
 
 /** The namespace of containerd's kubelet's containers are in, as its CRI plugin names it. */
@@ -120,7 +120,7 @@ const identity = (bytes: Buffer): Buffer => bytes;
 export const makeContainerdTasks = ({ socket, namespace = KUBELET_NAMESPACE }: { readonly socket: string; readonly namespace?: string }): Effect.Effect<ContainerdTasks, never, Scope.Scope> =>
   Effect.gen(function*() {
     const client = yield* Effect.acquireRelease(
-      Effect.sync(() => new Client(`unix://${socket}`, credentials.createInsecure())),
+      Effect.sync(() => new GrpcClient(`unix://${socket}`, credentials.createInsecure())),
       (made) => Effect.sync(() => made.close()),
     );
     const metadata = () => {
