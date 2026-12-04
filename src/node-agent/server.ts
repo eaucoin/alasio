@@ -175,6 +175,8 @@ import type { V1Pod } from "@kubernetes/client-node";
 import { Cause, Config, Deferred, Effect, Option, Redacted, Schedule, Schema, type Scope, Stream } from "effect";
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import type { BindingLease } from "../binder/bindings.ts";
+import { BINDING_LABEL } from "../binder/names.ts";
 import { INITIAL_EVENTS_END, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
@@ -794,10 +796,17 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const freezes = makeFreezes({ runsc, tasks: yield* makeContainerdTasks({ socket: CONTAINERD_SOCKET }), dir: frozenDir(runDir) });
   // What the node's memory holds, its sandboxes' and the budget of what is held ahead, as gauges and as its API answers it.
   const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT, frozenDir: frozenDir(runDir) };
-  yield* observeNodeMemory(memory);
+  // Its sandboxes' tiers as their bindings' Leases say them, read as its gauges are and as its API answers, not by its guard,
+  // which looks far oftener, by what it froze.
+  const leases = (namespace: string) =>
+    kube.list("coordination.k8s.io/v1", "Lease", namespace, BINDING_LABEL).pipe(
+      Effect.map((listed) => listed as readonly BindingLease[]),
+      Effect.catch((error) => Effect.as(Effect.logWarning(`could not read the binding Leases of ${namespace}, so its sandboxes' tiers are as the agent froze them: ${error.message}`), null)),
+    );
+  yield* observeNodeMemory({ ...memory, leases });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
-  const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, freezes });
+  const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory({ ...memory, leases }), guard, freezes });
   // What is attached on the node, kept to the pods the cluster has on it.
   yield* convergeAttachments({ node, workspaces }).pipe(Effect.provide(KubeClient.layer));
   // As it stops, before its API does: its restores' reads of the bucket done first.
