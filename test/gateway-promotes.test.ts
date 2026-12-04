@@ -102,15 +102,33 @@ const found = (env: SessionsEnvironment): Environments => ({
   ofNamespace: (namespace) => Effect.succeed(namespace === env.namespace ? env : null),
 });
 
+/** The scopes the running test opened, its promotes' and its front's, each closed as it ends. */
 const scopes: Scope.Closeable[] = [];
-/** The promotes the running test forked, each interrupted as it ends, so one that failed leaves none holding on. */
-const forked: Fiber.Fiber<PromoteOutcome>[] = [];
-afterEach(() =>
-  Effect.runPromise(Effect.andThen(
-    Effect.forEach(forked.splice(0), Fiber.interrupt, { discard: true }),
-    Effect.forEach(scopes.splice(0), (scope) => Scope.close(scope, Exit.void), { discard: true }),
-  ))
-);
+/** What the running test forked, its promotes, binds and releases, each interrupted as it ends, so one that failed leaves none holding on. */
+const forked: Fiber.Fiber<unknown, unknown>[] = [];
+/** The gates the running test held restores and saves up by, each opened as it ends, so nothing it left waiting on one waits on. */
+const gates: Deferred.Deferred<void>[] = [];
+afterEach(async () => {
+  // Each in turn, however the test came out: what waits on a gate let through before it is interrupted, and the scopes,
+  // whose promotes and servers those waited in, closed last.
+  for (const gate of gates.splice(0)) Effect.runSync(Deferred.succeed(gate, undefined));
+  await Effect.runPromise(Effect.forEach(forked.splice(0), Fiber.interrupt, { discard: true }));
+  await Effect.runPromise(Effect.forEach(scopes.splice(0), (scope) => Scope.close(scope, Exit.void), { discard: true }));
+});
+
+/** A gate, closed, opened by the test or as it ends. */
+const gate = (): Deferred.Deferred<void> => {
+  const made = Effect.runSync(Deferred.make<void>());
+  gates.push(made);
+  return made;
+};
+
+/** `effect` run in the background, interrupted as the test ends where it has not ended. */
+const forking = <A, E>(effect: Effect.Effect<A, E>): Fiber.Fiber<A, E> => {
+  const fiber = Effect.runFork(effect);
+  forked.push(fiber);
+  return fiber;
+};
 
 /** The promotes of a fresh environment, held `holdMs`, its restores stood in for, its node's memory as `memory` says, and the binder they bind on. */
 async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } = {}) {
@@ -145,27 +163,31 @@ const leaseOnce = async (pool: Pool, key: string, done: (holder: string | undefi
   }
 };
 
-/** How the promote of `chat` of `env` came out, once it has, forked as promoting forks it. */
-const outcome = (promotes: Promotes, env: SessionsEnvironment, chat: string): Promise<PromoteOutcome> => Effect.runPromise(Fiber.join(promoting(promotes, env, chat)));
+/**
+ * How long a promote a test awaits the outcome of may take to come out: a refusal's asking, or a promote's restore and a hold
+ * a test shortens, with room. One that has not come out by then fails the test as still promoting, rather than holding it to
+ * its own timeout.
+ */
+const OUTCOME_MS = 10_000;
+
+/** How the promote of `chat` of `env` came out, forked as promoting forks it: `still promoting` where it has not within OUTCOME_MS. */
+const outcome = (promotes: Promotes, env: SessionsEnvironment, chat: string): Promise<PromoteOutcome | "still promoting"> =>
+  Effect.runPromise(Fiber.join(promoting(promotes, env, chat)).pipe(Effect.timeoutOrElse({ duration: OUTCOME_MS, orElse: () => Effect.succeed("still promoting" as const) })));
 
 /** The promote of `chat` of `env`, forked: how it comes out, once it has. */
-const promoting = (promotes: Promotes, env: SessionsEnvironment, chat: string): Fiber.Fiber<PromoteOutcome> => {
-  const fiber = Effect.runFork(promotes.promoted(env.name, chat));
-  forked.push(fiber);
-  return fiber;
-};
+const promoting = (promotes: Promotes, env: SessionsEnvironment, chat: string): Fiber.Fiber<PromoteOutcome> => forking(promotes.promoted(env.name, chat));
 
 test("a promote of a released session restores it, bound by no caller, held to its node's room; the turn's bind, as it comes or while the restore runs, joins it, never restoring again; and, claimed, it is held", { timeout: TEST_MS }, async () => {
   const { env, restores, binder, sessions, promotes } = await promotesOf({ holdMs: 1_500 });
   const key = sessionKey("fs-promoted");
   await hinted(promotes, env, "1001", "fs-promoted");
   // Its restore held up, as one reading its snapshot is: the turn's bind, asked meanwhile, waits for it under its Lease.
-  restores.gate = Effect.runSync(Deferred.make<void>());
+  restores.gate = gate();
   const counted = await added(PROMOTES, async () => {
     const promoted = promoting(promotes, env, "1001");
     await leaseOnce(env.pool, key, (holder) => holder !== null, "the promote took no Lease");
     const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
-    const turn = Effect.runPromise(binder.bind(env.pool, key, placement));
+    const turn = Effect.runPromise(Fiber.join(forking(binder.bind(env.pool, key, placement))));
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(restores.made, []);
     Effect.runSync(Deferred.succeed(restores.gate!, undefined));
@@ -217,15 +239,16 @@ test("a hint is of a session of its own environment's chat alone, and a promote 
 test("the front answers POST /promote by the promotes, at once, and passes no caller's token for it", { timeout: TEST_MS }, async () => {
   const { env, restores, sessions, promotes } = await promotesOf();
   await hinted(promotes, env, "3004", "fs-fronted");
-  restores.gate = Effect.runSync(Deferred.make<void>());
+  restores.gate = gate();
   const scope = Effect.runSync(Scope.make());
   scopes.push(scope);
+  // Each promote the front is asked forked as the test's, so one that holds its answer, failing the test, is ended with it.
   const served = await Effect.runPromise(Effect.provide(
-    serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: randomBytes(32), podPort: 1, poolOf: (key, options) => sessions.place(key, options), promote: promotes.promote, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope)),
+    serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: randomBytes(32), podPort: 1, poolOf: (key, options) => sessions.place(key, options), promote: (authorization, body) => Fiber.join(forking(promotes.promote(authorization, body))), stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope)),
     Layer.provideMerge(Binder.layer({ waitMs: 10_000 }), Layer.fresh(KubeClient.layer)),
   ));
   const post = (authorization: string | null) =>
-    fetch(`http://127.0.0.1:${served.port}/promote`, { method: "POST", headers: authorization ? { authorization } : {}, body: JSON.stringify({ environment: env.name, chat: "3004" }) });
+    fetch(`http://127.0.0.1:${served.port}/promote`, { method: "POST", headers: authorization ? { authorization } : {}, body: JSON.stringify({ environment: env.name, chat: "3004" }), signal: AbortSignal.timeout(OUTCOME_MS) });
   assert.equal((await post(null)).status, 401);
   // A caller's token of the session is no promote's.
   assert.equal((await post(`Bearer ${mintToken(CALLER_KEY, hintClaims(env, "fs-fronted"))}`)).status, 401);
@@ -239,7 +262,7 @@ test("the front answers POST /promote by the promotes, at once, and passes no ca
 
 test("a promote runs one at a time of a session, and two restores at once of every node's: one more is refused, nothing restored for it", { timeout: TEST_MS }, async () => {
   const { env, restores, promotes } = await promotesOf();
-  restores.gate = Effect.runSync(Deferred.make<void>());
+  restores.gate = gate();
   for (const [chat, volumeId] of [["4001", "fs-one"], ["4002", "fs-two"], ["4003", "fs-three"], ["4004", "fs-one"]] as const) await hinted(promotes, env, chat, volumeId);
   const counted = await added(PROMOTES, async () => {
     const first = promoting(promotes, env, "4001");
@@ -318,9 +341,9 @@ test("a promote racing a release of its session is refused, never restoring it w
   assert.equal(restores.made.length, 1);
   assert.equal(await outcome(promotes, env, "7001"), "refused-bound");
   // Its release's save held up, its Lease marked releasing meanwhile.
-  const saving = Effect.runSync(Deferred.make<void>());
-  const savingBegun = Effect.runSync(Deferred.make<void>());
-  const release = Effect.runPromise(binder.release(env.pool, key, { before: () => Effect.andThen(Deferred.succeed(savingBegun, undefined), Deferred.await(saving)) }, bound.pod));
+  const saving = gate();
+  const savingBegun = gate();
+  const release = forking(binder.release(env.pool, key, { before: () => Effect.andThen(Deferred.succeed(savingBegun, undefined), Deferred.await(saving)) }, bound.pod));
   await Effect.runPromise(Deferred.await(savingBegun));
   try {
     const counted = await added(PROMOTES, async () => {
@@ -332,7 +355,7 @@ test("a promote racing a release of its session is refused, never restoring it w
     // Its save let through, however the promote came out.
     Effect.runSync(Deferred.succeed(saving, undefined));
   }
-  assert.equal(await release, "released");
+  assert.equal(await Effect.runPromise(Fiber.join(release)), "released");
   await leaseOnce(env.pool, key, (holder) => holder === null, "the release did not let the binding go");
   // Released, saved, it is promoted.
   const promoted = promoting(promotes, env, "7001");
