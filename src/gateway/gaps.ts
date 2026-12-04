@@ -1,10 +1,10 @@
 /**
- * The gaps between a conversation's turns, which the sandbox gateway's tier policy (./tiers.ts) logs
- * with each of its decisions: kept for the decision log, from which a learned policy may later be
- * fitted; no hold depends on them. Each idle gap, from a turn's end to the next turn's start,
- * counted in GAP_BINS, as alasio counts a conversation's from its prompts' starts and ends and
- * tells the gateway with each turn's hint (./promotes.ts). Gaps alone: no message's content, nor when any
- * was sent, only how long each idle gap lasted, binned.
+ * The gaps between a conversation's turns, which the sandbox gateway's tier policy (./tiers.ts)
+ * logs with each of its decisions, where it freezes idle sessions: kept for the decision log, from
+ * which a learned policy may later be fitted; no hold depends on them. Each idle gap, from a turn's
+ * end to the next turn's start, counted in GAP_BINS, as alasio counts a conversation's from its
+ * prompts' starts and ends and tells the gateway with each turn's hint (./promotes.ts). Gaps alone:
+ * no message's content, nor when any was sent, only how long each idle gap lasted, binned.
  */
 
 /** The upper bounds of the bins of an idle gap, in milliseconds, each bin's lower bound the one before's, the first's 0; the last bin, past the last bound, open. */

@@ -111,7 +111,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     // The freezes of the sessions' pods, where they are frozen, which the front passes its requests by (../binder/freezes.ts).
     const freezes = config.freeze ? makeFreezes() : undefined;
     // What the tier policy reads of each session, as alasio's hints and the promotes tell it (./tiers.ts), where sessions are frozen.
-    const tierInputs = makeTierInputs();
+    const tierInputs = config.freeze ? makeTierInputs() : undefined;
     const sessions = yield* makeSessions(
       {
         environments,
@@ -134,6 +134,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
             promoteHoldMs: config.promote ? PROMOTE_HOLD_MS : undefined,
           }
           : undefined,
+        // A node's room, as the pods of alasio's own namespaces hold it, those whose bindings it watches.
+        roomNamespaces: namespaces.current,
       },
       agents,
       binder,
@@ -149,6 +151,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         token: promoteToken(callerKey),
         requestBytes: (mode) => memoryRequestOf((config.snapshots?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec),
         inputs: tierInputs,
+        roomNamespaces: namespaces.current,
       })
       : null;
     // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).

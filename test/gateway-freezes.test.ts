@@ -1,3 +1,5 @@
+import { added } from "./support/metrics.ts";
+
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -9,16 +11,16 @@ import { CoreV1Api, KubeConfig, type V1Pod, type V1PodSpec } from "@kubernetes/c
 import { Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { type Freezes, makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, NO_BIND_HEADER, type Pool } from "../src/binder/names.ts";
 import { serveBinder } from "../src/binder/server.ts";
 import { mintToken } from "../src/binder/tokens.ts";
 import type { SessionsEnvironment } from "../src/gateway/environments.ts";
-import { makeSessions, type Sessions, type SessionsFreeze } from "../src/gateway/sessions.ts";
+import { FREEZES, makeSessions, type Sessions, type SessionsFreeze } from "../src/gateway/sessions.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import type { Manifest } from "../src/node-agent/agent.ts";
-import type { NodeAgents } from "../src/sandbox/node-agents.ts";
+import { type NodeAgents, NodeAgentError } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
@@ -70,9 +72,13 @@ interface Status {
 interface Bayma {
   readonly port: number;
   status: Status;
+  /** What /status says next, each once, before `status`. */
+  readonly next: Status[];
   frozen: boolean;
   /** The requests it answered but /status, as `<method> <path>`. */
   readonly answered: string[];
+  /** How many requests but /status reached it while it was frozen, as a paused sandbox would hold them. */
+  readonly reachedFrozen: number;
   close: () => void;
 }
 
@@ -80,20 +86,23 @@ async function bayma(): Promise<Bayma> {
   const held: (() => void)[] = [];
   const server = createServer((incoming, outgoing: ServerResponse) => {
     const reply = () => {
-      if (incoming.url === "/status") return void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(stand.status));
+      if (incoming.url === "/status") return void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(stand.next.shift() ?? stand.status));
       stand.answered.push(`${incoming.method} ${incoming.url}`);
       outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
     };
     incoming.resume();
-    if (stand.frozen) held.push(reply);
-    else reply();
+    if (!stand.frozen) return reply();
+    if (incoming.url !== "/status") reachedFrozen += 1;
+    held.push(reply);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   let frozen = false;
+  let reachedFrozen = 0;
   const stand: Bayma = {
     port: (server.address() as AddressInfo).port,
     status: { execsRunning: 0, execsQueued: 0, idleSinceMs: 0, generation: 1 },
+    next: [],
     get frozen() {
       return frozen;
     },
@@ -102,6 +111,9 @@ async function bayma(): Promise<Bayma> {
       if (!now) for (const reply of held.splice(0)) reply();
     },
     answered: [],
+    get reachedFrozen() {
+      return reachedFrozen;
+    },
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -111,11 +123,19 @@ async function bayma(): Promise<Bayma> {
 }
 
 /**
- * Node agents that freeze and thaw the stand-in `stand`, as `onFreeze` says beside, and save it live, at its generation, in
- * the store, recording what they are asked; no workspace of theirs has a snapshot to restore, their node's memory has room to
- * spare and holds no image, and what else they are asked is not asked of them here.
+ * How the stand-in agents' freezes fail, where they do: `refused`, its pod paused by none, as an agent refuses one (409);
+ * `unanswered`, its pod paused, then no answer within the gateway's call, as of a freeze given up as it ran.
  */
-function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> = async () => {}): NodeAgents {
+type FreezeFailure = "refused" | "unanswered";
+
+/**
+ * Node agents that freeze and thaw the stand-in `stand`, as `onFreeze` says beside, failing as `failing.freeze` says where it
+ * says one, and save it, live or not, at its generation, in the store, recording what they are asked, and the tier the
+ * session's Lease said as each thaw was asked (`thawedAt`), but no save while `failing.save` says so, nor of a pod paused, as a
+ * save's hook runs in it; no workspace of theirs has a snapshot to restore, their node's memory has room to spare and holds no
+ * image, and what else they are asked is not asked of them here.
+ */
+function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> = async () => {}, failing: { freeze?: FreezeFailure; save?: boolean; thawedAt?: string[]; tierNow?: () => Promise<string | undefined>; leases?: unknown[] } = {}): NodeAgents {
   const given: Partial<NodeAgents> = {
     nodes: Effect.succeed(["node-a"]),
     current: () => Effect.succeed(null),
@@ -127,19 +147,32 @@ function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> =
     memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0, sandboxes: [] }),
     held: (node) => Effect.succeed({ node, releases: [], cached: [] }),
     checkpoint: (node, request) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
-        return { snapshot: "s-live", release: "r1", bytes: 0, pauseMs: 0, durability: "store", live: { stateDir: request.live?.stateDir ?? "", generation: stand.status.generation, running: [] } } as unknown as Manifest;
+        if (!request.live && (failing.save || stand.frozen)) return Effect.fail(new NodeAgentError({ node, call: `save ${request.pod}`, reason: stand.frozen ? "its save's hook found its sandbox paused" : "the save failed", status: 502 }));
+        return Effect.succeed( { snapshot: "s-live", release: "r1", bytes: 0, pauseMs: 0, durability: "store", live: { stateDir: request.live?.stateDir ?? "", generation: stand.status.generation, running: [] } } as unknown as Manifest);
       }),
-    freeze: (node, namespace, pod) =>
-      Effect.promise(async () => {
-        asked.push(`freeze ${node} ${namespace}/${pod}`);
-        stand.frozen = true;
-        await onFreeze();
-      }),
+    freeze: (node, namespace, pod, lease) =>
+      Effect.flatMap(
+        Effect.promise(async () => {
+          asked.push(`freeze ${node} ${namespace}/${pod}`);
+          failing.leases?.push(lease);
+          if (failing.freeze === "refused") return;
+          stand.frozen = true;
+          await onFreeze();
+        }),
+        () =>
+          failing.freeze === undefined
+            ? Effect.void
+            : Effect.fail(new NodeAgentError({ node, call: `freeze ${namespace}/${pod}`, ...(failing.freeze === "refused" ? { status: 409, reason: "its container is paused" } : { reason: "the operation was aborted due to timeout" }) })),
+      ),
+    // A sync runs in the sandbox, as runsc exec runs it: one of a paused sandbox never comes back.
+    sync: (node, request) => (stand.frozen ? Effect.never : Effect.sync(() => void asked.push(`sync ${node} ${request.namespace}/${request.pod}`))),
+    cloneWorkspace: (from, to) => Effect.sync(() => void asked.push(`clone ${from.environment}/${from.workspace} into ${to.environment}/${to.workspace}`)),
     thaw: (node, namespace, pod) =>
-      Effect.sync(() => {
+      Effect.promise(async () => {
         asked.push(`thaw ${node} ${namespace}/${pod}`);
+        failing.thawedAt?.push((await failing.tierNow?.()) ?? "none");
         stand.frozen = false;
       }),
   };
@@ -178,13 +211,18 @@ async function environment(): Promise<SessionsEnvironment & { readonly pool: Poo
  * route; its pod's bayma idle since long ago, and saved as it idles; and its sweep, which freezes it, as `settleMs` and
  * `onFreeze` say.
  */
-async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?: number; readonly onFreeze?: (request: () => Promise<Answered>) => Promise<void> } = {}) {
+async function frontedSession({ settleMs = 50, onFreeze, failing = {} }: { readonly settleMs?: number; readonly onFreeze?: (request: () => Promise<Answered>) => Promise<void>; readonly failing?: { freeze?: FreezeFailure; save?: boolean } } = {}) {
   const env = await environment();
   const stand = await bayma();
   closing.push(stand.close);
   const asked: string[] = [];
   const key = sessionKey("fs-frozen");
   const freezes = makeFreezes();
+  /** The tier the session's Lease said as each thaw was asked. */
+  const thawedAt: string[] = [];
+  /** The binding's Lease each freeze was asked of. */
+  const leases: unknown[] = [];
+  const failures = { ...failing, thawedAt, leases, tierNow: () => tierOf(env.pool, key) };
   const scope = Effect.runSync(Scope.make());
   scopes.push(scope);
   let port = 0;
@@ -214,7 +252,7 @@ async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?:
       },
       mainNamespace: env.namespace,
       freeze,
-    }, agentsOf(stand, asked, onFreeze ? () => onFreeze(request) : undefined), binder).pipe(Scope.provide(scope));
+    }, agentsOf(stand, asked, onFreeze ? () => onFreeze(request) : undefined, failures), binder).pipe(Scope.provide(scope));
     // The Leases' watch not caught up with the freeze: whatever route the front knew is held, as its watch would say.
     const served = yield* serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: BINDING_KEY, podPort: stand.port, poolOf: (asked, options) => sessions.place(asked, options), routeHeld: () => Effect.succeed("held"), freezes, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope));
     return { sessions, port: served.port };
@@ -228,7 +266,7 @@ async function frontedSession({ settleMs = 50, onFreeze }: { readonly settleMs?:
   for (const deadline = Date.now() + 5_000; !asked.includes(`checkpoint node-a none-0 live`); await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "it was not saved as it idled");
   await new Promise((resolve) => setTimeout(resolve, 50));
   asked.splice(0);
-  return { env, stand, asked, key, freezes, request, sessions: made.sessions };
+  return { env, stand, asked, key, freezes, request, thawedAt, leases, token, sessions: made.sessions };
 }
 
 /** How a request through the front was answered: its status, 0 where it was not within twice its bound, and how long it took. */
@@ -265,11 +303,17 @@ test("a request that comes as a session's pod is being paused, its settle throug
       await new Promise((resolve) => setTimeout(resolve, 300));
     },
   });
-  assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
-  assert.ok(during, "the pause was never asked");
-  const answered = await (during as Promise<Answered>);
-  t.diagnostic(`the request that came as the pod was paused was answered in ${answered.tookMs} ms`);
-  answeredPromptly(answered, "the request that came as the pod was paused");
+  // Thawed by the freeze itself, as a request came as it paused: never counted frozen, nor thawed by a bind.
+  const counted = await added(FREEZES, async () => {
+    assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+    assert.ok(during, "the pause was never asked");
+    const answered = await (during as Promise<Answered>);
+    t.diagnostic(`the request that came as the pod was paused was answered in ${answered.tookMs} ms`);
+    answeredPromptly(answered, "the request that came as the pod was paused");
+  });
+  assert.deepEqual(counted, {});
+  // It waited for the pause to be through, and so never reached the pod while it was paused.
+  assert.equal(stand.reachedFrozen, 0);
   assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
   assert.equal(stand.frozen, false);
   assert.equal(await tierOf(env.pool, key), "T0");
@@ -277,15 +321,20 @@ test("a request that comes as a session's pod is being paused, its settle throug
 });
 
 test("a request that comes once a session's pod is frozen, on the route the front knew, binds it again, which thaws it, and is answered; one that binds nothing is answered as of no binding serving, never passed to the frozen pod", { timeout: TEST_MS }, async (t) => {
-  const { env, stand, asked, key, freezes, request, sessions } = await frontedSession();
+  const { env, stand, asked, key, freezes, request, leases, sessions } = await frontedSession();
   assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
   assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`]);
   assert.equal(await tierOf(env.pool, key), "T1");
+  // Of its binding's Lease as its mark left it, frozen, which its agent freezes it of alone.
+  const marked = await run(readLease(env.pool, key));
+  assert.deepEqual(leases, [{ name: marked?.metadata?.name, version: marked?.metadata?.resourceVersion }]);
   assert.equal(stateIn(freezes, env.pool, key), "frozen");
   const answered = await request();
   t.diagnostic(`the request that came once the pod was frozen was answered in ${answered.tookMs} ms`);
   answeredPromptly(answered, "the request that came once the pod was frozen");
-  assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
+  assert.equal(stand.reachedFrozen, 0);
+  // Thawed by its bind, then again once its Lease says it runs.
+  assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
   assert.equal(stand.frozen, false);
   assert.equal(await tierOf(env.pool, key), "T0");
   assert.equal(stateIn(freezes, env.pool, key), "running");
@@ -297,7 +346,7 @@ test("a request that comes once a session's pod is frozen, on the route the fron
   const unbound = await request({ [NO_BIND_HEADER]: "never" });
   assert.equal(unbound.status, 409, unbound.error);
   assert.ok(unbound.tookMs < ANSWERED_WITHIN_MS, `the request that binds nothing took ${unbound.tookMs} ms`);
-  assert.deepEqual([asked.length, stand.answered.length], [3, answeredBefore]);
+  assert.deepEqual([asked.length, stand.answered.length], [4, answeredBefore]);
 });
 
 test("a session whose Lease another replica's request stamps active as its pod is being paused is thawed at once, its Lease running, no request of it here", { timeout: TEST_MS }, async () => {
@@ -342,4 +391,78 @@ test("a freeze is given up where its bayma, asked again just before the pause, s
     assert.deepEqual(asked, [], JSON.stringify(moved));
     assert.equal(await tierOf(env.pool, key), "T0", JSON.stringify(moved));
   }
+});
+
+test("a freeze its agent was not seen to refuse, as one given up past its call's bound may have paused the pod, has it thawed before its Lease says it runs, and the release that follows thaws it again before its save; one its agent refused is thawed by its release alone", { timeout: TEST_MS }, async () => {
+  for (const [failure, thawedAt] of [["unanswered", ["T1", "T0"]], ["refused", ["T0"]]] as const) {
+    // Its release's save failing, so the binding is kept and nothing of the pod is ended after.
+    const { env, stand, asked, key, sessions, thawedAt: thawed } = await frontedSession({ failing: { freeze: failure, save: true } });
+    assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+    assert.deepEqual(asked.slice(0, 2), [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`], failure);
+    assert.deepEqual(thawed, thawedAt, failure);
+    assert.equal(stand.frozen, false, failure);
+    assert.equal(await tierOf(env.pool, key), "T0", failure);
+  }
+});
+
+test("a promote's hold of a session for its turn keeps it from being frozen until the hold is through, its turn finding it running", { timeout: TEST_MS }, async () => {
+  const { env, stand, asked, key, sessions } = await frontedSession();
+  await Effect.runPromise(sessions.holdTurn(env.pool, key, Date.now() + 1_500));
+  assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+  assert.deepEqual(asked, []);
+  assert.equal(await tierOf(env.pool, key), undefined);
+  assert.equal(stand.frozen, false);
+  // Its hold through: frozen as any idle one is.
+  await new Promise((resolve) => setTimeout(resolve, 1_600));
+  assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+  assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`]);
+  assert.equal(await tierOf(env.pool, key), "T1");
+});
+
+test("a promote's session no request claimed is never released while its bayma runs an exec or has one asked, nor where a request of it was stamped since the promote's own bind, as its release reads the Lease it marks; nor where an exec came as its release began", { timeout: TEST_MS }, async () => {
+  const { env, stand, key, sessions } = await frontedSession();
+  const lease = await run(readLease(env.pool, key));
+  const heldAt = activeAt(lease!) ?? 0;
+  /** How its release went: what it says, or that it failed. */
+  const releasing = () =>
+    Effect.runPromise(Effect.provide(sessions.releaseUnclaimed(env.pool, key, "none-0", heldAt), Layer.fresh(KubeClient.layer)).pipe(Effect.orElseSucceed(() => "failed" as const)));
+  /** That the binding is held still, by its pod, not marked releasing. */
+  const kept = async (what: string) => {
+    const now = await run(readLease(env.pool, key));
+    assert.deepEqual([now?.spec?.holderIdentity, now?.metadata?.annotations?.[RELEASING_ANNOTATION]], ["none-0", undefined], what);
+  };
+  // A turn's exec running, its requests stamped by none as the front's throttle stamps them.
+  stand.status = { ...stand.status, execsRunning: 1 };
+  assert.equal(await releasing(), "kept");
+  await kept("an exec running");
+  stand.status = { ...stand.status, execsRunning: 0, execsQueued: 1 };
+  assert.equal(await releasing(), "kept");
+  await kept("an exec asked");
+  // Quiet, but a request of it stamped since the promote's own bind.
+  stand.status = { ...stand.status, execsQueued: 0 };
+  await run(touchLease(env.pool, key, heldAt + 1));
+  assert.equal(await releasing(), "kept");
+  await kept("a request stamped");
+  await run(touchLease(env.pool, key, heldAt));
+  // Quiet as its release is asked, an exec asked as it is marked releasing: the release fails, the binding kept.
+  stand.next.push({ ...stand.status }, { ...stand.status, execsQueued: 1 });
+  assert.equal(await releasing(), "failed");
+  await kept("an exec asked as its release began");
+});
+
+test("a fork of a session frozen thaws it before its sandbox syncs its files, its Lease marked running, never waiting on its paused sandbox", { timeout: TEST_MS }, async () => {
+  const { env, stand, asked, key, sessions } = await frontedSession();
+  assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+  assert.equal(stand.frozen, true);
+  asked.splice(0);
+  const claims = { key, expires: Date.now() + 60_000, options: { environment: env.name, mode: "none" } };
+  const forked = await Effect.runPromise(
+    Effect.provide(sessions.operate(claims, { method: "POST", path: "/workspace/forks", query: new URLSearchParams(), body: new TextEncoder().encode(JSON.stringify({ environment: env.name, workspace: "fs-forked" })) }), Layer.fresh(KubeClient.layer)).pipe(
+      Effect.timeoutOrElse({ duration: ANSWERED_WITHIN_MS * 2, orElse: () => Effect.succeed({ status: 0 }) }),
+    ),
+  );
+  assert.equal(forked.status, 204, "the fork was not answered");
+  assert.deepEqual(asked, [`thaw node-a ${env.namespace}/none-0`, `sync node-a ${env.namespace}/none-0`, `clone ${env.namespace}/fs-frozen into ${env.namespace}/fs-forked`]);
+  assert.equal(stand.frozen, false);
+  assert.equal(await tierOf(env.pool, key), "T0");
 });
