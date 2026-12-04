@@ -511,6 +511,12 @@ const Sessions = Schema.Struct({
    * request, which nothing else may take, until a soak says how long holds may run; none, null, the policy alone deciding.
    */
   frozenHoldMax: defaulted(Schema.NullOr(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) > 0 || "must be a duration such as 2h"))), "1h"),
+  /**
+   * What the pods of a node outside alasio's namespaces request of its memory, which the sandbox gateway does not read, as it
+   * reckons a node's room for a promote's or a restore's pod, and keeps a sandbox's request of it free beside frozen sessions
+   * (src/gateway/room.ts): k3s's own on alasio's own nodes; on a cluster whose nodes run other pods, what those request.
+   */
+  otherPodsReserve: defaulted(Size, "256Mi"),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
   receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "96Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });

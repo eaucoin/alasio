@@ -10,7 +10,10 @@
  * and the Jobs applying alasio waits for, which alasio up fails without); and the pods that
  * run turns, alasio's own, sessions' and folder workspaces' bayma. Of one value, neither
  * takes the other's place: no Grafana scaled up, nor a pod of the floor recreated, ends a
- * turn. Then alasio's other components, which sleep or run once (branch environments'
+ * turn. Just below the turns, where chats' sessions are promoted (sessions.promote), a
+ * promote's restore of a session ahead of its turn (src/gateway/promotes.ts): a turn's pod is
+ * placed before it where both wait for room, and takes its place where preemption allows, and
+ * it takes no other's. Then alasio's other components, which sleep or run once (branch environments'
  * computes and lakes, the Jobs of schedules and of alasio's other commands); and last the
  * headroom's placeholders, which take no pod's place and any pod takes theirs. Kubelet,
  * short of memory, evicts the lowest first.
@@ -34,13 +37,16 @@ import { labels, RELEASE } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 
 /** What a pod is to the stack, which its priority follows. */
-export type Tier = "bound" | "floor" | "turn" | "component" | "headroom";
+export type Tier = "bound" | "floor" | "turn" | "promote" | "component" | "headroom";
 
 /** Each tier's class's value, highest first, and what its pods are. */
 const TIERS: Readonly<Record<Tier, { readonly value: number; readonly description: string }>> = {
   bound: { value: 100_001, description: "alasio's floor that its volumes hold to a node: given up last, taking the place of what may run elsewhere" },
   floor: { value: 100_000, description: "alasio's floor: what never sleeps, given up last" },
   turn: { value: 100_000, description: "alasio's pods that run turns: its own, sessions' and folder workspaces' bayma, given up last" },
+  // One below the turns, above all else that sleeps: a tier added above the floor's or between it and the turns keeps it so,
+  // by its value, one below the turns' whatever theirs is.
+  promote: { value: 99_999, description: "alasio's promotes' restores of sessions ahead of their turns: placed after a turn's pod, and given up before it" },
   component: { value: 10_000, description: "alasio's components that sleep or run once" },
   headroom: { value: -1, description: "alasio's headroom: placeholders any other pod takes the place of" },
 };
@@ -57,14 +63,15 @@ export function priority(tier: Tier): { priorityClassName: string } {
 
 /** The classes, which are the cluster's. */
 export function priorityClassObjects(config: InstallConfig): V1PriorityClass[] {
-  return Object.entries(TIERS).map(([tier, { value, description }]) => ({
+  // A promote's class where chats' sessions are promoted alone.
+  return Object.entries(TIERS).filter(([tier]) => tier !== "promote" || config.sessions.promote).map(([tier, { value, description }]) => ({
     apiVersion: "scheduling.k8s.io/v1",
     kind: "PriorityClass",
     metadata: { name: priorityClassName(tier as Tier), labels: labels("priorities") },
     value,
     globalDefault: false,
-    // A placeholder of the headroom never takes another pod's place.
-    preemptionPolicy: config.autoscaling.preemption && tier !== "headroom" ? "PreemptLowerPriority" : "Never",
+    // A placeholder of the headroom, and a promote, a head start alone, never take another pod's place.
+    preemptionPolicy: config.autoscaling.preemption && tier !== "headroom" && tier !== "promote" ? "PreemptLowerPriority" : "Never",
     description,
   }));
 }

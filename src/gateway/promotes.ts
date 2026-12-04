@@ -40,12 +40,15 @@
  *   stamped no oftener than the front's throttle.
  * - The limits, each refusing a promote outright, nothing bound: one promote at a time of a
  *   session (PROMOTES_PER_SESSION); PROMOTE_RESTORES_AT_ONCE restores of promotes at once; none
- *   while a bind of its pool waits for a pod; none on a node under memory pressure
- *   (PROMOTE_PRESSURE_BELOW_BYTES), nor on one without the room its pod requests, the pods of the
- *   other promotes' restores under way, and a sandbox's request to spare beside; and its restore
- *   releases no frozen session for its room (./sessions.ts place), nor does its pod while it waits
- *   for one (./sessions.ts promoting). So a promote takes room to spare alone, and never keeps a
- *   turn's pod from being scheduled.
+ *   while a bind this replica runs of a pool of its environment's sessions waits for a pod; none on
+ *   a node under memory pressure (PROMOTE_PRESSURE_BELOW_BYTES), nor on one without the room its
+ *   pod requests, the pods of the other promotes' restores under way, and a sandbox's request to
+ *   spare beside; and its restore releases no frozen session for its room (./sessions.ts place),
+ *   nor does its pod while it waits for one (./sessions.ts promoting). Its pod is of a class one
+ *   below a turn's (cli/src/manifests/priorities.ts), so where both wait for room a turn's is placed
+ *   first. So a promote takes room to spare as this replica sees it: another replica's waiting
+ *   binds, and harness pods waiting for room, are not counted, and a turn's pod may still wait
+ *   behind a promote's restore that took the last room before it came.
  *
  * Each promote is counted by how it came out (PROMOTES): `bound`, its session claimed by a bind
  * within its hold; `wasted`, released unclaimed; `no-hint`; `refused-<why>`, refused by a limit
@@ -71,7 +74,7 @@ import { meter } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
 import type { Environments } from "./environments.ts";
 import { GAP_BIN_COUNT, isGapCounts } from "./gaps.ts";
-import { requestRoomOn } from "./room.ts";
+import { OTHER_PODS_REQUEST_BYTES, requestRoomOn } from "./room.ts";
 import type { NetMode, Sessions } from "./sessions.ts";
 import type { TierInputs } from "./tiers.ts";
 
@@ -112,7 +115,7 @@ export const PROMOTE_MEMORY_MARGIN_BYTES = 512 * 1024 ** 2;
  */
 export const PROMOTE_PRESSURE_BELOW_BYTES = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES;
 
-/** How a promote came out, as PROMOTES counts it: `refused-waiting` where a bind of its pool waits for a pod. */
+/** How a promote came out, as PROMOTES counts it: `refused-waiting` where a bind of a pool of its environment's sessions waits for a pod. */
 export type PromoteOutcome =
   | "bound"
   | "wasted"
@@ -138,7 +141,7 @@ const CHAT = /^-?[0-9]{1,20}$/u;
 /** What makePromotes is given, as the module says. */
 export interface PromotesOptions {
   readonly environments: Environments;
-  readonly sessions: Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn">;
+  readonly sessions: Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn" | "pools">;
   readonly binder: Binder["Service"];
   readonly agents: NodeAgents;
   /** The webhook intake's token (./names.ts promoteToken). */
@@ -147,6 +150,8 @@ export interface PromotesOptions {
   readonly requestBytes: (mode: NetMode) => number;
   /** The namespaces whose pods hold a node's room, which the gateway reads (./room.ts): the pool's of each environment's sessions alone unless given. */
   readonly roomNamespaces?: Effect.Effect<readonly string[]> | undefined;
+  /** What the pods of a node outside those namespaces request of its memory, as a node's room counts it (./room.ts): OTHER_PODS_REQUEST_BYTES unless given. */
+  readonly otherPodsReserveBytes?: number | undefined;
   /** How long a promoted session is held: PROMOTE_HOLD_MS unless a test says. */
   readonly holdMs?: number;
   /** What the tier policy reads of each session, which its conversation's gaps and its promotes' outcomes are told (./tiers.ts): none told unless given. */
@@ -165,7 +170,7 @@ export interface Promotes {
 
 /** The gateway's promotes, as the module says, what they run in the background running while the scope lasts. */
 export const makePromotes = Effect.fnUntraced(function*(
-  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs, roomNamespaces }: PromotesOptions,
+  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES }: PromotesOptions,
 ): Effect.fn.Return<Promotes, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
@@ -188,7 +193,7 @@ export const makePromotes = Effect.fnUntraced(function*(
   const roomOn = (node: string, wanted: number, restores: number, spare: number): Effect.Effect<"room" | "pressure" | "full"> =>
     Effect.gen(function*() {
       if ((yield* agents.availableMemory(node)) < PROMOTE_PRESSURE_BELOW_BYTES) return "pressure" as const;
-      const room = yield* requestRoomOn(kube, node, yield* roomIn);
+      const room = yield* requestRoomOn(kube, node, yield* roomIn, otherPodsReserveBytes);
       return room !== null && room >= wanted * restores + spare ? ("room" as const) : ("full" as const);
     }).pipe(
       // A node that cannot be asked is taken as having no room, as nothing says it has.
@@ -258,7 +263,8 @@ export const makePromotes = Effect.fnUntraced(function*(
         // Bound already, or being bound by another, as a turn's bind may be: left to it.
         if (lease?.spec?.holderIdentity || (lease && !stale(lease, BINDING_TIMEOUT_MS, yield* Clock.currentTimeMillis))) return yield* counted("refused-bound");
         // None while a bind of its pool waits for a pod: a promote takes room to spare alone.
-        if ((yield* binder.waiting(pool)) > 0) return yield* counted("refused-waiting");
+        const waiting = yield* Effect.forEach((yield* sessions.pools).filter(({ namespace }) => namespace === pool.namespace), binder.waiting);
+        if (waiting.some((count) => count > 0)) return yield* counted("refused-waiting");
         // The nodes it may be restored on: under no memory pressure, with room for its pod's request, those of the other promotes'
         // restores under way, and a sandbox's request to spare beside, for a turn's own bind.
         const { nodes } = yield* agents.releaseNodes;

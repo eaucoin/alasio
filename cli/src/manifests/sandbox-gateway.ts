@@ -97,7 +97,7 @@ import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { nodesAdmittedToStore, STORE_FROM_NODES_POLICY } from "./node-agent.ts";
 import { boundBudget } from "./disruption.ts";
 import { FILER_STORE } from "./object-store.ts";
-import { priority } from "./priorities.ts";
+import { priority, priorityClassName } from "./priorities.ts";
 import { type ScaledObject, scaledObject } from "./scalers.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
 import { JUICEFS_ADMIN, VALKEY, VALKEY_ADDRESS, WORKSPACES_CREDENTIALS, workspacesBucketUrl } from "./workspace-storage.ts";
@@ -361,6 +361,10 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     promote: config.sessions.promote,
     freeze: config.sessions.freeze,
     frozenHoldMaxSeconds: config.sessions.frozenHoldMax === null ? null : durationSeconds(config.sessions.frozenHoldMax),
+    // A promote's restore's pod's class, one below a turn's, where chats' sessions are promoted.
+    promotePriorityClass: config.sessions.promote ? priorityClassName("promote") : null,
+    // What the pods of a node outside alasio's namespaces request, which the gateway does not read, as a node's room counts it.
+    otherPodsReserveBytes: memoryBytes(config.sessions.otherPodsReserve),
   };
 }
 
@@ -919,6 +923,7 @@ export function sandboxServiceObjects(config: InstallConfig, carried: Carried): 
           restorer: GATEWAY_USER,
           templates: (["none", "full"] as const).flatMap((mode) => [poolTemplate(config, pools[mode], mode, carried.cpuBaseline), ...(carried.previousPools[mode] ? [carried.previousPools[mode]] : [])]),
           runtimeClasses: carried.gvisorReleases.map(gvisorRuntimeClass),
+          promoteClass: config.sessions.promote ? priorityClassName("promote") : null,
         }
         : null,
     }),

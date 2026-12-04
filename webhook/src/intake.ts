@@ -14,7 +14,9 @@
  *    sandbox gateway asked to restore it ahead of its turn, which the answer waits on none of.
  */
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
 
 import type { Route } from "./routes.ts";
 import { admitted, senderOf } from "./updates.ts";
@@ -74,16 +76,31 @@ function bodyOf(request: IncomingMessage): Promise<Buffer | null> {
 export const PROMOTE_TIMEOUT_MS = 1_000;
 
 /**
- * Asks the sandbox gateway at `url` to promote the session of `environment`'s chat `chat`
- * (src/gateway/promotes.ts), with `token`, within PROMOTE_TIMEOUT_MS: in the background, what
- * fails of it told `failed` and nothing more, as a promote is a head start alone. Its caller
- * waits on none of it.
+ * The intake's token for the sandbox gateway's promotes, as the file `token` of the directory
+ * `dir` holds it, the Secret mounted there: null where there is none yet, as before the stack's
+ * setup has written it, or it is empty.
  */
-export function promoteBy(url: string, token: string, failed: (why: string) => void, fetching: typeof fetch = fetch): (environment: string, chat: string) => void {
+export function readPromoteToken(dir: string): string | null {
+  try {
+    return readFileSync(join(dir, "token"), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Asks the sandbox gateway at `url` to promote the session of `environment`'s chat `chat`
+ * (src/gateway/promotes.ts), with the token `token` says now, within PROMOTE_TIMEOUT_MS: in the
+ * background, what fails of it told `failed` and nothing more, as a promote is a head start
+ * alone; where it says none, none asked, `untokened` told. Its caller waits on none of it.
+ */
+export function promoteBy(url: string, token: () => string | null, failed: (why: string) => void, untokened: () => void = () => {}, fetching: typeof fetch = fetch): (environment: string, chat: string) => void {
   return (environment, chat) => {
+    const now = token();
+    if (now === null) return untokened();
     fetching(`${url}/promote`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${now}`, "content-type": "application/json" },
       body: JSON.stringify({ environment, chat }),
       signal: AbortSignal.timeout(PROMOTE_TIMEOUT_MS),
     }).then(async (answer) => {
