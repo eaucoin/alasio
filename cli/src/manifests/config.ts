@@ -757,7 +757,13 @@ const ObjectStore = Schema.Struct({
            * alert say how near each is.
            */
           minFreeSpace: defaulted(matching(/^[0-9]+(KiB|MiB|GiB|TiB)$/u, "must be a size in KiB, MiB, GiB or TiB"), "5GiB"),
-          resources: Resources({ requests: { cpu: "50m", memory: "464Mi" }, limits: { memory: "2Gi" } }),
+          /**
+           * Its limit holds the page cache its reads go through, which the kernel charges to
+           * it: under 2Gi it reclaimed and read again about as much as it served, for half as
+           * much CPU more again. Its request is its working set, which leaves out that cache,
+           * kept inactive: up to 569 MiB, as objects are uploaded.
+           */
+          resources: Resources({ requests: { cpu: "50m", memory: "576Mi" }, limits: { memory: "4Gi" } }),
         }),
         {},
       ),
