@@ -9,22 +9,24 @@
  *   it costs its next turn the wait of a restore rather than a thaw (buy), WAIT_WORTH for each
  *   millisecond of it, and, where the gateway promotes sessions, the memory a promote of it holds
  *   for nothing as often as a promote of the conversation's is wasted: its session restored and held
- *   for PROMOTE_HOLD_MS, no bind claiming it (./promotes.ts). The break-even point is buy / rent: a
- *   session released once it has been held that long pays at most twice what one told its next
- *   turn's time ahead would (2-competitive, and tight).
+ *   for PROMOTE_HOLD_MS, no bind claiming it (./promotes.ts). A session is held until its idle time
+ *   passes the break-even point, buy / rent, and released then: whenever its next turn comes, the
+ *   rule pays at most twice what one told that time ahead would (2-competitive, and tight), never
+ *   less than `releaseAfter` (the floor) nor more than `frozenHoldMax` where that is given.
+ * - Node memory raises the rent: the agent of the session's node says what is available, and the
+ *   budget of what is held ahead of a session's need (half the memory running sessions leave)
+ *   and what is (GET /memory). The rent grows as the budget fills, and as what is
+ *   available nears TRIGGER_BYTES, above kubelet's soft eviction threshold, so the break-even point
+ *   comes sooner, within the rule.
+ * - Where memory runs short, the budget overrides the rule: a node over its budget, or with less
+ *   than TRIGGER_BYTES available, has its oldest frozen session released at once, however long its
+ *   break-even point is yet, so the policy demotes before kubelet evicts; and a bind that finds no
+ *   node with room for its pod's request has the oldest frozen session released first
+ *   (./sessions.ts). Those releases are the memory constraint's, not the ski rental's, and void its
+ *   bound for the sessions they take.
  * - The gaps: each conversation's idle gaps, as alasio counts them and tells the gateway with its
- *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, say how likely its next turn is to come soon. Of
- *   the holds from `releaseAfter` to the break-even point, the one of least expected cost over those
- *   gaps, given the session has been idle for `releaseAfter` already, is taken: never more than the
- *   break-even point, so no gap rents more than it does; shorter where the gaps say a session idle
- *   so long is seldom asked of again soon.
- * - Node memory: the agent of the session's node says what is available, and the budget of what
- *   is held ahead of a session's need (half the memory running sessions leave)
- *   and what is (GET /memory). The rent is raised as the budget fills, and as what is
- *   available nears TRIGGER_BYTES, above kubelet's soft eviction threshold. A node over its budget,
- *   or with less than TRIGGER_BYTES available, has its oldest frozen session released at once, so
- *   the policy demotes before kubelet evicts; and a bind that finds no node with room for its pod's
- *   request has the oldest frozen session released first (./sessions.ts).
+ *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, are logged with each decision,
+ *   for the record of what the rule was given; they change no hold.
  *
  * Each decision is logged with what it was made of, and counted by its tier and what it did
  * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `release`, `budget` (released as
@@ -32,7 +34,7 @@
  */
 import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
 import { meter } from "../telemetry/index.ts";
-import { GAP_BIN_COUNT, GAP_BINS_MS, seeded } from "./gaps.ts";
+import { seeded } from "./gaps.ts";
 
 /** The count of the tier policy's decisions, as the module says. */
 export const TIER_DECISIONS = "alasio.gateway.tier_decisions";
@@ -87,10 +89,6 @@ export const SEED_WASTED_SHARE = 43 / 127;
 /** How many promotes the seed's share counts for, against a conversation's own outcomes. */
 export const SEED_PROMOTES = 10;
 
-/** The shortest and longest gap the histogram's first and last bins hold, as the sample's are (37 s at p5, 51 h at most): its gaps are spread over each bin's span, evenly in its logarithm. */
-const SHORTEST_GAP_MS = 30_000;
-const LONGEST_GAP_MS = 72 * 3_600_000;
-
 /** What a node's agent says of its memory that the policy reads (../sandbox/node-agents.ts NodeMemoryView). */
 export interface NodePressure {
   readonly availableBytes: number;
@@ -122,9 +120,7 @@ export const pressureOf = (node: NodePressure | null): number => {
 export interface HoldInputs {
   /** Its memory, as its pod's cgroup counts it. */
   readonly bytes: number;
-  /** Its conversation's idle gaps, as GAP_BINS count them, the seed among them (./gaps.ts seeded). */
-  readonly gaps: readonly number[];
-  /** How long it has been idle for already when frozen, and the least it is held for: `releaseAfter`. */
+  /** The least it is held for: `releaseAfter`. */
   readonly floorMs: number;
   /** The wait its next turn has once it is released: T3_RESTORE_MS, or T4_RESTORE_MS where its node keeps no image of it. */
   readonly releasedWaitMs: number;
@@ -138,67 +134,21 @@ export interface HoldInputs {
 
 /** A frozen session's hold, as the module says, in milliseconds of idleness, and what it was reckoned of. */
 export interface Hold {
-  /** How long it is held: of `expectedMs` and `breakEvenMs`, the one taken, never less than the floor. */
+  /** How long it is held: its break-even point, never less than the floor. */
   readonly holdMs: number;
   /** The break-even point: buy / rent. */
   readonly breakEvenMs: number;
-  /** The hold of least expected cost over its gaps, from the floor to the break-even point. */
-  readonly expectedMs: number;
   /** Its rent, in bytes held a second, and its buy, in byte-seconds. */
   readonly rent: number;
   readonly buy: number;
 }
 
-/** The span of each bin of the histogram, in milliseconds. */
-const BIN_SPANS: readonly (readonly [number, number])[] = Array.from({ length: GAP_BIN_COUNT }, (_, bin) => [
-  bin === 0 ? SHORTEST_GAP_MS : GAP_BINS_MS[bin - 1] ?? 0,
-  bin === GAP_BIN_COUNT - 1 ? LONGEST_GAP_MS : GAP_BINS_MS[bin] ?? 0,
-] as const);
-
-/** The share of the gaps `gaps` counts longer than `ms`, each bin's spread evenly in its logarithm. */
-export const longerThan = (gaps: readonly number[], ms: number): number => {
-  const total = gaps.reduce((sum, count) => sum + count, 0);
-  if (total <= 0) return 0;
-  let longer = 0;
-  BIN_SPANS.forEach(([low, high], bin) => {
-    const count = gaps[bin] ?? 0;
-    if (ms <= low) longer += count;
-    else if (ms < high) longer += count * (Math.log(high / ms) / Math.log(high / low));
-  });
-  return longer / total;
-};
-
-/** How many steps the expected cost of a hold is reckoned in, and how many holds are weighed, from the floor to the break-even point. */
-const STEPS = 256;
-
 /** A frozen session's hold, as the module says. */
-export const holdOf = ({ bytes, gaps, floorMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs }: HoldInputs): Hold => {
+export const holdOf = ({ bytes, floorMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs }: HoldInputs): Hold => {
   const rent = Math.max(1, bytes) * pressure;
   const buy = WAIT_WORTH * Math.max(0, releasedWaitMs - T1_THAW_MS) + (wastedShare ?? 0) * Math.max(1, bytes) * (promoteHoldMs / 1000);
-  const breakEvenMs = Number.isFinite(rent) ? (buy / rent) * 1000 : 0;
-  // From a second at least, as the holds weighed are spread evenly in their logarithm.
-  const from = Math.max(floorMs, 1_000);
-  if (breakEvenMs <= from) {
-    const held = Math.max(floorMs, breakEvenMs);
-    return { holdMs: held, breakEvenMs, expectedMs: held, rent, buy };
-  }
-  // Given it has been idle for the floor: the expected cost of holding it to each hold from the floor to the break-even
-  // point, its rent while it is held and not asked of, and its buy where it is asked of only after.
-  const idleAtFloor = longerThan(gaps, from);
-  if (idleAtFloor <= 0) return { holdMs: breakEvenMs, breakEvenMs, expectedMs: breakEvenMs, rent, buy };
-  const ratio = Math.pow(breakEvenMs / from, 1 / STEPS);
-  let best = { holdMs: from, cost: buy };
-  let rented = 0;
-  let at = from;
-  for (let step = 1; step <= STEPS; step += 1) {
-    const next = step === STEPS ? breakEvenMs : at * ratio;
-    // Rent while it is not asked of, by the trapezoid over the step.
-    rented += rent * ((longerThan(gaps, at) + longerThan(gaps, next)) / 2 / idleAtFloor) * ((next - at) / 1000);
-    const cost = rented + buy * (longerThan(gaps, next) / idleAtFloor);
-    if (cost < best.cost) best = { holdMs: next, cost };
-    at = next;
-  }
-  return { holdMs: best.holdMs, breakEvenMs, expectedMs: best.holdMs, rent, buy };
+  const breakEvenMs = (buy / rent) * 1000;
+  return { holdMs: Math.max(floorMs, breakEvenMs), breakEvenMs, rent, buy };
 };
 
 /** A session's place in the inputs the gateway keeps of it: its namespace and its workspace. */
