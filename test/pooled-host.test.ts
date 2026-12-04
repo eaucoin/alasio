@@ -336,10 +336,13 @@ test("a turn's reservation binds its conversation's harness ahead, asked again w
 /**
  * A session conversation's turn, reserved then started, its harness's pool slow to bind it (a
  * BIND_RETRY), on a host binding sessions ahead or not, and telling the gateway which session each
- * chat's turn ran in or not, of the chat `chatId`: what the turn's session was asked, in order, and
- * when; when the reservation was asked and made; and the turn's bayma.
+ * chat's turn ran in or not, with its conversation's gaps or not (`hinting`), of the chat `chatId`:
+ * what the turn's session was asked, in order, and when; when the reservation was asked and made;
+ * the turn's bayma; and how often its conversation's gaps were read.
  */
-async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessions = false, ran: readonly (readonly [number, number])[] = []) {
+async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: { readonly hintSessions?: boolean; readonly hintGaps?: boolean } = {}, ran: readonly (readonly [number, number])[] = []) {
+  const { hintSessions = false, hintGaps = false } = hinting;
+  let gapsRead = 0;
   const schema = newSchema();
   const store = await testStore({ schema });
   const conversationId = await run(store.upsertConversation({ chatId, user: { id: Number(chatId) } }));
@@ -362,13 +365,15 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessio
     try {
       // When the session's bind began and ended, and its bayma asked for with the harness's binding, after.
       const steps: (readonly [string, number])[] = [];
+      // The store, its conversations' gaps' reads counted.
+      const spied = { ...store, conversationGaps: (id: string, latest: number) => Effect.andThen(Effect.sync(() => void (gapsRead += 1)), store.conversationGaps(id, latest)) };
       const sessions = {
         bindSession: (volumeId: string) => Effect.andThen(Effect.sync(() => void steps.push([`bind ${volumeId}`, Date.now()])), Effect.sleep(300)).pipe(Effect.andThen(Effect.sync(() => void steps.push([`bound ${volumeId}`, Date.now()])))),
         ensureSession: (volumeId: string, held: { readonly binding: string }) => Effect.sync(() => (steps.push([`endpoint ${volumeId} ${held.binding}`, Date.now()]), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })),
-        hint: (volumeId: string, chat: string, gaps: readonly number[]) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}, its gaps ${gaps.join("/")}`, Date.now()])),
+        hint: (volumeId: string, chat: string, gaps: readonly number[] | null) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}, ${gaps === null ? "no gaps" : `its gaps ${gaps.join("/")}`}`, Date.now()])),
       } as unknown as SessionSandboxes["Service"];
-      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead, hintSessions }).pipe(
-        Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
+      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead, hintSessions, hintGaps }).pipe(
+        Layer.provide(Layer.mergeAll(Layer.succeed(Store, spied), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
       const epoch = await run(store.claimTurn({ conversationId, chatId, messageId: "1", sessionId: null, harness: CODEX_HARNESS, prompt: "go" }));
       const asked = Date.now();
@@ -379,7 +384,7 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessio
         return yield* host.startTurn({ conversationId, chatId, messageId: "1", harness: CODEX_HARNESS, workingDirectory: sessionFsWorkspace("fs-abc123"), prompt: "go", fileIds: [], resumeSession: null, modelChoice: null, epoch, jobId: null, attachedTurn: null });
       })));
       assert.equal(answer.pendingResponseId, "pending-1");
-      return { steps, asked, reservedAt, bayma: started.at(-1)?.bayma };
+      return { steps, asked, reservedAt, bayma: started.at(-1)?.bayma, gapsRead: () => gapsRead };
     } finally {
       stand.close();
     }
@@ -398,14 +403,23 @@ test("a session conversation's session is bound as its harness is reserved, besi
   assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer session-fs-abc123" } }, notice: null });
 });
 
-test("a Telegram chat's turn in a session tells the gateway which session it ran in, and its conversation's idle gaps, binned, for its promotes and its tier policy, where sessions are promoted or frozen; none where they are not, as by default", async () => {
+test("a Telegram chat's turn in a session tells the gateway which session it ran in, for its promotes, where sessions are promoted or frozen, and its conversation's idle gaps, binned, for its tier policy's decision log, where they are frozen; nothing where they are neither, as by default", async () => {
   // Its prompts before: idle 2 min, then 20 min, then 3 h between them, as the bins of 5, 15 and 30 min, 1, 2, 6 and 24 h count them.
-  const { steps } = await sessionTurn("50", false, true, [[300, 299], [297, 296], [276, 275], [95, 94]]);
+  const ran = [[300, 299], [297, 296], [276, 275], [95, 94]] as const;
+  const frozen = await sessionTurn("50", false, { hintSessions: true, hintGaps: true }, ran);
   const hinted = "hint fs-abc123 of 50, its gaps 1/0/1/0/0/1/0/0";
-  await eventually("the turn's hint", () => steps.find(([step]) => step === hinted), { seen: () => steps.map(([step]) => step) });
-  assert.deepEqual(steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hinted]);
+  await eventually("the turn's hint", () => frozen.steps.find(([step]) => step === hinted), { seen: () => frozen.steps.map(([step]) => step) });
+  assert.deepEqual(frozen.steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hinted]);
+  assert.equal(frozen.gapsRead(), 1);
+  // Promoted, not frozen: the session told, no gap read nor told, as nothing would log them.
+  const promoted = await sessionTurn("52", false, { hintSessions: true }, ran);
+  const hintedAlone = "hint fs-abc123 of 52, no gaps";
+  await eventually("the turn's hint", () => promoted.steps.find(([step]) => step === hintedAlone), { seen: () => promoted.steps.map(([step]) => step) });
+  assert.deepEqual(promoted.steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hintedAlone]);
+  assert.equal(promoted.gapsRead(), 0);
   const plain = await sessionTurn("51", false);
   assert.deepEqual(plain.steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
+  assert.equal(plain.gapsRead(), 0);
 });
 
 test("a session conversation's session is bound only as its turn starts where sessions are not bound ahead, as by default", async () => {

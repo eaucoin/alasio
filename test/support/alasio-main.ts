@@ -77,6 +77,7 @@ if (import.meta.main) {
       codexLoginUrl: config.codexLoginUrl,
       bindSessionAhead: false,
       hintSessions: false,
+      hintGaps: false,
       pod: config.pod,
       inKubernetes: false,
       harnessRole: HARNESS_ROLE,
