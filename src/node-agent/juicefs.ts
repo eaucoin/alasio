@@ -83,7 +83,7 @@ export interface JuicefsOptions {
 export const JUICEFS = "/usr/local/bin/juicefs";
 
 /** How long a command of JuiceFS's may take: the metadata engine may not answer, and a clone copies a tree's metadata. */
-const COMMAND_TIMEOUT_MS = 120_000;
+export const COMMAND_TIMEOUT_MS = 120_000;
 
 /** JuiceFS's command, as the module says. */
 export function makeJuicefs({ metaUrl, juicefs = JUICEFS }: JuicefsOptions): Juicefs {

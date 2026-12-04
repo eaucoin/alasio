@@ -150,6 +150,36 @@ test("a call whose work never ends is interrupted as the host stops, which waits
   await call;
 });
 
+/** A call to `path` with `body` whose answer streams: `begun` once its first line has come, `ended` once its connection has closed. */
+function streamed(port: number, path: string, body: object): { readonly begun: Promise<void>; readonly ended: Promise<void> } {
+  let begin: () => void = () => {};
+  const begun = new Promise<void>((resolve) => (begin = resolve));
+  const ended = new Promise<void>((resolve) => {
+    const sent = request({ host: "127.0.0.1", port, path, method: "POST", headers: { authorization: "Bearer host-token", "content-type": "application/json" } }, (answer) => {
+      answer.once("data", () => begin());
+      answer.on("error", () => {});
+      answer.once("close", () => resolve());
+    });
+    sent.on("error", () => resolve());
+    sent.end(JSON.stringify(body));
+  });
+  return { begun, ended };
+}
+
+test("a reservation and a turn whose answers stream as the host stops are ended at once, the stop waiting for neither", { timeout: 30_000 }, async () => {
+  const scope = Effect.runSync(Scope.make());
+  const served = serveHost({ port: 0, host: "127.0.0.1", conversationId: CONVERSATION, token: "host-token", keepAliveMs: 100, stopWaitMs: 10_000 });
+  const { port } = await Effect.runPromise(Scope.provide(Effect.provideService(served, HarnessHost, slowHost(60_000, { count: 0 })), scope));
+  const reservation = streamed(port, HOST_PATHS.reserve, { conversationId: CONVERSATION });
+  const turn = streamed(port, HOST_PATHS.turns, START);
+  await Promise.all([reservation.begun, turn.begun]);
+  // Their handlers have answered: what is left of each its answer's writing, which the stop ends as it begins.
+  const stoppedAt = Date.now();
+  await Effect.runPromise(Scope.close(scope, Exit.void));
+  assert.ok(Date.now() - stoppedAt < 2_000, `the host stopped ${Date.now() - stoppedAt} ms after it was told`);
+  await Promise.all([reservation.ended, turn.ended]);
+});
+
 test("a call that changes something, as a steer, runs to its end though its caller goes away", { timeout: 30_000 }, async () => {
   let begun: () => void = () => {};
   const asked = new Promise<void>((resolve) => (begun = resolve));

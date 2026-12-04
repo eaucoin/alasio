@@ -102,8 +102,9 @@ const lines = <A, E>(values: Stream.Stream<A, E>, keepAliveMs: number): HttpServ
   );
 
 /**
- * The most a call that changes something takes, as the host stops: within the 30 s grace its
- * pod is given, so that the host stops within it, a turn under way left past it.
+ * The most a call that changes something takes, from its start, which the host's stop waits
+ * for: within the 30 s grace its pod is given, so that the host stops within it, a turn under
+ * way left past it.
  */
 export const HOST_CHANGE_BOUND_MS = 20_000;
 
@@ -112,8 +113,8 @@ const WAITING_CALLS = new Set<string>([HOST_PATHS.reserve, HOST_PATHS.attach, HO
 
 /**
  * What a call is (../shared/http-serve.ts): one that waits or reads can be interrupted; one
- * that changes something (a turn, a steer, a goal set) runs to its end within HOST_CHANGE_BOUND_MS
- * of the host's stop, its caller going away or not.
+ * that changes something (a turn, a steer, a goal set) runs to its end, its caller going away or
+ * not, which the host's stop waits for until HOST_CHANGE_BOUND_MS after the call began.
  */
 export const callKind = (_method: string, url: string): RequestKind =>
   WAITING_CALLS.has(new URL(url, "http://host").pathname) ? WAITS : changes(HOST_CHANGE_BOUND_MS);

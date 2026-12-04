@@ -157,8 +157,9 @@
  * An agent that stops serves on until no restore reads the bucket through it (./store-proxy.ts
  * drained), as a resumed sandbox reads the rest of its pages there, then lets the checkpoints
  * and prepares it runs end (./operations.ts). Its API interrupts the reads and waits under way
- * at once, a resume among them, and lets each change under way, a copy or a clone among them,
- * run to its end within its bound, as the gateway waits for it (requestKind): one still under
+ * at once, a resume among them, whose runsc step, once begun, runs to its end (./agent.ts), and
+ * lets each change under way, a copy or a clone among them, run to its end within its bound,
+ * from its start, as the gateway waits for it (requestKind): one still under
  * way past its bound is said and left (../shared/http-serve.ts). A client that goes interrupts
  * its read or wait, and leaves its change to end.
  */
@@ -173,6 +174,7 @@ import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } fro
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
 import {
+  ABANDON_SCANS,
   AbandonRequest,
   type CheckpointFailed,
   CheckpointRequest,
@@ -196,8 +198,8 @@ import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
-import { makeJuicefs } from "./juicefs.ts";
-import { makeWorkspaces, Released, type Workspaces, WorkspaceRefused } from "./workspaces.ts";
+import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
+import { FILE_TIMEOUT_MS, makeWorkspaces, QUOTA_HELD_WITHIN_MS, Released, STOP_TIMEOUT_MS, SYNC_TIMEOUT_MS, type Workspaces, WorkspaceRefused } from "./workspaces.ts";
 import {
   ATTACH_ROOT,
   BACKGROUND_READ_SECONDS_VARIABLE,
@@ -235,10 +237,10 @@ import {
   WORKSPACES_ROOT,
 } from "./names.ts";
 import { type Failure, makeOperations, type Operations } from "./operations.ts";
-import { makeRunsc } from "./runsc.ts";
+import { KILL_TIMEOUT_MS, makeRunsc } from "./runsc.ts";
 import { nodeAdmitted } from "./store-admission.ts";
 import { makeStoreUrls } from "./store-urls.ts";
-import { makeS3Bucket, type StoreUnconditional } from "./s3.ts";
+import { makeS3Bucket, RESEND_WITHIN_MS, type StoreUnconditional } from "./s3.ts";
 import { makeStandbyRestores, StandbyRestoreRequest, type StandbyRestores } from "./standby.ts";
 import { makeStoreProxy, type StoreProxyError } from "./store-proxy.ts";
 import { type NodeMemory, nodeMemory, observeNodeMemory } from "./memory.ts";
@@ -390,22 +392,59 @@ const workspaceOf = ([, environment = "", workspace = ""]: RegExpExecArray): Eff
     Effect.mapError((error) => new BadRequest({ message: error.message })),
   );
 
-/** The most a change asked of the API takes but those below: as long as the gateway waits for one (../sandbox/node-agents.ts SHORT_CALL). */
-export const CHANGE_BOUND_MS = 30_000;
+/** What a change takes besides its slowest step: its lookups on the node, its file system's and runsc's. */
+const LOOKUPS_MS = 15_000;
 
-/** The changes asked of the API that take as long as an operation may (OPERATION_LIMIT_SECONDS), as the gateway waits for them. */
-const LONG_CHANGES = new Set(["/copies", "/collect", "/standby/restore", "/workspaces/clones"]);
+/**
+ * The most each change asked of the API takes, from its start, its slowest step's own bound
+ * with its lookups, which its stop waits for (../shared/http-serve.ts): the agent's grace,
+ * past OPERATION_LIMIT_SECONDS, holds the longest.
+ */
+export const CHANGE_BOUNDS = {
+  /** A copy, a collection, a clone or a standby's restore: as long as an operation may, as the gateway waits for it. */
+  operation: OPERATION_LIMIT_SECONDS * 1000,
+  /** `POST /sync`: runsc's exec of `sync` (SYNC_TIMEOUT_MS), under the 90 s the gateway waits. */
+  sync: SYNC_TIMEOUT_MS + LOOKUPS_MS,
+  /** `POST /stop`: runsc's exec of bayma's hook (STOP_TIMEOUT_MS). */
+  stop: STOP_TIMEOUT_MS + LOOKUPS_MS,
+  /** `POST /workspaces`, `DELETE /workspaces/...`: JuiceFS's quota set or delete (COMMAND_TIMEOUT_MS). */
+  quota: COMMAND_TIMEOUT_MS + LOOKUPS_MS,
+  /** `POST /attach`: a wait for its quota's hold (QUOTA_HELD_WITHIN_MS), then its mount and its files. */
+  attach: QUOTA_HELD_WITHIN_MS + FILE_TIMEOUT_MS + LOOKUPS_MS,
+  /** `PUT /files/...`, `PUT|DELETE .../released`, `POST /bindings`: a wait for its quota's hold, then a file's write (FILE_TIMEOUT_MS). */
+  file: QUOTA_HELD_WITHIN_MS + FILE_TIMEOUT_MS,
+  /** `POST /detach`: its unmounts and the removal of its directory, as JuiceFS's commands are bounded. */
+  detach: COMMAND_TIMEOUT_MS + LOOKUPS_MS,
+  /** `DELETE /snapshots/...`: the bucket's deletes and writes, each sent again for RESEND_WITHIN_MS at most. */
+  bucket: RESEND_WITHIN_MS + LOOKUPS_MS,
+  /** `POST /abandon`: ABANDON_SCANS scans, each of runsc's kills (KILL_TIMEOUT_MS). */
+  abandon: ABANDON_SCANS * KILL_TIMEOUT_MS + LOOKUPS_MS,
+  /** `DELETE /cache/...`: the node's cache's own files. */
+  cache: LOOKUPS_MS,
+} as const;
 
 /**
  * What a request of the API is (../shared/http-serve.ts): its reads, its waits for how an
  * operation stands, the calls that start an operation and wait for it (whose work runs in the
- * agent's scope, not the request's), and a resume, which waits for its pod, can be interrupted;
- * every other changes something on the node, and runs to its end within its bound.
+ * agent's scope, not the request's), and a resume, which waits for its pod (its runsc's resume
+ * running to its end within it, ./agent.ts), can be interrupted; every other changes something
+ * on the node, and runs to its end within its bound (CHANGE_BOUNDS).
  */
 export const requestKind = (method: string, url: string): RequestKind => {
   if (method === "GET") return WAITS;
   if (method === "POST" && (url === "/resume" || url === "/prepare" || url === "/checkpoints")) return WAITS;
-  return changes(LONG_CHANGES.has(url) ? OPERATION_LIMIT_SECONDS * 1000 : CHANGE_BOUND_MS);
+  if (method === "POST" && ["/copies", "/collect", "/standby/restore", "/workspaces/clones"].includes(url)) return changes(CHANGE_BOUNDS.operation);
+  if (method === "POST" && url === "/sync") return changes(CHANGE_BOUNDS.sync);
+  if (method === "POST" && url === "/stop") return changes(CHANGE_BOUNDS.stop);
+  if (method === "POST" && url === "/workspaces") return changes(CHANGE_BOUNDS.quota);
+  if (method === "DELETE" && WORKSPACE.test(url)) return changes(CHANGE_BOUNDS.quota);
+  if (method === "POST" && url === "/attach") return changes(CHANGE_BOUNDS.attach);
+  if (method === "POST" && url === "/detach") return changes(CHANGE_BOUNDS.detach);
+  if (method === "POST" && url === "/abandon") return changes(CHANGE_BOUNDS.abandon);
+  if (method === "DELETE" && (SNAPSHOT.test(url) || SPENT.test(url))) return changes(CHANGE_BOUNDS.bucket);
+  if (method === "DELETE" && CACHED.test(url)) return changes(CHANGE_BOUNDS.cache);
+  // A file's write, a release's record, a binding: a file each, and any other, as long.
+  return changes(CHANGE_BOUNDS.file);
 };
 
 /** Serves the agent's API, as the module says, until the scope closes: the port it listens on, once it does. */
@@ -740,7 +779,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const juicefs = Option.match(metaUrl, { onNone: () => null, onSome: (url) => makeJuicefs({ metaUrl: Redacted.value(url) }) });
   // What workspace storage holds, as the node's mount counts it, where the agent works with it.
   if (juicefs) yield* observeStorageUsage(WORKSPACES_ROOT);
-  const workspaces = yield* makeWorkspaces({ host, runsc, juicefs });
+  const workspaces = yield* makeWorkspaces({ host, runsc, juicefs, node });
   // The node's sandboxes being restored, as the agent and its standbys' shims restore them, for the guard of its memory.
   const restores = new Restores();
   const agent = yield* makeNodeAgent({

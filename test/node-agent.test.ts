@@ -67,6 +67,7 @@ import {
 import { LAYERS_DIR, makeSnapshotCache, RESERVE_BYTES, type SnapshotCache, type Spared } from "../src/node-agent/cache.ts";
 import { type GoferReads, makeGoferReads, URL_TTL_MS } from "../src/node-agent/gofer-reads.ts";
 import { GROWTH_WINDOW_MS, Restores, SANDBOX_MEMORY_SLACK_BYTES } from "../src/node-agent/guard.ts";
+import { COMMAND_TIMEOUT_MS } from "../src/node-agent/juicefs.ts";
 import { type HostCommands, type HostRun, makeHostCommands, NODE_PATH } from "../src/node-agent/host.ts";
 import { egressGap, listedEgressGap, type PodAddress } from "../src/node-agent/kube-router.ts";
 import type { NodeMemory } from "../src/node-agent/memory.ts";
@@ -75,10 +76,10 @@ import { makeS3Bucket, type S3Options, sigV4Authorization } from "../src/node-ag
 import { makeStoreProxy, type StoreProxy } from "../src/node-agent/store-proxy.ts";
 import { makeStoreUrls, SIGNED_BEFORE_MS } from "../src/node-agent/store-urls.ts";
 import { NODE_PINS } from "../cli/src/cluster/node.ts";
-import { backgroundReadSeconds, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_LATEST_SECONDS, NODE_AGENT_PORT, RESTORE_RUNNING_WAIT_MS, restoresFromBucket, SAVE_HOOK_SECONDS, SAVE_LOAD_WAIT_SECONDS, STORE_PROXY_PORT } from "../src/node-agent/names.ts";
+import { backgroundReadSeconds, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_LATEST_SECONDS, NODE_AGENT_PORT, nodeAgentStopSeconds, OPERATION_LIMIT_SECONDS, RESTORE_RUNNING_WAIT_MS, restoresFromBucket, SAVE_HOOK_SECONDS, SAVE_LOAD_WAIT_SECONDS, STORE_PROXY_PORT } from "../src/node-agent/names.ts";
 import { makeOperations } from "../src/node-agent/operations.ts";
-import { podChanges, serveNodeAgent } from "../src/node-agent/server.ts";
-import type { Workspaces } from "../src/node-agent/workspaces.ts";
+import { podChanges, requestKind, serveNodeAgent } from "../src/node-agent/server.ts";
+import { FILE_TIMEOUT_MS, QUOTA_HELD_WITHIN_MS, STOP_TIMEOUT_MS, SYNC_TIMEOUT_MS, type Workspaces } from "../src/node-agent/workspaces.ts";
 import { workspacesNode } from "./support/node-workspaces.ts";
 import { makeNodeAgents } from "../src/sandbox/node-agents.ts";
 import { TracingLayer, withAlasioSpan } from "../src/telemetry/index.ts";
@@ -2698,7 +2699,7 @@ test("a restore from the bucket reads on through its sandbox's resume, however l
       const ended = Deferred.makeUnsafe<void>();
       const there = yield* node("node-2", {
         preparedForMs: 500,
-        runsc: (runsc) => ({ ...runsc, resume: (release, id) => Deferred.succeed(begun, undefined).pipe(Effect.andThen(Deferred.await(ended)), Effect.andThen(runsc.resume(release, id))) }),
+        runsc: (runsc) => ({ ...runsc, resume: (release, id, timeoutMs) => Deferred.succeed(begun, undefined).pipe(Effect.andThen(Deferred.await(ended)), Effect.andThen(runsc.resume(release, id, timeoutMs))) }),
       });
       const prepared = yield* preparing(there.agent, { environment: "main", workspace: "fs-abc" });
       assert.equal(prepared.source, "bucket");
@@ -2709,6 +2710,48 @@ test("a restore from the bucket reads on through its sandbox's resume, however l
       assert.equal(yield* throughProxy(there, tokenIn(prepared.imagePath), own), 200);
       yield* Deferred.succeed(ended, undefined);
       yield* Fiber.join(resuming);
+    })
+  ));
+
+test("a resume interrupted as runsc resumes its sandbox's containers resumes each of them first, its sandbox known to run from its snapshot, whose delta its next checkpoint saves", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const base = yield* (yield* node("node-1")).agent.checkpoint(request("fs-abc"));
+      const [baseImage] = base.layers;
+      assert.ok(baseImage);
+      // Its first container's resume held until the test lets it end; each resumed noted as runsc ends its resume.
+      const begun = Deferred.makeUnsafe<void>();
+      const ended = Deferred.makeUnsafe<void>();
+      const resumed: string[] = [];
+      const there = yield* node("node-2", {
+        runsc: (runsc) => ({
+          ...runsc,
+          resume: (release, id, timeoutMs) =>
+            Deferred.succeed(begun, undefined).pipe(
+              Effect.andThen(Deferred.await(ended)),
+              Effect.andThen(runsc.resume(release, id, timeoutMs)),
+              Effect.andThen(Effect.sync(() => void resumed.push(id))),
+            ),
+        }),
+      });
+      const { manifest } = yield* preparing(there.agent, workspace);
+      yield* there.agent.spend(workspace, manifest.snapshot);
+      const resuming = yield* Effect.forkChild(there.agent.resume(resumeRequest(manifest.snapshot)));
+      yield* Deferred.await(begun);
+      // Interrupted as its request's end interrupts it: the interrupt waits for runsc's resume of each container.
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(resuming));
+      yield* Effect.sleep("200 millis");
+      assert.equal(interrupting.pollUnsafe(), undefined);
+      assert.deepEqual(resumed, []);
+      yield* Deferred.succeed(ended, undefined);
+      yield* Fiber.join(interrupting);
+      assert.deepEqual(resumed, [CONTAINER, OTHER_CONTAINER]);
+      // Known to run from the snapshot it was restored from: its next checkpoint a delta of it.
+      yield* fetched(there, base);
+      yield* there.agent.checkpoint(request("fs-abc"));
+      const saved = there.releases.calls(RELEASE).findLast((args) => args.includes("checkpoint"));
+      assert.ok(saved?.includes(`--parent-image-path=${join(there.cacheDir, "main", "fs-abc", "layers", baseImage.digest)}`));
     })
   ));
 
@@ -5372,6 +5415,37 @@ test("the agent's API runs a change asked of it to its end, as a clone, though i
     })
   ));
 
+test("the agent's API bounds each change asked of it by its slowest step, from its start, within the agent's grace; its reads and waits it can interrupt", () => {
+  /** How long `method` `url` is let run as the API stops, or null where it is a wait. */
+  const bound = (method: string, url: string) => {
+    const kind = requestKind(method, url);
+    return kind.waits ? null : kind.boundMs;
+  };
+  for (const [method, url] of [["GET", "/holdings"], ["GET", "/checkpoints/main/fs-abc"], ["POST", "/resume"], ["POST", "/prepare"], ["POST", "/checkpoints"]] as const) {
+    assert.equal(bound(method, url), null, `${method} ${url}`);
+  }
+  const slowest: ReadonlyArray<readonly [string, string, number]> = [
+    // runsc's exec of `sync`, within the 90 s the gateway waits for it.
+    ["POST", "/sync", SYNC_TIMEOUT_MS],
+    ["POST", "/stop", STOP_TIMEOUT_MS],
+    // JuiceFS's quota set and delete.
+    ["POST", "/workspaces", COMMAND_TIMEOUT_MS],
+    ["DELETE", "/workspaces/main/fs-abc", COMMAND_TIMEOUT_MS],
+    ["POST", "/detach", COMMAND_TIMEOUT_MS],
+    // A wait for the workspace's quota's hold, then a file's write.
+    ["PUT", "/files/main/fs-abc?path=notes.md", QUOTA_HELD_WITHIN_MS + FILE_TIMEOUT_MS],
+    ["POST", "/attach", QUOTA_HELD_WITHIN_MS + FILE_TIMEOUT_MS],
+    ["POST", "/workspaces/clones", OPERATION_LIMIT_SECONDS * 1000],
+    ["POST", "/copies", OPERATION_LIMIT_SECONDS * 1000],
+  ];
+  for (const [method, url, step] of slowest) {
+    const bounded = bound(method, url);
+    assert.ok(bounded !== null && bounded >= step, `${method} ${url} is bound to ${bounded} ms, under its slowest step's ${step} ms`);
+    assert.ok(bounded <= nodeAgentStopSeconds(0) * 1000, `${method} ${url} is bound past the agent's grace`);
+  }
+  assert.ok((bound("POST", "/sync") ?? Infinity) < 90_000);
+});
+
 test("the agent's API answers a request asking how a checkpoint stands as the checkpoint ends, or, where it runs on, that it runs once it has waited its while for it", () =>
   withBucket(({ node }) =>
     Effect.gen(function*() {
@@ -5932,22 +6006,22 @@ test("alasio waits for a resume as long as reading the images its sandbox was re
       const agents = yield* agentsOf({ ...here.agent, resume: () => Deferred.succeed(call.begun, undefined).pipe(Effect.andThen(Deferred.await(call.ended))) });
       yield* Effect.addFinalizer(() => Deferred.succeed(call.ended, undefined));
       // Of images of 512 MiB together, as a chain whose parent's pages a delta left scattered on a slow store may take to
-      // read: 180 s for its pod to run, 30 s for its policies, 128 s to read them at 4 MiB/s, 30 s for bayma's hook, and
-      // 10 s for the pod to accept, 378 s.
+      // read: 180 s for its pod to run, 30 s for its policies, 128 s to read them at 4 MiB/s, 30 s for bayma's hook, 10 s for
+      // runsc's own resume, and 10 s for the pod to accept, 388 s.
       const bytes = 512 * 1024 ** 2;
       yield* Effect.gen(function*() {
         // Past the minute alasio gave any resume, within its own: waited for.
         const slow = yield* Effect.forkChild(agents.resume("node-1", resumeRequest(snapshot), bytes));
         yield* Deferred.await(call.begun);
-        yield* TestClock.adjust("377 seconds");
+        yield* TestClock.adjust("387 seconds");
         yield* Deferred.succeed(call.ended, undefined);
         yield* Fiber.join(slow);
         // One that never ends, given up on past its own.
         call = { begun: Deferred.makeUnsafe<void>(), ended: Deferred.makeUnsafe<void>() };
         const stuck = yield* Effect.forkChild(Effect.flip(agents.resume("node-1", resumeRequest(snapshot), bytes)));
         yield* Deferred.await(call.begun);
-        yield* TestClock.adjust("378 seconds");
-        assert.equal((yield* Fiber.join(stuck)).message, "the node agent of node-1 could not resume main/fs-abc's sandbox: it did not answer within 378 s");
+        yield* TestClock.adjust("388 seconds");
+        assert.equal((yield* Fiber.join(stuck)).message, "the node agent of node-1 could not resume main/fs-abc's sandbox: it did not answer within 388 s");
       }).pipe(Effect.provide(TestClock.layer()));
     })
   ));
@@ -6244,6 +6318,20 @@ test("a fail-load is let take longer than a kill and than the 10 s the Sentry wa
       // Past its own bound: failed.
       const refused = yield* Effect.flip(makeRunsc({ ...options, failLoadTimeoutMs: 300 }).failLoad(RELEASE, CONTAINER, "the test ends it"));
       assert.equal(refused.message, `runsc fail-load ${CONTAINER} of ${RELEASE} failed: it did not end within 0.3 s`);
+    })
+  ));
+
+test("runsc's resume of a container not done within its bound fails, uninterruptible as the agent runs it or not", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const here = yield* node("node-1");
+      const hold = join(here.releases.dirOf(RELEASE), "hold-resume");
+      writeFileSync(hold, "");
+      const runsc = makeRunsc({ releasesDir: here.releases.releasesDir, containerdDir: here.releases.containerdDir, root: RUNSC_ROOT, procRoot: here.releases.procRoot, current: RELEASE });
+      const refused = yield* Effect.flip(Effect.uninterruptible(runsc.resume(RELEASE, CONTAINER, 300)));
+      assert.equal(refused.message, `runsc resume ${CONTAINER} of ${RELEASE} failed: it did not end within 0.3 s`);
+      rmSync(hold);
+      yield* runsc.resume(RELEASE, CONTAINER, 5000);
     })
   ));
 

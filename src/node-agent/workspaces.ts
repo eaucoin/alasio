@@ -91,6 +91,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants, type StatsFs } from "node:fs";
 import { chmod, chown, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, statfs, unlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 
 import { Clock, Effect, Option, RcMap, Schedule, Schema, type Scope, Semaphore } from "effect";
@@ -101,7 +102,7 @@ import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
 import type { Juicefs, JuicefsError, Quota } from "./juicefs.ts";
 import { BAYMA_CONTAINER, SNAPSHOT_ID } from "../kube/sandbox-shape.ts";
 import { Manifest } from "./agent.ts";
-import { ATTACH_ROOT, ATTACHED_FILES, BINDING_FILE, RESTORE_POD, WORKSPACES_ROOT } from "./names.ts";
+import { ATTACH_ROOT, ATTACHED_FILES, BINDING_FILE, OPERATION_LIMIT_SECONDS, RESTORE_POD, WORKSPACES_ROOT } from "./names.ts";
 import type { Runsc } from "./runsc.ts";
 import { readUnder, writeUnder } from "./volume.ts";
 
@@ -203,6 +204,12 @@ const QuotaSet = Schema.Struct({ setAtMs: Schema.Int.check(Schema.isGreaterThanO
 /** The name of a workspace's record of when its quota was set (QuotaSet), beside its files. */
 const QUOTA_SET_FILE = "quota.json";
 
+/**
+ * The name of a clone's mark, beside its files, from as its target is made until it is whole:
+ * which node's agent clones it, and since when, in ms since the epoch on its clock.
+ */
+export const CLONING_FILE = "cloning.json";
+
 /** What a stop asks: the bound pod, by its namespace and name, its bayma's container by its runtime's id, and bayma's hook, `sandbox-hook stop`. */
 export interface StopRequest {
   readonly namespace: string;
@@ -212,7 +219,7 @@ export interface StopRequest {
 }
 
 /** How long bayma's hook may take to go on with its stop. */
-const STOP_TIMEOUT_MS = 30_000;
+export const STOP_TIMEOUT_MS = 30_000;
 
 /** The user and group a pod runs as, whose what is written for it is. */
 export interface PodOwner {
@@ -224,7 +231,7 @@ export interface PodOwner {
 export type SyncRequest = Omit<StopRequest, "hook">;
 
 /** How long a bound pod's sandbox may take to write what it holds of its files through. */
-const SYNC_TIMEOUT_MS = 60_000;
+export const SYNC_TIMEOUT_MS = 60_000;
 
 /** What a workspace's agent does with workspaces; see makeWorkspaces. */
 export interface Workspaces {
@@ -297,7 +304,8 @@ const readRecord = (file: string): Promise<string | null> =>
   readFile(file, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW }).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
 
 /** How long a file of a workspace may take to read or write: the workspace's storage may not answer. */
-const FILE_TIMEOUT = "30 seconds";
+export const FILE_TIMEOUT_MS = 30_000;
+const FILE_TIMEOUT = `${FILE_TIMEOUT_MS / 1000} seconds` as const;
 
 /** `path`, of a workspace's files, as the names under them, or null where it is not one of `workspace/` or `home/`. */
 function namesOf(path: string): string[] | null {
@@ -337,6 +345,8 @@ export interface WorkspacesOptions {
   readonly own?: OwnMounts;
   /** How long a directory whose pod is not there is left after it last changed (ORPHAN_GRACE_MS), but for tests. */
   readonly orphanGraceMs?: number;
+  /** The node, as a clone's mark names it (CLONING_FILE): this machine's name, but for tests. */
+  readonly node?: string;
 }
 
 /** What a sweep did: the pods, `<namespace>/<pod>`, it detached, and those it left for their sandbox's end. */
@@ -369,7 +379,7 @@ const QUOTA_REPAIRS = 5;
  * much as a twentieth more, pkg/meta base.go refresh, pkg/utils JitterIt), under the 30 s the
  * gateway gives an attach. And how often the mount is looked at meanwhile.
  */
-const QUOTA_HELD_WITHIN_MS = 2 * 12_000 * 1.05;
+export const QUOTA_HELD_WITHIN_MS = 2 * 12_000 * 1.05;
 const QUOTA_LOOK_MS = 500;
 
 /** The agent's workspaces, as the module says. */
@@ -481,7 +491,7 @@ async function writeRecord(file: string, text: string): Promise<void> {
 }
 
 export const makeWorkspaces = Effect.fnUntraced(function*(
-  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS }: WorkspacesOptions,
+  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
 ): Effect.fn.Return<Workspaces, never, Scope.Scope> {
   /** Each pod directory's lock of its detaches, held while one is under way. */
   const detaching = yield* RcMap.make({ lookup: (_directory: string) => Semaphore.make(1) });
@@ -538,6 +548,26 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
   const quotaPath = ({ environment, workspace }: WorkspaceRef): string => `/${environment}/${workspace}`;
   /** Whether `path` is there, on the node's mount. */
   const there = (path: string) => Effect.promise(() => lstat(path).then(() => true, () => false));
+  /** The clones this agent runs now, by their target's `<environment>/<workspace>`. */
+  const cloning = new Set<string>();
+  /**
+   * Why `target`, of the workspace `key` (`<environment>/<workspace>`), is a clone's half, which a
+   * clone of it removes and makes again: one left empty; or marked (CLONING_FILE) by this node's
+   * agent and cloned by none of this agent's now, as one an agent killed as it cloned leaves; or
+   * by another node's agent longer ago than a clone may take (OPERATION_LIMIT_SECONDS), whose
+   * agent is gone. Null for a workspace, and for a clone another node's agent may run still.
+   */
+  const halfMadeClone = (target: string, key: string): Effect.Effect<string | null> =>
+    Effect.promise(async () => {
+      const entries = await readdir(target).catch(() => null);
+      if (entries === null) return null;
+      if (entries.length === 0) return "left empty";
+      if (!entries.includes(CLONING_FILE)) return null;
+      const marked: { readonly node?: unknown; readonly atMs?: unknown } = await readFile(join(target, CLONING_FILE), "utf8").then((text) => JSON.parse(text) as object, () => ({}));
+      const atMs = typeof marked.atMs === "number" ? marked.atMs : 0;
+      if (marked.node === node) return cloning.has(key) ? null : "begun by this node's agent before it stopped";
+      return Date.now() - atMs > OPERATION_LIMIT_SECONDS * 1000 ? `begun by ${String(marked.node)} ${Math.round((Date.now() - atMs) / 60_000)} min ago` : null;
+    });
   /** Workspace storage mounted at the workspaces' root, as the module says; refused, saying `what` cannot be done, where it is not. */
   const storage = (what: string) =>
     Effect.promise(() => mounted(workspacesRoot)).pipe(
@@ -726,27 +756,47 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
       Effect.gen(function*() {
         const source = yield* filesOf(from);
         const destination = yield* filesOf(to);
+        const target = join(destination, "..");
+        const key = `${to.environment}/${to.workspace}`;
         if (!Number.isSafeInteger(quotaBytes) || quotaBytes <= 0) return yield* refused(400, `${quotaBytes} is no quota`);
         const command = yield* juicefsOr;
+        // Looked at, and begun, on workspace storage alone.
+        yield* storage(`${key} could not be cloned`);
         if (!(yield* there(source))) return yield* refused(404, `there is no workspace ${from.environment}/${from.workspace}`);
-        if (yield* there(join(destination, ".."))) return yield* refused(409, `there is a workspace ${to.environment}/${to.workspace} already`);
-        yield* onMount(`${to.environment}/${to.workspace} could not be made`, () => mkdir(join(destination, ".."), { recursive: true }));
-        // Made whole or not at all: a clone that fails, or is interrupted, once its target is begun removes what it made of
-        // it, its quota with it, so that it is asked again as the first time, not refused as one there already.
+        /** What it made of the target removed, its quota with it. */
+        const undo = (what: string) =>
+          command.deleteQuota(quotaPath(to)).pipe(
+            Effect.ignore,
+            Effect.andThen(onMount(`${key}'s ${what} could not be removed`, () => rm(target, { recursive: true, force: true }))),
+          );
+        if (yield* there(target)) {
+          // A clone's half that an agent killed as it cloned left: made again rather than refused as a workspace there.
+          const left = yield* halfMadeClone(target, key);
+          if (left === null) return yield* refused(409, `there is a workspace ${key} already`);
+          yield* undo("half-made clone");
+          yield* Effect.logWarning(`removed the half-made clone ${key} ${left}, to clone it again`);
+        }
+        cloning.add(key);
+        // Made whole or not at all: a clone that fails, or is interrupted, once it has begun removes what it made of its
+        // target, its quota with it, so that it is asked again as the first time, not refused as one there already. One
+        // whose agent is killed as it clones leaves its target marked (CLONING_FILE), which the next clone of it removes.
         yield* Effect.gen(function*() {
+          yield* onMount(`${key} could not be made`, async () => {
+            await mkdir(target, { recursive: true });
+            await writeFile(join(target, CLONING_FILE), JSON.stringify({ node, atMs: Date.now() }));
+          });
           yield* command.clone(source, destination);
           yield* command.setQuota(quotaPath(to), quotaBytes);
           yield* recordQuotaSet(to, destination);
-          // The usage the quota is set with, counted as the clone's tree was attached, may be off what the tree holds.
-          yield* repairQuota(command, to);
+          yield* onMount(`${key}'s clone could not be marked whole`, () => rm(join(target, CLONING_FILE), { force: true }));
         }).pipe(
-          Effect.onError(() =>
-            command.deleteQuota(quotaPath(to)).pipe(
-              Effect.ignore,
-              Effect.andThen(onMount(`${to.environment}/${to.workspace}'s half-made clone could not be removed`, () => rm(join(destination, ".."), { recursive: true, force: true }))),
-              Effect.catch((error) => Effect.logWarning(error.message)),
-            )
-          ),
+          Effect.onError(() => undo("half-made clone").pipe(Effect.catch((error) => Effect.logWarning(error.message)))),
+          Effect.ensuring(Effect.sync(() => cloning.delete(key))),
+        );
+        // The usage the quota is set with, counted as the clone's tree was attached, may be off what the tree holds: counted
+        // anew, a failure to say so leaving the clone, whole, for the daily quota check to count.
+        yield* repairQuota(command, to).pipe(
+          Effect.catch((error) => Effect.logWarning(`${key}'s quota could not be counted anew after its clone, which the daily quota check counts: ${error.message}`)),
         );
       }),
 

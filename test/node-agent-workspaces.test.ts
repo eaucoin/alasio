@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, type StatsFs, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, posix } from "node:path";
 import { test } from "node:test";
 
@@ -9,9 +10,9 @@ import { Effect, Fiber } from "effect";
 import pins from "../cluster/node/pins.json" with { type: "json" };
 import { containerdFiles } from "../cli/src/cluster/k3s.ts";
 import type { Manifest } from "../src/node-agent/agent.ts";
-import { ATTACH_MOUNT, CONTAINERD } from "../src/node-agent/names.ts";
+import { ATTACH_MOUNT, CONTAINERD, OPERATION_LIMIT_SECONDS } from "../src/node-agent/names.ts";
 import { runscFlags } from "../src/node-agent/runsc.ts";
-import { holdsQuota, lookOnNode, mountPoints, reaching, WorkspaceRefused } from "../src/node-agent/workspaces.ts";
+import { CLONING_FILE, holdsQuota, lookOnNode, mountPoints, reaching, WorkspaceRefused } from "../src/node-agent/workspaces.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
 import { workspacesNode } from "./support/node-workspaces.ts";
 import { childrenOf, endedSpan } from "./support/spans.ts";
@@ -666,6 +667,79 @@ test("a clone that fails, or is interrupted, as it is made leaves nothing of its
     at.clones("succeed");
     await Effect.runPromise(at.workspaces.clone(source, fork, 1024 ** 3));
     assert.equal(readFileSync(join(target, "files", "workspace", "kept"), "utf8"), "from the source");
+    assert.equal((await Effect.runPromise(at.workspaces.quota(fork)))?.capacityBytes, 1024 ** 3);
+  } finally {
+    at.done();
+  }
+});
+
+test("a clone's target an agent left half-made, as one killed as it cloned leaves, is made again; one another node's agent may clone still, or a workspace, is not", async () => {
+  const at = workspacesNode();
+  try {
+    const source = { environment: "main", workspace: "fs-source" };
+    await Effect.runPromise(at.workspaces.create(source, 1024 ** 3));
+    writeFileSync(join(at.workspacesRoot, "main", "fs-source", "files", "workspace", "kept"), "from the source");
+    /** `workspace`'s target left as an agent left it: marked as `node`'s clone since `atMs`, or, without a mark, empty; part of its files made. */
+    const left = (workspace: string, mark: { readonly node: string; readonly atMs: number } | null) => {
+      const target = join(at.workspacesRoot, "main", workspace);
+      mkdirSync(target, { recursive: true });
+      if (mark === null) return target;
+      writeFileSync(join(target, CLONING_FILE), JSON.stringify(mark));
+      mkdirSync(join(target, "files", "workspace"), { recursive: true });
+      writeFileSync(join(target, "files", "workspace", "half"), "half of it");
+      return target;
+    };
+    /** Cloned into `workspace`, made whole: its source's files, none of what was left, no mark, its quota set. */
+    const cloned = async (workspace: string) => {
+      const target = join(at.workspacesRoot, "main", workspace);
+      await Effect.runPromise(at.workspaces.clone(source, { environment: "main", workspace }, 1024 ** 3));
+      assert.equal(readFileSync(join(target, "files", "workspace", "kept"), "utf8"), "from the source");
+      assert.equal(existsSync(join(target, "files", "workspace", "half")), false);
+      assert.equal(existsSync(join(target, CLONING_FILE)), false);
+      assert.equal((await Effect.runPromise(at.workspaces.quota({ environment: "main", workspace })))?.capacityBytes, 1024 ** 3);
+    };
+    const longAgo = Date.now() - OPERATION_LIMIT_SECONDS * 1000 - 60_000;
+    // Left empty, as an agent killed as it began leaves it.
+    left("fs-empty", null);
+    await cloned("fs-empty");
+    // Marked by this node's agent, which clones it no more: as an agent killed as it cloned, and started again, leaves it.
+    left("fs-killed", { node: hostname(), atMs: Date.now() });
+    await cloned("fs-killed");
+    // Marked by another node's agent longer ago than a clone may take: that agent is gone.
+    left("fs-gone", { node: "node-other", atMs: longAgo });
+    await cloned("fs-gone");
+    // Marked by another node's agent lately, which may clone it still: refused, and left as it is.
+    const other = left("fs-other", { node: "node-other", atMs: Date.now() });
+    assert.equal(await refusal(at.workspaces.clone(source, { environment: "main", workspace: "fs-other" }, 1024 ** 3)), 409);
+    assert.equal(readFileSync(join(other, "files", "workspace", "half"), "utf8"), "half of it");
+    // A workspace, whole, unmarked: refused, as one there already.
+    assert.equal(await refusal(at.workspaces.clone(source, { environment: "main", workspace: "fs-killed" }, 1024 ** 3)), 409);
+    // Cloned by this agent now: refused, as another's clone of it runs.
+    at.clones("holds");
+    await Effect.runPromise(Effect.gen(function*() {
+      const cloning = yield* Effect.forkChild(at.workspaces.clone(source, { environment: "main", workspace: "fs-now" }, 1024 ** 3));
+      while (!existsSync(join(at.workspacesRoot, "main", "fs-now", "files"))) yield* Effect.sleep("20 millis");
+      assert.equal(yield* Effect.promise(() => refusal(at.workspaces.clone(source, { environment: "main", workspace: "fs-now" }, 1024 ** 3))), 409);
+      at.clones("succeed");
+      yield* Fiber.join(cloning);
+    }));
+    assert.equal(readFileSync(join(at.workspacesRoot, "main", "fs-now", "files", "workspace", "kept"), "utf8"), "from the source");
+  } finally {
+    at.done();
+  }
+});
+
+test("a clone whose quota cannot be counted anew once it is whole is kept, and succeeds, its count left to the daily quota check", async () => {
+  const at = workspacesNode();
+  try {
+    const source = { environment: "main", workspace: "fs-source" };
+    await Effect.runPromise(at.workspaces.create(source, 1024 ** 3));
+    writeFileSync(join(at.workspacesRoot, "main", "fs-source", "files", "workspace", "kept"), "from the source");
+    const fork = { environment: "main", workspace: "fs-fork" };
+    at.checksFail(true);
+    await Effect.runPromise(at.workspaces.clone(source, fork, 1024 ** 3));
+    at.checksFail(false);
+    assert.equal(readFileSync(join(at.workspacesRoot, "main", "fs-fork", "files", "workspace", "kept"), "utf8"), "from the source");
     assert.equal((await Effect.runPromise(at.workspaces.quota(fork)))?.capacityBytes, 1024 ** 3);
   } finally {
     at.done();
