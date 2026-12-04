@@ -247,58 +247,35 @@ test("a workspace is attached only once the node's mount holds its quota, waited
   }
 });
 
-/** Waits until `holds` says so, looking every 20 ms, for up to `withinMs`; whether it did. */
-const eventually = async (holds: () => boolean, withinMs: number): Promise<boolean> => {
-  for (const deadline = Date.now() + withinMs; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 20))) if (holds()) return true;
-  return holds();
-};
-
-test("a workspace whose quota was set within the time the node's mount loads it in is attached at once, its quota repaired once the mount holds it", async () => {
-  const at = workspacesNode({ quotaHeldWithinMs: 1_200 });
+test("a workspace made or forked just now is attached only once the node's mount holds its quota, so that its sandbox's first write is counted against it; refused where the mount does not within its bound", async () => {
+  const at = workspacesNode({ quotaHeldWithinMs: 600 });
   try {
     const made = { environment: "main", workspace: "fs-made" };
     await Effect.runPromise(at.workspaces.create(made, 1024 ** 3));
-    at.pod("pool-0");
-    at.unheld.add("fs-made");
-    const asked = Date.now();
-    await Effect.runPromise(at.workspaces.attach(made, "pool-0", "t", {}));
-    assert.ok(Date.now() - asked < 400, `the attach took ${Date.now() - asked} ms`);
-    assert.deepEqual(at.mounts, [join(at.attachRoot, "main", "pool-0", "ws")]);
-    // Its usage counted anew only once the mount holds its quota, as writes before are counted after.
-    const repairs = () => at.juicefsCalls().filter((call) => call.startsWith("quota check redis://valkey.alasio.svc:6379/1 --path /main/fs-made ")).map((call) => call.split(" META_PASSWORD")[0]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.deepEqual(repairs(), []);
-    at.unheld.delete("fs-made");
-    assert.ok(await eventually(() => repairs().length === 2, 2_000), `quota checks: ${repairs().join("; ")}`);
-    assert.deepEqual(repairs(), [
-      "quota check redis://valkey.alasio.svc:6379/1 --path /main/fs-made --repair",
-      "quota check redis://valkey.alasio.svc:6379/1 --path /main/fs-made",
-    ]);
-  } finally {
-    at.done();
-  }
-});
-
-test("a fork whose quota was set within the time the node's mount loads it in is attached at once too, and a workspace whose quota is older waits for the mount as before", async () => {
-  const at = workspacesNode({ quotaHeldWithinMs: 600 });
-  try {
-    const source = { environment: "main", workspace: "fs-source" };
-    await Effect.runPromise(at.workspaces.create(source, 1024 ** 3));
     const fork = { environment: "main", workspace: "fs-fork" };
-    await Effect.runPromise(at.workspaces.clone(source, fork, 1024 ** 3));
+    await Effect.runPromise(at.workspaces.clone(made, fork, 1024 ** 3));
     at.pod("pool-0");
     at.pod("pool-1");
-    at.unheld.add("fs-fork");
+    // Its quota not loaded yet by the mount, as for a heartbeat after it was set: nothing is mounted for its sandbox to write
+    // into meanwhile, the attach waiting until the mount holds it.
+    for (const [ref, pod] of [[made, "pool-0"], [fork, "pool-1"]] as const) {
+      at.unheld.add(ref.workspace);
+      const attaching = Effect.runPromise(at.workspaces.attach(ref, pod, "t", {}));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.deepEqual(at.mounts.filter((point) => point.includes(pod)), [], `${ref.workspace} was attached before the mount held its quota`);
+      at.unheld.delete(ref.workspace);
+      await attaching;
+      assert.deepEqual(at.mounts.filter((point) => point.includes(pod)), [join(at.attachRoot, "main", pod, "ws")]);
+    }
+    // Not held within its bound: refused, nothing mounted.
+    const other = { environment: "main", workspace: "fs-other" };
+    await Effect.runPromise(at.workspaces.create(other, 1024 ** 3));
+    at.pod("pool-2");
+    at.unheld.add("fs-other");
     const asked = Date.now();
-    await Effect.runPromise(at.workspaces.attach(fork, "pool-0", "t", {}));
-    assert.ok(Date.now() - asked < 300, `the attach took ${Date.now() - asked} ms`);
-    // Past the time its mount was to load it in: an attach waits for the mount as before, and is refused where it does not hold it.
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    at.unheld.add("fs-source");
-    const later = Date.now();
-    assert.equal(await refusal(at.workspaces.attach(source, "pool-1", "t", {})), 503);
-    assert.ok(Date.now() - later >= 500, `the attach was refused after ${Date.now() - later} ms`);
-    assert.deepEqual(at.mounts, [join(at.attachRoot, "main", "pool-0", "ws")]);
+    assert.equal(await refusal(at.workspaces.attach(other, "pool-2", "t", {})), 503);
+    assert.ok(Date.now() - asked >= 500, `the attach was refused after ${Date.now() - asked} ms`);
+    assert.deepEqual(at.mounts.filter((point) => point.includes("pool-2")), []);
   } finally {
     at.done();
   }

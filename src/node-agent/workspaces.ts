@@ -43,12 +43,10 @@
  * what a workspace's sandbox wrote and deleted before would leave its quota counting less than
  * it holds, short by as much, until the daily quota check repairs it. An attach waits for it,
  * up to QUOTA_HELD_WITHIN_MS; a write, which its file's own bytes may take a while to, does
- * not: where the mount does not hold it, the agent refuses (503), to be asked again. But a
- * workspace whose quota was set less than QUOTA_HELD_WITHIN_MS ago, as one made or forked for
- * the session about to be bound is, as its record of when says (`quota.json`, a QuotaSet,
- * written as its quota is set), is attached at once, the mount due to load its quota by then,
- * and its usage is counted anew once the mount holds it, which counts what its sandbox wrote and
- * deleted meanwhile: its quota goes unenforced for that while, a heartbeat at most.
+ * not: where the mount does not hold it, the agent refuses (503), to be asked again. So one
+ * made or forked for the session about to be bound is first attached once the mount has loaded
+ * its quota, a heartbeat after it was set at most: its quota holds from its sandbox's first
+ * write.
  *
  * A workspace is made as its session is (create): its directory, with its files' `workspace/`
  * and `home/`, its agent's, and its quota set on the directory (./juicefs.ts), at once; made
@@ -197,12 +195,6 @@ export type Compacted = typeof Compacted.Type;
 const RELEASED_FILE = "released.json";
 /** The name of a workspace's record of the last compaction its node's agent committed, beside its files. */
 const COMPACTED_FILE = "compacted.json";
-
-/** When a workspace's quota was last set, on the agent's clock, in ms since the epoch. */
-const QuotaSet = Schema.Struct({ setAtMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) });
-
-/** The name of a workspace's record of when its quota was set (QuotaSet), beside its files. */
-const QUOTA_SET_FILE = "quota.json";
 
 /**
  * The name of a clone's mark, beside its files, from as its target is made until it is whole:
@@ -495,8 +487,6 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
 ): Effect.fn.Return<Workspaces, never, Scope.Scope> {
   /** Each pod directory's lock of its detaches, held while one is under way. */
   const detaching = yield* RcMap.make({ lookup: (_directory: string) => Semaphore.make(1) });
-  /** What the workspaces run in the background, ended with them. */
-  const scope = yield* Effect.scope;
 
   /** Where `ref`'s files are on the node, its names checked. */
   const filesOf = ({ environment, workspace }: WorkspaceRef): Effect.Effect<string, WorkspaceRefused> =>
@@ -594,22 +584,6 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
   const onMount = <A>(what: string, work: () => Promise<A>) =>
     storage(what).pipe(Effect.andThen(Effect.tryPromise({ try: work, catch: (error) => refused(503, `${what}: ${error instanceof Error ? error.message : String(error)}`) })));
 
-  /** Records, beside `ref`'s files at `files`, that its quota was set now (QUOTA_SET_FILE). */
-  const recordQuotaSet = (ref: WorkspaceRef, files: string) =>
-    Effect.gen(function*() {
-      const setAtMs = yield* Clock.currentTimeMillis;
-      yield* onMount(`${ref.environment}/${ref.workspace}'s quota could not be recorded`, () => writeRecord(join(files, "..", QUOTA_SET_FILE), JSON.stringify({ setAtMs })));
-    });
-  /** When `ref`'s quota was set, its files at `files`, as its record says; null where it has none, or one that cannot be read, which is said. */
-  const quotaSetAt = (ref: WorkspaceRef, files: string) =>
-    Effect.tryPromise(() =>
-      readFile(join(files, "..", QUOTA_SET_FILE), { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW }).catch((error: NodeJS.ErrnoException) =>
-        error.code === "ENOENT" ? null : Promise.reject(error)
-      )
-    ).pipe(
-      Effect.flatMap((text) => (text === null ? Effect.succeed(null) : Schema.decodeUnknownEffect(Schema.fromJsonString(QuotaSet))(text).pipe(Effect.map(({ setAtMs }) => setAtMs)))),
-      Effect.catch((error) => Effect.as(Effect.logWarning(`${ref.environment}/${ref.workspace}'s record of when its quota was set could not be read: ${error.message}`), null)),
-    );
   /**
    * Counts anew what the directory of `ref`'s quota holds, until a check after it has settled
    * finds the quota's usage holds (QUOTA_SETTLE_MS), QUOTA_REPAIRS times at most.
@@ -625,40 +599,6 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
         }
       }
     });
-  /** The quotas being counted anew in the background, by their directory's path, each one at a time. */
-  const repairing = new Set<string>();
-  /**
-   * `ref`'s quota held by the node's mount for an attach, as the module says, its files at
-   * `files`: at once where the mount holds it, or where it was set too lately for the mount to
-   * have loaded it yet, its usage then counted anew in the background once the mount holds it;
-   * waited for otherwise, as quotaHeld waits.
-   */
-  const quotaHeldForAttach = (ref: WorkspaceRef, files: string, what: string) =>
-    Effect.gen(function*() {
-      const directory = join(files, "..");
-      if (!(yield* there(directory)) || (yield* Effect.promise(() => holds(directory, workspacesRoot)))) return;
-      const setAtMs = yield* quotaSetAt(ref, files);
-      const now = yield* Clock.currentTimeMillis;
-      const leftMs = setAtMs === null ? 0 : setAtMs + quotaHeldWithinMs - now;
-      // Set long enough ago that the mount should hold it, or by a clock ahead of this node's by more than the mount takes.
-      if (leftMs <= 0 || leftMs > quotaHeldWithinMs) return yield* quotaHeld(ref, files, what, quotaHeldWithinMs);
-      const path = quotaPath(ref);
-      if (repairing.has(path)) return;
-      repairing.add(path);
-      yield* Effect.gen(function*() {
-        const held = yield* Effect.promise(() => holds(directory, workspacesRoot)).pipe(
-          Effect.repeat({ schedule: Schedule.spaced(QUOTA_LOOK_MS), until: (is) => is }),
-          Effect.timeoutOrElse({ duration: leftMs, orElse: () => Effect.succeed(false) }),
-        );
-        if (!held) return yield* Effect.logWarning(`the node's mount of workspace storage did not hold ${ref.environment}/${ref.workspace}'s quota within ${quotaHeldWithinMs} ms of its setting, so its usage is not counted anew; the daily quota check repairs it`);
-        yield* repairQuota(yield* juicefsOr, ref);
-      }).pipe(
-        Effect.catch((error) => Effect.logWarning(`${ref.environment}/${ref.workspace}'s quota was not counted anew once the node's mount held it: ${error.message}`)),
-        Effect.ensuring(Effect.sync(() => repairing.delete(path))),
-        Effect.forkIn(scope),
-      );
-    });
-
   /**
    * Detaches what is attached into the directory of `pod` of `namespace`, as the module says,
    * one detach of a directory at a time: the gateway's, as it releases its binding, and a
@@ -749,7 +689,6 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
           for (const directory of [files, join(files, "workspace"), join(files, "home")]) await chown(directory, agentUid, agentUid);
         });
         yield* command.setQuota(quotaPath(ref), quotaBytes);
-        yield* recordQuotaSet(ref, files);
       }),
 
     clone: (from, to, quotaBytes) =>
@@ -787,7 +726,6 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
           });
           yield* command.clone(source, destination);
           yield* command.setQuota(quotaPath(to), quotaBytes);
-          yield* recordQuotaSet(to, destination);
           yield* onMount(`${key}'s clone could not be marked whole`, () => rm(join(target, CLONING_FILE), { force: true }));
         }).pipe(
           Effect.onError(() => undo("half-made clone").pipe(Effect.catch((error) => Effect.logWarning(error.message)))),
@@ -853,7 +791,9 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
         yield* storage(`${ref.environment}/${ref.workspace} could not be attached`);
         const found = yield* host.run(["test", "-d", files]);
         if (found.exitCode !== 0) return yield* refused(404, `there is no workspace ${ref.environment}/${ref.workspace}`);
-        yield* quotaHeldForAttach(ref, files, `${ref.environment}/${ref.workspace} could not be attached`).pipe(
+        // Its quota held by the node's mount before its sandbox writes, however lately it was set: as long as the mount takes to
+        // load it, a heartbeat at most, for one just made or forked.
+        yield* quotaHeld(ref, files, `${ref.environment}/${ref.workspace} could not be attached`, quotaHeldWithinMs).pipe(
           withAlasioSpan("alasio.node_agent.attach.quota", { attributes: attachAttributes(ref, pod) }),
         );
         const ws = join(directory, "ws");
