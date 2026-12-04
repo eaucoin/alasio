@@ -39,7 +39,7 @@ const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
 /** A sandbox as the guard plans for it, its pod's and its own cgroup's holding the same, grown by `grown` over the guard's window, by `grownRecently` (all of it unless said) over its last 2 s. */
-const sandbox = (key: string, state: Guarded["state"], bytes: number, grown = 0, grownRecently = grown): Guarded => ({ key, state, bytes, scopeBytes: bytes, grown, grownRecently });
+const sandbox = (key: string, tier: Guarded["tier"], bytes: number, grown = 0, grownRecently = grown): Guarded => ({ key, tier, bytes, scopeBytes: bytes, grown, grownRecently });
 
 test("each bound sandbox may grow by what the node has left, up to 1 GiB, the slack at the least, unlimited where its share is ample, and those not bound are left as they are", () => {
   const sandboxes = [sandbox("a", "bound", 3 * GIB), sandbox("b", "bound", GIB), sandbox("free", "free", 30 * MIB), sandbox("standby", "standby", 20 * MIB)];

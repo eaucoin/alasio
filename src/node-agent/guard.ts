@@ -54,7 +54,7 @@ import { dirname, join } from "node:path";
 import { Effect, Exit, Schedule, type Scope } from "effect";
 
 import { meter } from "../telemetry/index.ts";
-import { meminfoOf, type MemoryOptions, numberIn, type SandboxCgroup, type SandboxState, sandboxesOf, statOf } from "./memory.ts";
+import { meminfoOf, type MemoryOptions, numberIn, type SandboxCgroup, sandboxesOf, type SandboxTier, statOf } from "./memory.ts";
 import { NODE_MEMORY_HARD_EVICTION_BYTES, NODE_MEMORY_SOFT_EVICTION_BYTES } from "./names.ts";
 
 /** How often the guard looks at the node's memory. */
@@ -110,13 +110,13 @@ const FOREIGN_SAID_MS = 60_000;
 const LIMIT_STEP_BYTES = 16 * 1024 ** 2;
 
 /**
- * A sandbox as the guard plans for it: its key, its pod's state, what its pod and its own cgroup
+ * A sandbox as the guard plans for it: its key, its pod's tier, what its pod and its own cgroup
  * hold, by how much it grew over GROWTH_WINDOW_MS past what its restore brings in (Restores), and by
  * how much over ATTRIBUTION_WINDOW_MS, its restore's fill and all.
  */
 export interface Guarded {
   readonly key: string;
-  readonly state: SandboxState;
+  readonly tier: SandboxTier;
   readonly bytes: number;
   readonly scopeBytes: number;
   readonly grown: number;
@@ -146,7 +146,7 @@ export interface GuardPlan {
  */
 export function guardPlan(room: number, lastRoom: number, sandboxes: readonly Guarded[], ending: boolean, lost: number): GuardPlan {
   // The frozen limited as the bound are, of a share of the room as theirs.
-  const bound = sandboxes.filter(({ state }) => state === "bound" || state === "frozen");
+  const bound = sandboxes.filter(({ tier }) => tier === "bound" || tier === "frozen");
   const share = Math.floor(Math.max(0, room) / Math.max(1, bound.length));
   // No less than its share, which is less than SANDBOX_MEMORY_HEADROOM_BYTES where it is limited, and the room.
   const headroom = Math.max(SANDBOX_MEMORY_SLACK_BYTES, Math.min(SANDBOX_MEMORY_HEADROOM_BYTES, room));
@@ -155,7 +155,7 @@ export function guardPlan(room: number, lastRoom: number, sandboxes: readonly Gu
   const othersTook = Math.max(0, lost - sandboxesTook);
   if (lastRoom >= SANDBOX_MEMORY_SLACK_BYTES) return { limits, end: null, foreign: false, sandboxesTook, othersTook };
   // Never a frozen one, which cannot grow: what its cgroup gained as it froze is none of the node's want now.
-  const grower = sandboxes.filter(({ state, grown }) => state !== "frozen" && grown >= GROWN_BYTES).toSorted((a, b) => b.grown - a.grown)[0];
+  const grower = sandboxes.filter(({ tier, grown }) => tier !== "frozen" && grown >= GROWN_BYTES).toSorted((a, b) => b.grown - a.grown)[0];
   // None grew into it, or the other pods take the most of what the node is losing: theirs the want.
   if (grower === undefined || othersTook > sandboxesTook) return { limits, end: null, foreign: true, sandboxesTook, othersTook };
   // The room no longer falling: none ended for it, until it falls again or the one grown is past the window.
@@ -370,7 +370,7 @@ export const guardOnce = ({ runsc, nodeRoot, attachRoot, frozenDir, reclaimable 
       const floor = restores.floorOf(key, now) ?? 0;
       const least = Math.max(Math.min(...seen.map(({ bytes }) => bytes)), floor);
       const leastRecently = Math.min(...seen.filter(({ at }) => now - at <= ATTRIBUTION_WINDOW_MS).map(({ bytes }) => bytes));
-      guarded.push({ key, state: sandbox.state, bytes: sandbox.bytes ?? 0, scopeBytes, grown: Math.max(0, scopeBytes - least), grownRecently: Math.max(0, scopeBytes - leastRecently) });
+      guarded.push({ key, tier: sandbox.tier, bytes: sandbox.bytes ?? 0, scopeBytes, grown: Math.max(0, scopeBytes - least), grownRecently: Math.max(0, scopeBytes - leastRecently) });
     }
     const ending = state.endedCgroups.size > 0 || now - state.lastEndAt < END_WINDOW_MS;
     const plan = guardPlan(room, lastRoom, guarded, ending, lost);
@@ -404,10 +404,10 @@ export const guardOnce = ({ runsc, nodeRoot, attachRoot, frozenDir, reclaimable 
     state.endedCgroups.add(end.scope);
     state.lastEndAt = now;
     if (yield* Effect.promise(() => write(join(end.scope, "cgroup.kill"), "1\n"))) {
-      ended.add(1, { "alasio.sandbox.state": end.state });
+      ended.add(1, { "alasio.sandbox.tier": end.tier });
       records.note(end.namespace, end.pod, { endedBytes: end.bytes ?? 0 });
       yield* Effect.logWarning(
-        `ended the sandbox of ${keyOf(end)} (${end.state}) at ${mib(end.bytes ?? 0)}, grown by ${mib(grown)} in ${GROWTH_WINDOW_MS / 1000} s, the most on its node, as its node had ${mib(Math.max(0, lastRoom))} left before kubelet evicts at once or its pods reach their limit`,
+        `ended the sandbox of ${keyOf(end)} (${end.tier}) at ${mib(end.bytes ?? 0)}, grown by ${mib(grown)} in ${GROWTH_WINDOW_MS / 1000} s, the most on its node, as its node had ${mib(Math.max(0, lastRoom))} left before kubelet evicts at once or its pods reach their limit`,
       );
     } else {
       yield* Effect.logWarning(`could not end the sandbox of ${keyOf(end)}, the one grown the most on its node, as its cgroup takes no kill`);
