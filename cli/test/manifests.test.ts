@@ -2728,11 +2728,15 @@ describe("node agents", () => {
     assert.deepEqual(agent.spec?.selector.matchLabels, { "app.kubernetes.io/name": "alasio", "app.kubernetes.io/instance": "alasio", "app.kubernetes.io/component": "node-agent" });
     const pod = agent.spec?.template.spec;
     assert.equal(pod?.hostPID, true);
-    // Its token, of its ServiceAccount's, which reads the pods alone, of main's namespaces it attaches into, and of no other, the cluster's whole least.
+    // Its token, of its ServiceAccount's, which reads the pods alone, and lists the bindings' Leases, whose tiers it labels its
+    // sandboxes' memory with, of main's namespaces it attaches into, and of no other, the cluster's whole least.
     assert.deepEqual([pod?.serviceAccountName, pod?.automountServiceAccountToken], ["alasio-node-agent", true]);
     assert.equal(one<V1ServiceAccount>(objects, "ServiceAccount", "alasio-node-agent").metadata?.namespace, "alasio");
     const readers = all<V1Role>(objects, "Role").filter(({ metadata }) => metadata?.name === "alasio-node-agent");
-    assert.deepEqual(readers.map(({ metadata, rules }) => [metadata?.namespace, rules]), ["alasio", "alasio-sessions"].map((namespace) => [namespace, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]]));
+    assert.deepEqual(
+      readers.map(({ metadata, rules }) => [metadata?.namespace, rules]),
+      ["alasio", "alasio-sessions"].map((namespace) => [namespace, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }]]),
+    );
     const reading = all<V1RoleBinding>(objects, "RoleBinding").filter(({ metadata }) => metadata?.name === "alasio-node-agent");
     assert.deepEqual(reading.map(({ subjects, roleRef }) => [subjects, roleRef]), readers.map(() => [[{ kind: "ServiceAccount", name: "alasio-node-agent", namespace: "alasio" }], { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "alasio-node-agent" }]));
     assert.deepEqual([...all<V1ClusterRole>(objects, "ClusterRole"), ...all<V1ClusterRoleBinding>(objects, "ClusterRoleBinding")].filter(({ metadata }) => metadata?.name === "alasio-node-agent"), []);
@@ -3143,12 +3147,12 @@ describe("branch environments", () => {
       ["alasio-branch-try-sessions", "alasio-receiver"],
       // main's sandbox gateway, which binds in its harness pools.
       ["alasio-branch-try", "alasio-sandbox-gateway-harnesses"],
-      // main's node agents, which watch the pods of the namespaces they attach into, its harness pools' and its sessions'.
+      // main's node agents, which watch the pods of the namespaces they attach into, its harness pools' and its sessions', and list their bindings' Leases.
       ["alasio-branch-try", "alasio-node-agent"],
       ["alasio-branch-try-sessions", "alasio-node-agent"],
     ]);
     for (const namespace of ["alasio-branch-try", "alasio-branch-try-sessions"]) {
-      assert.deepEqual(of<V1Role>("Role", "alasio-node-agent", namespace).rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]);
+      assert.deepEqual(of<V1Role>("Role", "alasio-node-agent", namespace).rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }]);
       assert.deepEqual(of<V1RoleBinding>("RoleBinding", "alasio-node-agent", namespace).subjects, [{ kind: "ServiceAccount", name: "alasio-node-agent", namespace: "alasio" }]);
     }
     assert.deepEqual(of<V1Role>("Role", "alasio", "alasio-branch-try").rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "patch"] }, { apiGroups: [""], resources: ["configmaps"], resourceNames: ["alasio-started"], verbs: ["get", "patch"] }]);

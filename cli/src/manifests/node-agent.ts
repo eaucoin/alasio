@@ -263,10 +263,18 @@ export function nodeAgentObjects(config: InstallConfig): KubernetesObject[] {
   ];
 }
 
-/** That the node agents may read the pods of `namespace`, as they watch those of a namespace they attach into: its Role, and its binding. */
+/**
+ * That the node agents may read the pods of `namespace`, as they watch those of a namespace they attach into, and its bindings'
+ * Leases, whose tiers they label their sandboxes' memory with (src/node-agent/memory.ts): its Role, and its binding.
+ */
 export function nodeAgentPodReaders(namespace: string): KubernetesObject[] {
   const metadata = { name: NODE_AGENT_ACCOUNT, namespace, labels: labels("node-agent") };
-  const role: V1Role = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata, rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }] };
+  const role: V1Role = {
+    apiVersion: "rbac.authorization.k8s.io/v1",
+    kind: "Role",
+    metadata,
+    rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }],
+  };
   const binding: V1RoleBinding = {
     apiVersion: "rbac.authorization.k8s.io/v1",
     kind: "RoleBinding",
