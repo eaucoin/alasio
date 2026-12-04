@@ -1170,6 +1170,14 @@ describe("object store", () => {
     assert.equal(volume.spec?.podManagementPolicy, "Parallel");
   });
 
+  test("lets each volume server hold the page cache its reads go through, and requests its working set without it", () => {
+    // Under a 2Gi limit, it reclaimed and read again about as much of its cache as it served.
+    assert.deepEqual(container(one<V1StatefulSet>(install(), "StatefulSet", "alasio-seaweedfs-volume")).resources, {
+      requests: { cpu: "50m", memory: "576Mi" },
+      limits: { memory: "4Gi" },
+    });
+  });
+
   test("starts each master and volume server by the image's entrypoint once no other holds the lock of its volume, which it waits for unended by its liveness probe, and the filers, on none, as the image does", () => {
     const objects = install();
     for (const [name, lock, server, first] of [
