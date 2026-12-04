@@ -25,8 +25,8 @@
  *   (./sessions.ts). Those releases are the memory constraint's, not the ski rental's, and void its
  *   bound for the sessions they take.
  * - The gaps: each conversation's idle gaps, as alasio counts them and tells the gateway with its
- *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, are logged with each decision,
- *   for the record of what the rule was given; they change no hold.
+ *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, are logged with each decision:
+ *   kept for the decision log, from which a learned policy may later be fitted; no hold depends on them.
  *
  * Each decision is logged with what it was made of, and counted by its tier and what it did
  * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `release`, `budget` (released as

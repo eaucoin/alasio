@@ -7,8 +7,9 @@
  *   session the chat's turn ran in (`PUT /hints/<environment>/<chat>`, with a caller's token of
  *   the session's key, which names its internet too: 204), and, in its body, where it says any,
  *   its conversation's idle gaps, counted in bins (`{ gaps }`, ./gaps.ts), which the tier policy
- *   reads (./tiers.ts): how long each gap between its turns was, binned, and nothing else of them;
- *   400 for another body. The gateway keeps one per chat, the
+ *   logs with its decisions (./tiers.ts), kept for the decision log, from which a learned policy
+ *   may later be fitted; no hold depends on them: how long each gap between its turns was, binned,
+ *   and nothing else of them; 400 for another body. The gateway keeps one per chat, the
  *   last told, HINTS_KEPT at most, the least recently told let go first: in memory alone, holding
  *   no message's content, and forgotten as the gateway starts again, after which each chat's next
  *   turn tells it again. A promote is a head start alone, so one missed costs no more than a turn
