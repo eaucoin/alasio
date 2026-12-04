@@ -17,9 +17,10 @@
  *
  * A key bound to a pod frozen, as its Lease's tier says (./bindings.ts frozen), is not served by
  * it until it is thawed, as kubelet calls a frozen pod Ready all the same: a bind of it thaws it,
- * as its caller's `thaw` does, then marks its Lease running again, before it is through; one
- * given no way to thaw it waits, as for its pod to serve; and the key's binding as it is now
- * (`bound`) is none meanwhile.
+ * as its caller's `thaw` does, then marks its Lease running again, then thaws it once more, as
+ * another replica's freeze may have paused it between the two, before it is through; one given
+ * no way to thaw it waits, as for its pod to serve; and the key's binding as it is now (`bound`)
+ * is none meanwhile.
  *
  * Each bind and release is traced, step by step, its spans saying its key, its pool, and what
  * `attributesOf` says of the key beside: a bind's Lease taken, its pod got and readied, and its
@@ -33,7 +34,7 @@ import { Clock, Context, Effect, Fiber, Layer, Schema, Semaphore } from "effect"
 
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { type Attributes, currentTraceparent, meter, withAlasioSpan } from "../telemetry/index.ts";
-import { BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
+import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
 import { boundAnnotations, boundLabels, type Pool } from "./names.ts";
 
 /** How often a bind looks again, for a free pod, a binding another has under way, or its pod serving. */
@@ -67,11 +68,16 @@ const bindDuration = meter.createHistogram(BIND_DURATION, {
 /** How a binding's pod came, as the module says. */
 type PodStart = "warm" | "cold" | "made";
 
-/** A key bound: its binding, its Lease's uid; its pod, and the pod's address. */
+/**
+ * A key bound: its binding, its Lease's uid; its pod, and the pod's address; and, where this bind got its pod itself, rather
+ * than finding the key bound or joining another's bind of it, when it named the pod its Lease's holder, as its active stamp
+ * says it (./bindings.ts holdLease).
+ */
 export interface Bound {
   readonly binding: string;
   readonly pod: string;
   readonly address: string;
+  readonly heldAt?: number;
 }
 
 /** A bind that gave up: no pod of its pool came free, or its pod did not serve, within its wait. */
@@ -157,10 +163,10 @@ export const containersStopped = (pool: Pool, name: string): Effect.Effect<V1Pod
 /**
  * How a release of a key went: its binding released; its binding ended, released already by a
  * release that was through, whose end of its pod failed after (`ended`), so it is told of as
- * released once; none, the key bound nowhere; or none, as another binder is binding or
- * releasing it now.
+ * released once; none, the key bound nowhere; none, as another binder is binding or
+ * releasing it now; or none, its binding kept as its release's `unless` says.
  */
-export type Released = "released" | "ended" | "unbound" | "busy";
+export type Released = "released" | "ended" | "unbound" | "busy" | "kept";
 
 /** A binding being released, as its steps are given it: its pod, and its binding, its Lease's uid. */
 export interface Releasing {
@@ -177,6 +183,12 @@ export interface Releasing {
 export interface ReleaseSteps<E, F> {
   readonly before?: ((bound: Releasing) => Effect.Effect<void, E>) | undefined;
   readonly after?: ((bound: Releasing) => Effect.Effect<void, F>) | undefined;
+  /**
+   * Whether the binding is kept rather than released, as its Lease is read for the release, which is marked releasing by an
+   * update conditioned on the version that was read: so nothing that moves the Lease between the two, as a stamp of a request
+   * of it does, is missed. None kept unless given.
+   */
+  readonly unless?: ((lease: BindingLease) => boolean) | undefined;
 }
 
 export class Binder extends Context.Service<Binder, {
@@ -363,7 +375,7 @@ export class Binder extends Context.Service<Binder, {
          * for the next release to end it, which runs its own steps and says it `ended`, the
          * binding released once.
          */
-        const releaseBinding = <E, F extends { readonly message: string }>(pool: Pool, key: string, { before, after }: ReleaseSteps<E, F>, only?: string): Effect.Effect<Released, KubeApiError | E> =>
+        const releaseBinding = <E, F extends { readonly message: string }>(pool: Pool, key: string, { before, after, unless }: ReleaseSteps<E, F>, only?: string): Effect.Effect<Released, KubeApiError | E> =>
           Effect.gen(function*() {
             const lease = yield* provide(readLease(pool, key));
             const pod = lease?.spec?.holderIdentity;
@@ -375,6 +387,7 @@ export class Binder extends Context.Service<Binder, {
             const already = lease.metadata?.annotations?.[RELEASED_ANNOTATION] !== undefined;
             if (already && lease.metadata?.annotations?.[RELEASING_ANNOTATION]) return "unbound";
             if (!pod || lease.metadata?.annotations?.[RELEASING_ANNOTATION]) return "busy";
+            if (!already && unless?.(lease)) return "kept";
             const done = already ? "ended" : "released";
             const marked = yield* provide(markReleasing(lease, binder));
             if (!marked) return "busy";
@@ -413,7 +426,8 @@ export class Binder extends Context.Service<Binder, {
                 const took = ((yield* Clock.currentTimeMillis) - asked) / 1000;
                 yield* Effect.annotateCurrentSpan({ "alasio.binder.start": bound.start });
                 bindDuration.record(took, { "alasio.binder.pool": pool.name, "k8s.namespace.name": pool.namespace, "alasio.binder.start": bound.start });
-                return served;
+                const heldAt = activeAt(bound.lease);
+                return heldAt === null ? served : { ...served, heldAt };
               }
               const holder = taken.lease.spec?.holderIdentity;
               if (taken.lease.metadata?.annotations?.[RELEASING_ANNOTATION]) {
@@ -437,6 +451,10 @@ export class Binder extends Context.Service<Binder, {
                     }
                     yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
                     if (!(yield* provide(markTier(taken.lease, "T0")))) continue;
+                    // Thawed again once its Lease says it runs: another replica's freeze of it, its Lease read before the mark, may
+                    // have paused it between the two; one that pauses it after the mark is refused, or thaws it at once, as it
+                    // reads the Lease moved. Of a pod that runs, a thaw does nothing.
+                    yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
                   }
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }

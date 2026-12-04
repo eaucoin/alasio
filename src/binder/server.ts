@@ -40,8 +40,8 @@
  * - `GET /healthz`: 200 once it serves, asked without a token.
  * - `/workspace`, `/snapshots`, `/folders`, `/harnesses` and `/hints`, and what is under them: what the
  *   front answers itself of the token's key, beyond binding it, or of its caller, as `operate`
- *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most
- *   (413 past it).
+ *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most, a
+ *   hint's of HINT_BYTES (413 past it).
  * - anything else: passed to the pod the token's key is bound to, the key bound first where
  *   it is not, or where its binding is frozen, as the watched Leases say, or as the freezes of
  *   this replica say whatever its route (`freezes`), which its bind thaws, a freeze under way
@@ -135,6 +135,9 @@ export const PROMOTE_PATH = "/promote";
 export const TOLD_BYTES = 4 * 1024;
 /** The most a promote may carry: an environment's name and a chat's id, with room. */
 export const PROMOTE_BYTES = 1024;
+/** The paths of alasio's hints, and the most one may carry: a conversation's gaps, a count for each of a few bins, with room. */
+const HINTS = /^\/hints(\/|$)/u;
+export const HINT_BYTES = 4 * 1024;
 
 /** Whether the front answers a request to `path` itself, passing none to a pod: what a bound pod serves is at none of them. */
 /** How many bindings not known yet the front remembers when each was first told of, at most (/events). */
@@ -571,8 +574,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       }
       const [path = "", search = ""] = url.split("?", 2);
       if (operate && OPERATED.test(path)) {
-        const body = yield* Effect.promise(() => bodyOf(incoming, MAX_OPERATION_BYTES));
-        if (body === null) return answer(outgoing, 413, { error: `a request answered here is ${MAX_OPERATION_BYTES} bytes at most` });
+        const most = HINTS.test(path) ? HINT_BYTES : MAX_OPERATION_BYTES;
+        const body = yield* Effect.promise(() => bodyOf(incoming, most));
+        if (body === null) return answer(outgoing, 413, { error: `a request answered here is ${most} bytes at most` });
         const answered = yield* operate(claims, { method: incoming.method ?? "GET", path, query: new URLSearchParams(search), body });
         if (answered.bytes !== undefined) return void outgoing.writeHead(answered.status, { ...answered.headers, "content-type": "application/octet-stream" }).end(answered.bytes);
         return answer(outgoing, answered.status, answered.json, answered.headers);

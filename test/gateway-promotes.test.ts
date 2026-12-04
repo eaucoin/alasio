@@ -7,7 +7,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { Binder, type MakePod } from "../src/binder/binder.ts";
-import { markTier, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { ACTIVE_ANNOTATION, activeAt, markTier, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import type { Pool } from "../src/binder/names.ts";
 import { type Placement, serveBinder } from "../src/binder/server.ts";
 import { mintToken, type TokenClaims } from "../src/binder/tokens.ts";
@@ -16,6 +16,7 @@ import { seeded } from "../src/gateway/gaps.ts";
 import { promoteToken } from "../src/gateway/names.ts";
 import { makePromotes, PROMOTE_PRESSURE_BELOW_BYTES, type PromoteOutcome, PROMOTES, type Promotes } from "../src/gateway/promotes.ts";
 import type { Sessions } from "../src/gateway/sessions.ts";
+import { OTHER_PODS_REQUEST_BYTES, requestRoomOn } from "../src/gateway/room.ts";
 import { makeTierInputs, SEED_WASTED_SHARE } from "../src/gateway/tiers.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import type { NodeAgents } from "../src/sandbox/node-agents.ts";
@@ -64,6 +65,12 @@ async function environment(): Promise<SessionsEnvironment & { readonly pool: Poo
 interface Restores {
   readonly made: string[];
   readonly onlyOn: (ReadonlySet<string> | undefined)[];
+  /** Whether each place was a promote's, which releases no frozen session for its room. */
+  readonly promotePlaces: boolean[];
+  /** The sessions held for their turns, as a promote holds one, and until when. */
+  readonly heldTurns: (readonly [string, number])[];
+  /** Whether a pod made serves only once the test says so (`serveMade`), as a restore's pod does once it is resumed. */
+  unready: boolean;
   readonly released: string[];
   /** The pods a bind thawed, found frozen. */
   readonly thawed: string[];
@@ -74,7 +81,7 @@ interface Restores {
 }
 
 /** The sessions of `env`'s pool, of the stand-in restores `restores`, on `binder`. */
-function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores: Restores, binder: Binder["Service"]): Pick<Sessions, "place" | "releaseUnclaimed"> {
+function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores: Restores, binder: Binder["Service"]): Pick<Sessions, "place" | "releaseUnclaimed" | "promoting" | "holdTurn"> {
   const restore = (key: string): MakePod => (labels, annotations) =>
     Effect.gen(function*() {
       if (restores.gate) yield* Deferred.await(restores.gate);
@@ -83,14 +90,19 @@ function sessionsOf(env: SessionsEnvironment & { readonly pool: Pool }, restores
       restores.made.push(key);
       const kube = yield* KubeClient;
       const pod = yield* kube.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name, namespace: env.namespace, labels: { ...labels }, annotations: { ...annotations } }, spec: { nodeName: "node-a", containers: [{ name: "bayma", image: "agent" }] } });
-      yield* kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }] } });
+      if (!restores.unready) yield* kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }] } });
       return pod;
     }).pipe(Effect.provide(KubeClient.layer), Effect.orDie);
   return {
-    place: (key, _options, onlyOn) =>
-      Effect.sync((): Placement => (restores.onlyOn.push(onlyOn), { pool: env.pool, make: restore(key), thaw: (pod) => Effect.sync(() => void restores.thawed.push(pod.metadata?.name ?? "")) })),
-    releaseUnclaimed: (pool, key, pod) =>
-      Effect.andThen(Effect.sync(() => void restores.released.push(pod)), binder.release(pool, key, restores.save ? { before: () => restores.save ?? Effect.void } : {}, pod)),
+    place: (key, _options, onlyOn, promote) =>
+      Effect.sync((): Placement => (restores.onlyOn.push(onlyOn), restores.promotePlaces.push(promote ?? false), { pool: env.pool, make: restore(key), thaw: (pod) => Effect.sync(() => void restores.thawed.push(pod.metadata?.name ?? "")) })),
+    // As the gateway's sessions release one: kept where a request of it was stamped since the promote's own bind.
+    releaseUnclaimed: (pool, key, pod, heldAt) =>
+      binder.release(pool, key, { ...(restores.save ? { before: () => restores.save ?? Effect.void } : {}), unless: (lease) => activeAt(lease) !== heldAt }, pod).pipe(
+        Effect.tap((done) => Effect.sync(() => void (done === "released" && restores.released.push(pod)))),
+      ),
+    promoting: (_pool, _key, effect) => effect,
+    holdTurn: (_pool, key, untilMs) => Effect.sync(() => void restores.heldTurns.push([key, untilMs])),
   };
 }
 
@@ -138,17 +150,19 @@ const forking = <A, E>(effect: Effect.Effect<A, E>): Fiber.Fiber<A, E> => {
 /** The promotes of a fresh environment, held `holdMs`, its restores stood in for, its node's memory as `memory` says, and the binder they bind on. */
 async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } = {}) {
   const env = await environment();
-  const restores: Restores = { made: [], onlyOn: [], released: [], thawed: [], gate: null, snapshotted: true, save: null };
+  const restores: Restores = { made: [], onlyOn: [], promotePlaces: [], heldTurns: [], unready: false, released: [], thawed: [], gate: null, snapshotted: true, save: null };
+  /** The namespaces whose pods hold the node's room, as the gateway reads them: the environment's, and those a test adds. */
+  const roomIn = [env.namespace];
   const inputs = makeTierInputs();
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const scope = yield* Scope.make();
     scopes.push(scope);
     const sessions = sessionsOf(env, restores, binder);
-    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs, inputs }).pipe(Scope.provide(scope));
+    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs, inputs, roomNamespaces: Effect.sync(() => [...roomIn]) }).pipe(Scope.provide(scope));
     return { binder, sessions, promotes, scope };
   }), Layer.provideMerge(Binder.layer({ waitMs: 10_000 }), Layer.fresh(KubeClient.layer))));
-  return { env, restores, memory, inputs, ...made };
+  return { env, restores, memory, inputs, roomIn, ...made };
 }
 
 /** The claims of alasio's token of the session `volumeId` of `env`, of no internet, as it hints. */
@@ -198,9 +212,13 @@ test("a promote of a released session restores it, bound by no caller, held to i
     assert.deepEqual(restores.made, []);
     Effect.runSync(Deferred.succeed(restores.gate!, undefined));
     const bound = await turn;
-    // Restored once, by the promote, on the nodes with room alone.
+    // Restored once, by the promote, on the nodes with room alone, as a promote's, which releases no frozen session for its room.
     assert.deepEqual(restores.made, [key]);
     assert.deepEqual(restores.onlyOn.map((nodes) => (nodes ? [...nodes] : null)), [null, ["node-a"], null]);
+    assert.deepEqual(restores.promotePlaces, [false, true, false]);
+    // Held for its turn, none frozen meanwhile, from its own bind's stamp for the promote's hold.
+    const held = Number((await run(readLease(env.pool, key)))?.metadata?.annotations?.[ACTIVE_ANNOTATION]);
+    assert.deepEqual(restores.heldTurns, [[key, held + 1_500]]);
     const lease = await run(readLease(env.pool, key));
     assert.equal(lease?.spec?.holderIdentity, bound.pod);
     // Bound again as the turn's bayma is reached: the same pod, no restore.
@@ -300,26 +318,79 @@ test("a promote runs one at a time of a session, and two restores at once of eve
   assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session": 2, "alasio.gateway.promote.outcome=refused-restores": 1 });
 });
 
-test("a promote is refused, nothing bound, while its node's memory is under pressure, kubelet's soft threshold and a margin, and while its node has no room for a sandbox's request", { timeout: TEST_MS }, async () => {
-  const { env, restores, memory, promotes } = await promotesOf();
+test("a promote is refused, nothing bound, while its node's memory is under pressure, kubelet's soft threshold and a margin, and while its node has no room for a sandbox's request and another's to spare, beside what the promotes' restores under way take, as the pods of alasio's namespaces request it", { timeout: TEST_MS }, async () => {
+  const { env, restores, memory, promotes, roomIn } = await promotesOf();
   await hinted(promotes, env, "5001", "fs-pressed");
   const key = sessionKey("fs-pressed");
   memory.available = PROMOTE_PRESSURE_BELOW_BYTES - 1;
   assert.equal(await outcome(promotes, env, "5001"), "refused-pressure");
-  // The node's 4 GiB requested but for less than a sandbox's request, by pods of any namespace on it; those ended count nothing.
+  // The node's 4 GiB requested, less the 256 MiB counted for pods outside alasio's namespaces, but for less than a sandbox's request
+  // and another's to spare, by pods of any of alasio's namespaces on it; those ended count nothing.
   memory.available = PROMOTE_PRESSURE_BELOW_BYTES;
   const other = await environment();
+  roomIn.push(other.namespace);
   const pod = (name: string, request: string) =>
     run(Effect.flatMap(KubeClient, (kube) => kube.create({ apiVersion: "v1", kind: "Pod", metadata: { name, namespace: other.namespace }, spec: { nodeName: "node-a", containers: [{ name: "c", image: "i", resources: { requests: { memory: request } } }] } })));
-  await pod("taking", `${4 * 1024 - 511}Mi`);
+  await pod("taking", `${4 * 1024 - 256 - 1023}Mi`);
+  // Of a namespace not alasio's, its pods are none the gateway reads, counted within OTHER_PODS_REQUEST_BYTES.
+  const unread = await environment();
+  await run(Effect.flatMap(KubeClient, (kube) => kube.create({ apiVersion: "v1", kind: "Pod", metadata: { name: "unread", namespace: unread.namespace }, spec: { nodeName: "node-a", containers: [{ name: "c", image: "i", resources: { requests: { memory: "1Gi" } } }] } })));
+  assert.equal(await run(Effect.flatMap(KubeClient, (kube) => requestRoomOn(kube, "node-a", [...roomIn]))), 4 * GIB - OTHER_PODS_REQUEST_BYTES - (4 * 1024 - 256 - 1023) * MIB);
   assert.equal(await outcome(promotes, env, "5001"), "refused-room");
   assert.equal(await run(readLease(env.pool, key)), null);
   assert.deepEqual(restores.made, []);
   await run(Effect.flatMap(KubeClient, (kube) => kube.patchPodStatus(other.namespace, "taking", { status: { phase: "Succeeded" } })));
+  // Room for one restore, and a sandbox's request to spare beside it, but not for two: of two promotes at once, the second refused.
+  await pod("leaving", `${4 * 1024 - 256 - 1300}Mi`);
+  await hinted(promotes, env, "5002", "fs-pressed-too");
+  restores.gate = gate();
   const promoted = promoting(promotes, env, "5001");
+  await leaseOnce(env.pool, key, (holder) => holder !== null, "the promote took no Lease once the node had room");
+  assert.equal(await outcome(promotes, env, "5002"), "refused-room");
+  Effect.runSync(Deferred.succeed(restores.gate, undefined));
   await leaseOnce(env.pool, key, (holder) => Boolean(holder), "the promote bound nothing once the node had room");
   assert.deepEqual(restores.made, [key]);
   await Effect.runPromise(Fiber.interrupt(promoted));
+});
+
+test("a promote is refused, nothing restored, while a bind of its pool waits for a pod, or a turn's bind of its session is under way", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes } = await promotesOf();
+  await hinted(promotes, env, "9001", "fs-waited");
+  // A bind of another session of the pool, waiting for a free pod, as there is none.
+  const waiting = forking(binder.bind(env.pool, sessionKey("fs-waiting")));
+  for (const deadline = Date.now() + 5_000; (await Effect.runPromise(binder.waiting(env.pool))) === 0; await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "the bind never waited");
+  assert.equal(await outcome(promotes, env, "9001"), "refused-waiting");
+  await Effect.runPromise(Fiber.interrupt(waiting));
+  // The session's own turn's bind under way, its restore held up: the promote leaves it to it.
+  restores.gate = gate();
+  const key = sessionKey("fs-waited");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const turn = forking(binder.bind(env.pool, key, placement));
+  await leaseOnce(env.pool, key, (holder) => holder !== null, "the turn's bind took no Lease");
+  assert.equal(await outcome(promotes, env, "9001"), "refused-bound");
+  Effect.runSync(Deferred.succeed(restores.gate, undefined));
+  await Effect.runPromise(Fiber.join(turn));
+  assert.deepEqual(restores.made, [key]);
+});
+
+test("a promote whose session a turn's request was stamped on before the promote's own bind came back, as a turn's bind joining it is, is claimed: held, never released at its hold's end, however the Lease read after its bind says it", { timeout: TEST_MS }, async () => {
+  const { env, restores, promotes } = await promotesOf({ holdMs: 1_000 });
+  const key = sessionKey("fs-claimed");
+  await hinted(promotes, env, "9101", "fs-claimed");
+  // Its pod made, held by the promote's bind, but not yet serving, as a restore's is until it is resumed.
+  restores.unready = true;
+  const counted = await added(PROMOTES, async () => {
+    const promoted = promoting(promotes, env, "9101");
+    const lease = await leaseOnce(env.pool, key, (holder) => Boolean(holder), "the promote's bind named no pod");
+    // A turn's request, its bind joining the promote's, stamped by the front before the promote's bind is through.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await run(touchLease(env.pool, key, Date.now()));
+    await run(Effect.flatMap(KubeClient, (kube) => kube.patchPodStatus(env.namespace, lease?.spec?.holderIdentity ?? "", { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }] } })));
+    assert.equal(await Effect.runPromise(Fiber.join(promoted)), "bound");
+  });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound": 1 });
+  assert.deepEqual(restores.released, []);
+  assert.ok((await run(readLease(env.pool, key)))?.spec?.holderIdentity);
 });
 
 test("a promoted session no bind claims within its hold is released, saved as an idle one is, and counted wasted, the tier policy charged it; one with no snapshot is bound by none", { timeout: TEST_MS }, async () => {
@@ -390,7 +461,11 @@ test("a promote of a session bound and frozen thaws it, as a bind of it does, it
     assert.equal(await outcome(promotes, env, "8001"), "refused-bound");
   });
   assert.deepEqual(counted, { "alasio.gateway.promote.outcome=thawed": 1, "alasio.gateway.promote.outcome=refused-bound": 1 });
-  assert.deepEqual([restores.thawed, restores.made.length], [[bound.pod], 1]);
+  assert.deepEqual([restores.thawed, restores.made.length], [[bound.pod, bound.pod], 1]);
   const after = await run(readLease(env.pool, key));
   assert.deepEqual([after?.spec?.holderIdentity, after?.metadata?.annotations?.[TIER_ANNOTATION]], [bound.pod, "T0"]);
+  // Stamped active as it was thawed, and held for its turn, so it is not frozen again before its turn comes.
+  const stamped = activeAt(after!) ?? 0;
+  assert.ok(stamped > (activeAt(lease!) ?? 0), "the thawed session was not stamped active");
+  assert.deepEqual(restores.heldTurns, [[key, stamped + 60_000]]);
 });
