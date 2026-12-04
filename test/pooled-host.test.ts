@@ -339,9 +339,18 @@ test("a turn's reservation binds its conversation's harness ahead, asked again w
  * chat's turn ran in or not, of the chat `chatId`: what the turn's session was asked, in order, and
  * when; when the reservation was asked and made; and the turn's bayma.
  */
-async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessions = false) {
-  const store = await testStore();
+async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessions = false, ran: readonly (readonly [number, number])[] = []) {
+  const schema = newSchema();
+  const store = await testStore({ schema });
   const conversationId = await run(store.upsertConversation({ chatId, user: { id: Number(chatId) } }));
+  // Its prompts that ran before, each started and ended as `ran` says, in minutes before now.
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  for (const [index, [started, ended]] of ran.entries()) {
+    await (await testPool()).query(
+      `insert into ${schema}.prompt_jobs (id, conversation_id, chat_id, message_id, prompt, visible_text, harness, state, started_at, completed_at) values ($1, $2, $3, $4, 'go', 'go', $5, 'completed', $6, $7)`,
+      [`ran-${index}`, conversationId, chatId, `m-${index}`, CODEX_HARNESS, minutesAgo(started), minutesAgo(ended)],
+    );
+  }
   await run(store.setActiveHarness(conversationId, CODEX_HARNESS));
   await run(store.setWorkingDirectory(conversationId, sessionFsWorkspace("fs-abc123")));
   const started: TurnStart[] = [];
@@ -356,7 +365,7 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hintSessio
       const sessions = {
         bindSession: (volumeId: string) => Effect.andThen(Effect.sync(() => void steps.push([`bind ${volumeId}`, Date.now()])), Effect.sleep(300)).pipe(Effect.andThen(Effect.sync(() => void steps.push([`bound ${volumeId}`, Date.now()])))),
         ensureSession: (volumeId: string, held: { readonly binding: string }) => Effect.sync(() => (steps.push([`endpoint ${volumeId} ${held.binding}`, Date.now()]), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })),
-        hint: (volumeId: string, chat: string) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}`, Date.now()])),
+        hint: (volumeId: string, chat: string, gaps: readonly number[]) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}, its gaps ${gaps.join("/")}`, Date.now()])),
       } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead, hintSessions }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
@@ -389,10 +398,12 @@ test("a session conversation's session is bound as its harness is reserved, besi
   assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer session-fs-abc123" } }, notice: null });
 });
 
-test("a Telegram chat's turn in a session tells the gateway which session it ran in, for its promotes, where sessions are promoted; none where they are not, as by default", async () => {
-  const { steps } = await sessionTurn("50", false, true);
-  await eventually("the turn's hint", () => steps.find(([step]) => step === "hint fs-abc123 of 50"), { seen: () => steps.map(([step]) => step) });
-  assert.deepEqual(steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", "hint fs-abc123 of 50"]);
+test("a Telegram chat's turn in a session tells the gateway which session it ran in, and its conversation's idle gaps, binned, for its promotes and its tier policy, where sessions are promoted or frozen; none where they are not, as by default", async () => {
+  // Its prompts before: idle 2 min, then 20 min, then 3 h between them, as the bins of 5, 15 and 30 min, 1, 2, 6 and 24 h count them.
+  const { steps } = await sessionTurn("50", false, true, [[300, 299], [297, 296], [276, 275], [95, 94]]);
+  const hinted = "hint fs-abc123 of 50, its gaps 1/0/1/0/0/1/0/0";
+  await eventually("the turn's hint", () => steps.find(([step]) => step === hinted), { seen: () => steps.map(([step]) => step) });
+  assert.deepEqual(steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hinted]);
   const plain = await sessionTurn("51", false);
   assert.deepEqual(plain.steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
 });

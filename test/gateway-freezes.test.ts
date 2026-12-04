@@ -112,8 +112,8 @@ async function bayma(): Promise<Bayma> {
 
 /**
  * Node agents that freeze and thaw the stand-in `stand`, as `onFreeze` says beside, and save it live, at its generation, in
- * the store, recording what they are asked; no workspace of theirs has a snapshot to restore, and what else they are asked
- * is not asked of them here.
+ * the store, recording what they are asked; no workspace of theirs has a snapshot to restore, their node's memory has room to
+ * spare and holds no image, and what else they are asked is not asked of them here.
  */
 function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> = async () => {}): NodeAgents {
   const given: Partial<NodeAgents> = {
@@ -123,6 +123,9 @@ function agentsOf(stand: Bayma, asked: string[], onFreeze: () => Promise<void> =
     // What is attached on its node is reachable.
     attachments: () => Effect.succeed([]),
     attach: () => Effect.void,
+    // As the tier policy reads its node.
+    memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0, sandboxes: [] }),
+    held: (node) => Effect.succeed({ node, releases: [], cached: [] }),
     checkpoint: (node, request) =>
       Effect.sync(() => {
         asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);

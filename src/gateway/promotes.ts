@@ -5,7 +5,10 @@
  *
  * - The hints. As a turn binds its conversation's session, alasio tells the gateway which
  *   session the chat's turn ran in (`PUT /hints/<environment>/<chat>`, with a caller's token of
- *   the session's key, which names its internet too: 204). The gateway keeps one per chat, the
+ *   the session's key, which names its internet too: 204), and, in its body, where it says any,
+ *   its conversation's idle gaps, counted in bins (`{ gaps }`, ./gaps.ts), which the tier policy
+ *   reads (./tiers.ts): how long each gap between its turns was, binned, and nothing else of them;
+ *   400 for another body. The gateway keeps one per chat, the
  *   last told, HINTS_KEPT at most, the least recently told let go first: in memory alone, holding
  *   no message's content, and forgotten as the gateway starts again, after which each chat's next
  *   turn tells it again. A promote is a head start alone, so one missed costs no more than a turn
@@ -41,7 +44,6 @@
  */
 import { timingSafeEqual } from "node:crypto";
 
-import type { V1Node, V1Pod, V1PodSpec } from "@kubernetes/client-node";
 import { Cause, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
@@ -50,14 +52,16 @@ import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
 import { KubeClient } from "../kube/client.ts";
-import { quantityOf } from "../kube/quantity.ts";
 import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
 import type { NodeAgents } from "../sandbox/node-agents.ts";
 import { sessionKey, volumeIdOfKey } from "../sandbox/names.ts";
 import { meter } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
 import type { Environments } from "./environments.ts";
+import { GAP_BIN_COUNT, isGapCounts } from "./gaps.ts";
+import { requestRoomOn } from "./room.ts";
 import type { NetMode, Sessions } from "./sessions.ts";
+import type { TierInputs } from "./tiers.ts";
 
 /** The count of promotes, by how each came out, as the module says. */
 export const PROMOTES = "alasio.gateway.promotes";
@@ -119,14 +123,6 @@ const PromoteAsked = Schema.Struct({ environment: Schema.String, chat: Schema.St
 /** A chat's id, as Telegram gives it and the intake passes it on: a number, as text. */
 const CHAT = /^-?[0-9]{1,20}$/u;
 
-/** The memory `spec` requests of its node, as the scheduler counts it: its containers', or an init container's more, and its overhead. */
-export const memoryRequestOf = (spec: V1PodSpec | undefined): number => {
-  const of = (containers: readonly { readonly resources?: { readonly requests?: Record<string, unknown> } }[] | undefined) =>
-    (containers ?? []).map(({ resources }) => quantityOf(resources?.requests?.["memory"] ?? "0") || 0);
-  const containers = of(spec?.containers).reduce((sum, bytes) => sum + bytes, 0);
-  return Math.max(containers, ...of(spec?.initContainers)) + (quantityOf(spec?.overhead?.["memory"] ?? "0") || 0);
-};
-
 /** What makePromotes is given, as the module says. */
 export interface PromotesOptions {
   readonly environments: Environments;
@@ -139,6 +135,8 @@ export interface PromotesOptions {
   readonly requestBytes: (mode: NetMode) => number;
   /** How long a promoted session is held: PROMOTE_HOLD_MS unless a test says. */
   readonly holdMs?: number;
+  /** What the tier policy reads of each session, which its conversation's gaps and its promotes' outcomes are told (./tiers.ts): none told unless given. */
+  readonly inputs?: TierInputs | undefined;
 }
 
 /** The gateway's promotes; see makePromotes. */
@@ -153,7 +151,7 @@ export interface Promotes {
 
 /** The gateway's promotes, as the module says, what they run in the background running while the scope lasts. */
 export const makePromotes = Effect.fnUntraced(function*(
-  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS }: PromotesOptions,
+  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs }: PromotesOptions,
 ): Effect.fn.Return<Promotes, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
@@ -174,16 +172,16 @@ export const makePromotes = Effect.fnUntraced(function*(
   const roomOn = (node: string, wanted: number): Effect.Effect<"room" | "pressure" | "full"> =>
     Effect.gen(function*() {
       if ((yield* agents.availableMemory(node)) < PROMOTE_PRESSURE_BELOW_BYTES) return "pressure" as const;
-      const read = (yield* kube.read("v1", "Node", "", node)) as V1Node | null;
-      const allocatable = quantityOf(read?.status?.allocatable?.["memory"] ?? "");
-      if (!Number.isFinite(allocatable)) return "full" as const;
-      const pods = (yield* kube.list("v1", "Pod", "", "", `spec.nodeName=${node}`)) as V1Pod[];
-      const requested = pods.filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed").reduce((sum, { spec }) => sum + memoryRequestOf(spec), 0);
-      return allocatable - requested >= wanted ? ("room" as const) : ("full" as const);
+      const room = yield* requestRoomOn(kube, node);
+      return room !== null && room >= wanted ? ("room" as const) : ("full" as const);
     }).pipe(
       // A node that cannot be asked is taken as having no room, as nothing says it has.
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), "full" as const)),
     );
+
+  /** `outcome` of the promote of `key` of `pool` counted, and told the tier policy, which charges its session's release a wasted promote as often as its promotes are wasted. */
+  const charged = (pool: Pool, key: string, outcome: "bound" | "wasted"): Effect.Effect<PromoteOutcome> =>
+    Effect.andThen(Effect.sync(() => inputs?.promoted(pool.namespace, volumeIdOfKey(key) ?? "", outcome === "wasted")), counted(outcome));
 
   /**
    * Holds the binding of `key` of `pool` to `pod` for its turn's bind, for holdMs, then, where
@@ -196,14 +194,14 @@ export const makePromotes = Effect.fnUntraced(function*(
       const lease = yield* readLease(pool, key);
       if (lease?.spec?.holderIdentity !== pod || lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("gone");
       const stamped = activeAt(lease);
-      if (stamped !== null && (boundAt === null || stamped > boundAt)) return yield* counted("bound");
+      if (stamped !== null && (boundAt === null || stamped > boundAt)) return yield* charged(pool, key, "bound");
       const done = yield* sessions.releaseUnclaimed(pool, key, pod);
       if (done === "unbound" || done === "busy") return yield* counted("gone");
       yield* Effect.logInfo(`released ${key}, promoted ${holdMs / 1000} s ago, which no bind claimed`);
-      return yield* counted("wasted");
+      return yield* charged(pool, key, "wasted");
     }).pipe(
       Effect.provideService(KubeClient, kube),
-      Effect.catch((error) => Effect.andThen(Effect.logWarning(`releasing ${key}, promoted and claimed by no bind, failed: ${error.message}`), counted("wasted"))),
+      Effect.catch((error) => Effect.andThen(Effect.logWarning(`releasing ${key}, promoted and claimed by no bind, failed: ${error.message}`), charged(pool, key, "wasted"))),
     );
 
   const promoted = (environment: string, chat: string): Effect.Effect<PromoteOutcome> =>
@@ -271,17 +269,21 @@ export const makePromotes = Effect.fnUntraced(function*(
 
   const refused = (status: number, error: string): Answer => ({ status, json: { error } });
 
-  const operate = (claims: TokenClaims, { method, path }: Operation): Effect.Effect<Answer> =>
+  const operate = (claims: TokenClaims, { method, path, body }: Operation): Effect.Effect<Answer> =>
     Effect.gen(function*() {
       const asked = /^\/hints\/([^/]+)\/([^/]+)$/u.exec(path);
       if (!asked || method !== "PUT") return refused(404, `there is no ${method} ${path}`);
       const [environment, chat] = [decoded(asked[1] ?? ""), decoded(asked[2] ?? "")];
       // Its own environment's chat alone, as its token names it, of a session's key.
-      if (claims.options?.["environment"] !== environment || (yield* environments.named(environment)) === null) return refused(403, `a hint is of its own environment's chats, not ${environment}'s`);
+      const named = claims.options?.["environment"] === environment ? yield* environments.named(environment) : null;
+      if (named === null) return refused(403, `a hint is of its own environment's chats, not ${environment}'s`);
       const volumeId = volumeIdOfKey(claims.key);
       const mode = claims.options?.["mode"];
       if (!volumeId || (mode !== "none" && mode !== "full")) return refused(400, "a hint is a session's, of its internet, as its token says it");
       if (!CHAT.test(chat)) return refused(400, "a hint is of a chat, by its id");
+      const gaps = gapsOf(body);
+      if (gaps === undefined) return refused(400, `a hint's body is none, or { gaps }, a count for each of ${GAP_BIN_COUNT} bins of a gap`);
+      if (gaps !== null) inputs?.setGaps(named.namespace, volumeId, gaps);
       const slot = `${environment}/${chat}`;
       hints.delete(slot);
       hints.set(slot, { volumeId, mode });
@@ -304,6 +306,18 @@ export const makePromotes = Effect.fnUntraced(function*(
 
   return { operate, promote, promoted };
 });
+
+/** The gaps a hint's body `body` says, as GAP_BINS count them (./gaps.ts): null where it is empty, as it says none; undefined where it is not a hint's body. */
+function gapsOf(body: Uint8Array): readonly number[] | null | undefined {
+  if (body.length === 0) return null;
+  try {
+    const said: unknown = JSON.parse(Buffer.from(body).toString("utf8"));
+    const gaps = typeof said === "object" && said !== null ? (said as Record<string, unknown>)["gaps"] : undefined;
+    return isGapCounts(gaps) ? gaps : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** `segment` of a path, decoded; empty where it is no segment encoded as one is. */
 function decoded(segment: string): string {

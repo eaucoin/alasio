@@ -360,6 +360,7 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     storeFromNodes: nodesAdmittedToStore(config) ? { namespace: NAMESPACE, name: STORE_FROM_NODES_POLICY, storeLabels: selectorLabels("seaweedfs") } : null,
     promote: config.sessions.promote,
     freeze: config.sessions.freeze,
+    frozenHoldMaxSeconds: config.sessions.frozenHoldMax === null ? null : durationSeconds(config.sessions.frozenHoldMax),
   };
 }
 
@@ -392,8 +393,8 @@ export const GATEWAY_USER = `system:serviceaccount:${NAMESPACE}:${GATEWAY}`;
 /**
  * The gateway's identity: its ServiceAccount, the node agents it finds, the branch
  * environments it finds, and the nodes it reads whether a restore's pod may be scheduled onto;
- * where chats' sessions are promoted, every namespace's pods it lists by their node, as it reads
- * whether a node has room for a promote's (src/gateway/promotes.ts); what it may do in each
+ * where chats' sessions are promoted, or idle ones frozen, every namespace's pods it lists by their node, as it reads
+ * whether a node has room for a promote's (src/gateway/promotes.ts), or a bind's (src/gateway/sessions.ts); what it may do in each
  * environment's pools is sandboxPoolObjects'.
  */
 function gatewayIdentity(config: InstallConfig): KubernetesObject[] {
@@ -402,7 +403,7 @@ function gatewayIdentity(config: InstallConfig): KubernetesObject[] {
     apiVersion: "rbac.authorization.k8s.io/v1",
     kind: "ClusterRole",
     metadata: nodes,
-    rules: [{ apiGroups: [""], resources: ["nodes"], verbs: ["get"] }, ...(config.sessions.promote ? [{ apiGroups: [""], resources: ["pods"], verbs: ["list"] }] : [])],
+    rules: [{ apiGroups: [""], resources: ["nodes"], verbs: ["get"] }, ...(config.sessions.promote || config.sessions.freeze ? [{ apiGroups: [""], resources: ["pods"], verbs: ["list"] }] : [])],
   };
   const nodesBinding: V1ClusterRoleBinding = {
     apiVersion: "rbac.authorization.k8s.io/v1",

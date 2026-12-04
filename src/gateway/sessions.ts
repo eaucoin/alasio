@@ -68,41 +68,46 @@
  * as its pod is paused waits for the pause, then finds it thawed at once, as one that came
  * meanwhile, or the Lease moved, has it be; and one that comes once it is frozen binds it
  * again, whatever route the front knew. A bind of it, as a request of it or its promote
- * asks one, thaws it before it serves (place's `thaw`). One frozen that no bind thaws within
- * `releaseAfterMs` of its last request is released as an idle one is, thawed first so its save
- * runs, as one released by its caller, or ending, is; so is one frozen on a node cordoned, as a
- * drain cordons it first, as the gateway next looks at its ending pods (drain), rather than once
- * its time frozen is through, which the drain would wait for. One its agent could not freeze is
- * released as today.
+ * asks one, thaws it before it serves (place's `thaw`). One frozen that no bind thaws is held for
+ * as long as the tier policy says (./tiers.ts), past its last request, never less than
+ * `releaseAfterMs` nor more than `holdMaxMs` where that is given, then released as an idle one is,
+ * thawed first so its save runs, as one released by its caller, or ending, is; so is one frozen on
+ * a node cordoned, as a drain cordons it first, as the gateway next looks at its ending pods
+ * (drain), rather than once its time frozen is through, which the drain would wait for; the oldest
+ * frozen on a node over its budget of what is held ahead, or nearing kubelet's eviction, as each
+ * sweep finds it (budget); and the oldest frozen, as a bind finds no node with room for its pod's
+ * request (room). One its agent could not freeze is released as today.
  *
  * Its metrics: how long each attach and detach took (ATTACH_DURATION, DETACH_DURATION), and
  * each binding released, by why (./releases.ts RELEASES): `idle`, released by its sweep; `asked`, by its
  * caller; `drained`, frozen on a node being drained; `lost`, its pod gone while it was bound;
  * `deleted`, its pod ended by other than the gateway, as a drain ends one, saved first where its bayma holds its stop (./snapshots.ts
- * saveStopping), its workspace detached once its containers stopped (drain). Each of its pool's
- * namespace.
+ * saveStopping), its workspace detached once its containers stopped (drain); `budget` and `room`, frozen and released as the tier
+ * policy says. Each of its pool's namespace. And the tier policy's decisions (./tiers.ts TIER_DECISIONS).
  */
 import { lookup } from "node:dns/promises";
 
-import type { V1Node, V1Pod } from "@kubernetes/client-node";
+import type { V1Node, V1Pod, V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
-import { activeAt, type BindingLease, frozen, heldLeases, markTier, readLease } from "../binder/bindings.ts";
+import { activeAt, type BindingLease, frozen, heldLeases, markTier, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
 import type { Freezes } from "../binder/freezes.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
-import { baymaIdleness, IDLE_POLL_MS, lingered, makeSweep } from "../binder/sweep.ts";
+import { baymaIdleness, IDLE_POLL_MS, type Idleness, lingered, makeSweep } from "../binder/sweep.ts";
 import { bindingToken, type TokenClaims } from "../binder/tokens.ts";
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
-import type { NodeAgentError, NodeAgents } from "../sandbox/node-agents.ts";
+import type { NodeAgentError, NodeAgents, NodeMemoryView } from "../sandbox/node-agents.ts";
 import { isValidVolumeId, sessionKey, volumeIdOfKey } from "../sandbox/names.ts";
 import { type Attributes, meter } from "../telemetry/index.ts";
 import type { Environments } from "./environments.ts";
 import type { GatewaySnapshots as GatewaySnapshotsConfig } from "./names.ts";
 import { killedForMemory, memoryRunOutOf, released } from "./releases.ts";
+import { memoryRequestOf, requestRoomOn } from "./room.ts";
 import { BaymaStatus, makeGatewaySnapshots } from "./snapshots.ts";
+import { counted, type Hold, holdOf, makeTierInputs, overBudget, pressureOf, T3_RESTORE_MS, T4_RESTORE_MS, type TierInputs } from "./tiers.ts";
 
 /** The metrics of the gateway's sessions, as the module says. */
 export const ATTACH_DURATION = "alasio.gateway.attach.duration";
@@ -132,11 +137,14 @@ export type NetMode = "none" | "full";
 export const FREEZES = "alasio.gateway.freezes";
 const freezes = meter.createCounter(FREEZES, { description: "Sessions the gateway froze as they idled, and thawed as they were bound again, by what it did (frozen, thawed)" });
 
-/** How long a frozen session is kept frozen past its last request before it is released as an idle one is, unless the gateway's freezes say. */
-export const FROZEN_RELEASE_AFTER_MS = 30 * 60_000;
-
 /** How long after a session's Lease says it is frozen its gateway waits to freeze it, unless the gateway's freezes say: for every front's watch of the Leases to hear of it. */
 export const FREEZE_SETTLE_MS = 1_000;
+
+/** How long what a node's agent said of its memory is taken as said, for the tier policy: about a sweep's round. */
+const NODE_MEMORY_FRESH_MS = 4_000;
+
+/** How often a frozen session's hold is reckoned again at most, as its node's memory, and so its hold, moves. */
+const HOLD_POLL_MS = 60_000;
 
 /** How long before an idle session may be frozen, at `releaseAfterMs`, it is saved, unless the gateway's freezes say: room for its save to reach the store. */
 export const IDLE_SAVE_LEAD_MS = 60_000;
@@ -146,7 +154,12 @@ export interface SessionsFreeze {
   /** The freezes of the gateway's pods, which its front passes requests by (../binder/freezes.ts): each freeze and thaw runs by them. */
   readonly freezes: Freezes;
   readonly settleMs?: number | undefined;
-  readonly releaseAfterMs?: number | undefined;
+  /** The longest a frozen session is held past its last request, whatever the tier policy says: none unless given. */
+  readonly holdMaxMs?: number | undefined;
+  /** What the gateway keeps of each session for the tier policy (./tiers.ts): its conversation's gaps, and its promotes' outcomes; the seed alone unless given. */
+  readonly inputs?: TierInputs | undefined;
+  /** Where sessions are promoted, how long a promote holds one for its bind (./promotes.ts PROMOTE_HOLD_MS), which the policy charges a wasted promote: none promoted unless given. */
+  readonly promoteHoldMs?: number | undefined;
   /** How long a session's bayma is idle before it is saved, as its freeze waits for: IDLE_SAVE_LEAD_MS before `releaseAfterMs` unless given. */
   readonly idleSaveAfterMs?: number | undefined;
 }
@@ -334,6 +347,8 @@ export const makeSessions = Effect.fnUntraced(function*(
       const restoring = snapshots.restoring(pool, volumeId, mode, {
         attach: (node, pod, binding, env, made) => attachInto(node, pod, binding, made, env),
         detach: (node, pod) => detachOnceGone(pool, node, pod),
+        // Where sessions are frozen, room made first for the pod its restore makes, where no node has any, by the oldest frozen session's release.
+        restoring: freeze ? roomFor(memoryRequestOf((snapshotsConfig?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec)) : undefined,
       }, onlyOn);
       return {
         pool,
@@ -463,6 +478,146 @@ export const makeSessions = Effect.fnUntraced(function*(
   const cordoned = (name: string): Effect.Effect<boolean, KubeApiError> =>
     Effect.map(kube.read("v1", "Node", "", name), (node) => node === null || (node as V1Node).spec?.unschedulable === true);
 
+  /** The tier policy's inputs where none are given: the seed alone. */
+  const seedOnly = makeTierInputs();
+  /** What each node's agent last said of its memory, for the tier policy, and when: asked again once NODE_MEMORY_FRESH_MS have passed. */
+  const viewed = new Map<string, { readonly at: number; readonly view: NodeMemoryView | null }>();
+  /** What `node`'s agent says of its memory, as said within NODE_MEMORY_FRESH_MS; null where it cannot be asked. */
+  const memoryOf = (node: string): Effect.Effect<NodeMemoryView | null> =>
+    Effect.gen(function*() {
+      const now = yield* Clock.currentTimeMillis;
+      const known = viewed.get(node);
+      if (known && now - known.at < NODE_MEMORY_FRESH_MS) return known.view;
+      const view = yield* agents.memory(node).pipe(Effect.catch((error) => Effect.as(Effect.logWarning(`could not read ${node}'s memory for the tier policy: ${error.message}`), null)));
+      viewed.set(node, { at: now, view });
+      return view;
+    });
+
+  /** The wait the next turn of `volumeId` of `namespace`, on `node`, has once it is released: a warm restore's where its node keeps its images, as its agent last said, a cold one's otherwise. */
+  const releasedWaitOf = (node: string, namespace: string, volumeId: string): Effect.Effect<number> =>
+    agents.held(node).pipe(
+      Effect.map(({ cached }) => (cached.some(({ environment, workspace }) => environment === namespace && workspace === volumeId) ? T3_RESTORE_MS : T4_RESTORE_MS)),
+      // Taken as kept, as a release leaves its image on its node: the shorter hold.
+      Effect.orElseSucceed(() => T3_RESTORE_MS),
+    );
+
+  /** The hold of the frozen binding `lease`, its pod `pod`, as the tier policy says it (./tiers.ts), within the floor and the cap, and what it was reckoned of, said. */
+  const holdFor = (lease: BindingLease, pod: V1Pod | null, { inputs = seedOnly, holdMaxMs, promoteHoldMs }: SessionsFreeze): Effect.Effect<Hold & { readonly said: string }> =>
+    Effect.gen(function*() {
+      const namespace = lease.metadata?.namespace ?? "";
+      const volumeId = volumeIdOfKey(lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "") ?? "";
+      const node = pod?.spec?.nodeName ?? "";
+      const view = node ? yield* memoryOf(node) : null;
+      const bytes = view?.sandboxes.find((sandbox) => sandbox.namespace === namespace && sandbox.pod === pod?.metadata?.name)?.bytes ?? memoryRequestOf(pod?.spec);
+      const releasedWaitMs = node ? yield* releasedWaitOf(node, namespace, volumeId) : T4_RESTORE_MS;
+      const gaps = inputs.gapsOf(namespace, volumeId);
+      const pressure = pressureOf(view);
+      const wastedShare = promoteHoldMs === undefined ? null : inputs.wastedShareOf(namespace, volumeId);
+      const hold = holdOf({ bytes, gaps, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 });
+      const holdMs = Math.max(releaseAfterMs, Math.min(hold.holdMs, holdMaxMs ?? Number.POSITIVE_INFINITY));
+      const s = (ms: number) => `${Math.round(ms / 1000)} s`;
+      const said = [
+        `held ${s(holdMs)} idle (break-even ${s(hold.breakEvenMs)}, of least expected cost ${s(hold.expectedMs)}, at least ${s(releaseAfterMs)}${holdMaxMs === undefined ? "" : `, at most ${s(holdMaxMs)}`})`,
+        `its memory ${bytes} bytes on ${node || "no node"}`,
+        view ? `which has ${view.availableBytes} bytes available, a budget of ${view.budgetBytes} bytes, ${view.budgetedBytes} held ahead` : "whose memory is unknown",
+        `pressure ${pressure}`,
+        `its next turn's wait once released ${releasedWaitMs} ms`,
+        `its gaps ${gaps.map((count) => count.toFixed(1)).join("/")}`,
+        wastedShare === null ? "promoting none" : `a promote wasted ${(wastedShare * 100).toFixed(0)} % of the time`,
+      ].join(", ");
+      return { ...hold, holdMs, said };
+    });
+
+  /** The hold each frozen binding was last said to be held for, by its Lease's uid: a hold is logged as it is first reckoned, and again as it changes. */
+  const holdsSaid = new Map<string, number>();
+  /**
+   * Whether the frozen binding `lease`, its pod `pod`, is idle at `now` past its hold, as the tier policy says it, each
+   * decision logged and counted; where not, asked again once its hold is through, or HOLD_POLL_MS from now, as its node's
+   * memory moves.
+   */
+  const frozenIdleness = (lease: BindingLease, pod: V1Pod | null, now: number, policy: SessionsFreeze): Effect.Effect<Idleness> =>
+    Effect.gen(function*() {
+      const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
+      const uid = lease.metadata?.uid ?? "";
+      const hold = yield* holdFor(lease, pod, policy);
+      const idle = lingered(0, lease, pod, now, { releaseAfterMs: hold.holdMs, idlePollMs });
+      if (idle.idle) {
+        holdsSaid.delete(uid);
+        counted({ tier: "T1", decision: "release" });
+        yield* Effect.logInfo(`releasing ${key}, frozen past its hold: ${hold.said}`);
+        return idle;
+      }
+      // Said again only as it moves by a tenth or more.
+      const said = holdsSaid.get(uid);
+      if (said === undefined || Math.abs(said - hold.holdMs) >= said / 10) {
+        holdsSaid.set(uid, hold.holdMs);
+        counted({ tier: "T1", decision: "hold" });
+        yield* Effect.logInfo(`holding ${key} frozen: ${hold.said}`);
+      }
+      return { idle: false, askAt: Math.min(idle.askAt, now + HOLD_POLL_MS) };
+    });
+
+  /** The frozen bindings of the gateway's pools, not being released, with their pods, by their pods' node. */
+  const frozenByNode = Effect.gen(function*() {
+    const byNode = new Map<string, { readonly pool: Pool; readonly key: string; readonly lease: BindingLease; readonly name: string }[]>();
+    for (const pool of yield* pools) {
+      for (const lease of yield* Effect.provideService(heldLeases(pool), KubeClient, kube)) {
+        const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
+        const name = lease.spec?.holderIdentity ?? "";
+        if (!frozen(lease) || !volumeIdOfKey(key) || lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) continue;
+        const pod = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
+        const node = pod?.spec?.nodeName;
+        if (!node || pod.metadata?.deletionTimestamp !== undefined) continue;
+        byNode.set(node, [...(byNode.get(node) ?? []), { pool, key, lease, name }]);
+      }
+    }
+    return byNode;
+  });
+
+  /** Releases `parked`'s oldest, by its last request, for `why`, said: `budget`, as its node is over its budget; `room`, for a bind's room. Its key, where it was released. */
+  const releaseOldest = (parked: readonly { readonly pool: Pool; readonly key: string; readonly lease: BindingLease; readonly name: string }[], why: "budget" | "room", said: string): Effect.Effect<string | null> =>
+    Effect.gen(function*() {
+      const [oldest] = parked.toSorted((a, b) => (activeAt(a.lease) ?? 0) - (activeAt(b.lease) ?? 0));
+      if (!oldest) return null;
+      counted({ tier: "T1", decision: why });
+      yield* Effect.logInfo(`releasing ${oldest.key}, the oldest frozen session, ${said}`);
+      const done = yield* binder.release(oldest.pool, oldest.key, savedThenEnded(oldest.pool, volumeIdOfKey(oldest.key) ?? "", released(oldest.pool, why)), oldest.name).pipe(
+        Effect.catch((error) => Effect.as(Effect.logWarning(`releasing ${oldest.key}, frozen, for ${why === "budget" ? "its node's budget" : "a bind's room"} failed: ${error.message}`), "busy" as const)),
+      );
+      return done === "released" ? oldest.key : null;
+    });
+
+  /**
+   * Releases, of each node over its budget of what is held ahead, or with less available than the policy's trigger (./tiers.ts
+   * overBudget), its oldest frozen session, one a node at a time, as each sweep finds it: which keys.
+   */
+  const keepBudgets: Effect.Effect<readonly string[], KubeApiError> = Effect.gen(function*() {
+    const releasedKeys: string[] = [];
+    for (const [node, parked] of yield* frozenByNode) {
+      const view = yield* memoryOf(node);
+      if (view === null || !overBudget(view)) continue;
+      // Read again at the next round, once this release has given its memory back.
+      viewed.delete(node);
+      const key = yield* releaseOldest(parked, "budget", `as ${node} is over its budget: ${view.availableBytes} bytes available, a budget of ${view.budgetBytes} bytes, ${view.budgetedBytes} held ahead`);
+      if (key) releasedKeys.push(key);
+    }
+    return releasedKeys;
+  });
+
+  /**
+   * Where no node the gateway restores on has room for a pod requesting `wanted` bytes, as the scheduler counts it, the oldest
+   * frozen session released first, of those on such nodes, so the bind's pod finds room once its pod is gone. A node whose
+   * room is unknown is taken as having room.
+   */
+  const roomFor = (wanted: number): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      const { nodes } = yield* agents.releaseNodes;
+      const rooms = yield* Effect.forEach(nodes, (node) => requestRoomOn(kube, node).pipe(Effect.orElseSucceed(() => null)), { concurrency: "unbounded" });
+      if (nodes.length === 0 || rooms.some((room) => room === null || room >= wanted)) return;
+      const parked = [...(yield* frozenByNode)].filter(([node]) => nodes.includes(node)).flatMap(([, each]) => each);
+      yield* releaseOldest(parked, "room", `as a bind finds no node with room for its pod's ${wanted} bytes: ${nodes.map((node, index) => `${node} has ${rooms[index]}`).join(", ")}`);
+    }).pipe(Effect.catch((error) => Effect.logWarning(`could not make room for a bind: ${error.message}`)));
+
   const idle = baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey });
 
   // The idle release is the sweep's alone, on asks of its own, which the look at bound pods' asks, however seldom, never
@@ -471,11 +626,11 @@ export const makeSessions = Effect.fnUntraced(function*(
   // that went on in it (its last exec, or request), where releaseAfterMs is 2 * idlePollMs + SWEEP_MS (35 s) or more; within
   // 2 * idlePollMs + 2 * SWEEP_MS (40 s) where it is less, as a bayma asked just before its exec ended is asked again
   // idlePollMs later, at the first sweep after, up to SWEEP_MS later still; each bound plus a sweep's own time.
-  const sweep = yield* makeSweep({
+  const swept = yield* makeSweep({
     pools,
     parkedPollMs: idlePollMs,
     // A frozen one's bayma is not asked, as it answers nothing frozen: idle since its last request.
-    idleness: (lease, pod, now) => (frozen(lease) ? Effect.succeed(lingered(0, lease, pod, now, { releaseAfterMs: freeze?.releaseAfterMs ?? FROZEN_RELEASE_AFTER_MS, idlePollMs })) : idle(lease, pod, now)),
+    idleness: (lease, pod, now) => (freeze && frozen(lease) ? frozenIdleness(lease, pod, now, freeze) : idle(lease, pod, now)),
     // Frozen rather than released, where its gateway freezes sessions and its last save is durable; one frozen already, idle
     // past its time frozen, released.
     ...(freeze
@@ -483,17 +638,23 @@ export const makeSessions = Effect.fnUntraced(function*(
         park: (pool: Pool, key: string, lease: BindingLease, pod: V1Pod | null) =>
           Effect.gen(function*() {
             if (frozen(lease) || !pod) return false;
+            /** Released as today, its decision logged and counted, for `why`. */
+            const releasing = (why: string) => Effect.as(Effect.andThen(Effect.sync(() => counted({ tier: "T0", decision: "release" })), Effect.logInfo(`releasing ${key}, idle for its wait, rather than freezing it, as ${why}`)), false);
             // What its bayma says as its freeze begins, which it is to say still just before its pause: one that cannot be
             // asked released as today; one busy again kept, and asked again.
             const idle = yield* statusOf(lease, pod);
-            if (idle === null) return false;
+            if (idle === null) return yield* releasing("its bayma does not answer");
             if (idle.execsRunning > 0 || idle.execsQueued > 0 || idle.idleSinceMs === null) return true;
             // Frozen only once its last save that reached the store holds it as it is now, its save as it idles waited for;
             // released as today where none does, and on a node being drained.
             const durable = snapshots.durableNow(pool, volumeIdOfKey(key) ?? "", idle);
-            if (durable === "unsaved" || (yield* cordoned(pod.spec?.nodeName ?? ""))) return false;
+            if (durable === "unsaved") return yield* releasing("no save of it in the store holds it as it is");
+            if (yield* cordoned(pod.spec?.nodeName ?? "")) return yield* releasing(`its node ${pod.spec?.nodeName ?? ""} is cordoned, or gone`);
             if (durable === "saving") return true;
-            return (yield* frozenNow(pool, key, lease, pod, idle, freeze)) !== "failed";
+            const outcome = yield* frozenNow(pool, key, lease, pod, idle, freeze);
+            if (outcome === "frozen") counted({ tier: "T0", decision: "freeze" });
+            if (outcome === "failed") return yield* releasing("its node's agent could not freeze it");
+            return true;
           }).pipe(Effect.catch((error) => Effect.as(Effect.logWarning(`freezing ${key} failed: ${error.message}`), true))),
       }
       : {}),
@@ -506,6 +667,8 @@ export const makeSessions = Effect.fnUntraced(function*(
         ),
       ),
   });
+  // And, where sessions are frozen, each node's budget of what is held ahead kept.
+  const sweep: Effect.Effect<readonly string[], KubeApiError> = freeze ? Effect.flatMap(swept, (idleKeys) => Effect.map(keepBudgets, (budgetKeys) => [...idleKeys, ...budgetKeys])) : swept;
 
   /**
    * The bound pods ending though the gateway did not end them whose release runs, or has run, by

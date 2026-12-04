@@ -523,6 +523,8 @@ export class Store extends Context.Service<Store, {
   /** Queues a prompt: the job queued, or the one already queued for its message. */
   readonly enqueuePromptJob: (job: NewPromptJob) => Stored<PromptJob>;
   readonly hasOpenPromptJobs: (conversationId: string) => Stored<boolean>;
+  /** The conversation's idle gaps, the latest `latest` at most, in milliseconds, from each prompt's end to the next one's start (../gateway/gaps.ts). */
+  readonly conversationGaps: (conversationId: string, latest: number) => Stored<readonly number[]>;
   /** Whether the conversation has prompt jobs to run. */
   readonly hasPendingPromptJobs: (conversationId: string) => Stored<boolean>;
   readonly getPromptJob: (id: string) => Stored<PromptJob | null>;
@@ -820,6 +822,7 @@ const makeStore = Effect.fnUntraced(function*({
 
     enqueuePromptJob: (job) => fenced((on) => on.promptJobs.enqueue(job)),
     hasOpenPromptJobs: (conversationId) => promptJobs.hasOpenJobs(conversationId),
+    conversationGaps: (conversationId, latest) => promptJobs.idleGaps(conversationId, latest),
     hasPendingPromptJobs: (conversationId) => promptJobs.hasPendingJobs(conversationId),
     getPromptJob: (id) => promptJobs.get(id),
     claimNextPromptJob: (conversationId) => fenced((on) => on.promptJobs.claimNext(conversationId)),
