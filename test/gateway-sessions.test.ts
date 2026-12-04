@@ -14,6 +14,7 @@ import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
 import { type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
@@ -80,13 +81,14 @@ const BAYMA_SPEC = {
   volumes: [{ name: "attach", hostPath: { path: "/var/lib/alasio/attach", type: "DirectoryOrCreate" } }],
 };
 
-/** A stand-in for bayma's /status, answering what `status` says now, and the bearers it was asked with. */
+/** A stand-in for bayma's /status, answering what `status` says now, its state generation 1 where it says none, and the bearers it was asked with. */
 async function bayma(): Promise<{ port: number; status: { execsRunning: number; execsQueued: number; idleSinceMs: number | null }; asked: string[]; close: () => void }> {
   const asked: string[] = [];
   const stand = { status: { execsRunning: 0, execsQueued: 0, idleSinceMs: 0 as number | null } };
   const server = createServer((incoming, outgoing) => {
     asked.push(String(incoming.headers.authorization));
-    outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(stand.status));
+    // Its state generation, as bayma's of 0.14 says it, unless the test says another.
+    outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ generation: 1, ...stand.status }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -463,7 +465,7 @@ test("where idle sessions are frozen and the last save is durable, one idle for 
   const recorded = agents();
   try {
     const saved: string[] = [];
-    const freeze = { saved: (_pool: Pool, key: string) => Effect.sync(() => (saved.push(key), true)), settleMs: 50, releaseAfterMs: 1_500 };
+    const freeze = { saved: (_pool: Pool, key: string) => Effect.sync(() => (saved.push(key), true)), freezes: makeFreezes(), settleMs: 50, releaseAfterMs: 1_500 };
     const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, recorded.agents);
     const key = sessionKey("fs-frozen");
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -504,9 +506,9 @@ test("an idle session whose last save is not durable, or of a gateway that freez
   const recorded = agents();
   try {
     const cases = [
-      ["fs-unsaved", { saved: () => Effect.succeed(false), settleMs: 50 }, recorded.agents],
+      ["fs-unsaved", { saved: () => Effect.succeed(false), freezes: makeFreezes(), settleMs: 50 }, recorded.agents],
       ["fs-unfrozen", undefined, recorded.agents],
-      ["fs-refused", { saved: () => Effect.succeed(true), settleMs: 50 }, { ...recorded.agents, freeze: (node: string) => Effect.fail(new NodeAgentError({ node, call: "freeze", status: 409, reason: "its container is paused, not running" })) }],
+      ["fs-refused", { saved: () => Effect.succeed(true), freezes: makeFreezes(), settleMs: 50 }, { ...recorded.agents, freeze: (node: string) => Effect.fail(new NodeAgentError({ node, call: "freeze", status: 409, reason: "its container is paused, not running" })) }],
     ] as const;
     for (const [workspace, freeze, nodeAgents] of cases) {
       const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, ...(freeze ? { freeze } : {}) }, nodeAgents);
