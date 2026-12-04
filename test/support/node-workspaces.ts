@@ -18,7 +18,7 @@ import { makeJuicefs } from "../../src/node-agent/juicefs.ts";
 import { RunscError } from "../../src/node-agent/runsc.ts";
 import { makeWorkspaces } from "../../src/node-agent/workspaces.ts";
 
-export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0 }: { readonly quotaHeldWithinMs?: number; readonly orphanGraceMs?: number } = {}) {
+export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0, cloneWithinMs }: { readonly quotaHeldWithinMs?: number; readonly orphanGraceMs?: number; readonly cloneWithinMs?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-workspaces-"));
   const workspacesRoot = join(root, "workspaces");
   const attachRoot = join(root, "attach");
@@ -81,6 +81,8 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0 }:
     'path="$5"; file="' + quotaDir + '/$(echo "$path" | tr / _)"',
     'if [ "$2" = delete ]; then rm -f "$file"; exit; fi',
     'if [ "$2" = set ]; then echo "$7" > "$file"; fi',
+    // A check, with repair or without, held until let go, as the test says: as one of a large tree, or a slow meta engine.
+    `if [ "$2" = check ]; then while [ -f ${join(root, "check-holds")} ]; do sleep 0.05; done; fi`,
     // A check failing, its meta engine not answering, while the test says so.
     `if [ "$2" = check ] && [ -f ${join(root, "check-fails")} ]; then echo "<FATAL>: the meta engine does not answer" >&2; exit 1; fi`,
     // A check without repair finds the quota off as many times as the test says, as JuiceFS says it.
@@ -111,6 +113,7 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0 }:
     },
     quotaHeldWithinMs,
     orphanGraceMs,
+    ...(cloneWithinMs === undefined ? {} : { cloneWithinMs }),
     juicefs: makeJuicefs({ metaUrl: "redis://:the%20password@valkey.alasio.svc:6379/1", juicefs }),
     runsc: {
       container: (id) =>
@@ -143,6 +146,8 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0 }:
   };
   /** Has the next `count` checks of a quota, without repair, find it off. */
   const inconsistentChecks = (count: number) => writeFileSync(join(root, "inconsistent"), `${count}\n`);
+  /** Has every check of a quota held until let go, or none. */
+  const checksHold = (hold: boolean) => (hold ? writeFileSync(join(root, "check-holds"), "") : rmSync(join(root, "check-holds"), { force: true }));
   /** Has every check of a quota fail, or none. */
   const checksFail = (fail: boolean) => (fail ? writeFileSync(join(root, "check-fails"), "") : rmSync(join(root, "check-fails"), { force: true }));
   const files = (workspace: string) => {
@@ -155,7 +160,7 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0 }:
   const pod = (name: string, namespace = "main") => mkdirSync(join(attachRoot, namespace, name), { recursive: true });
   /** What JuiceFS's command was run with, a call a line. */
   const juicefsCalls = () => (existsSync(join(root, "juicefs.log")) ? readFileSync(join(root, "juicefs.log"), "utf8").trim().split("\n") : []);
-  return { root, workspacesRoot, attachRoot, mounts, stuck, busy, ran, tokenAtMount, running, annotations, execs, hooks, runscFails, storage, unreachable, unheld, looks, workspaces, files, pod, juicefsCalls, inconsistentChecks, checksFail, clones, ownMounts, unmounts, done: () => {
+  return { root, workspacesRoot, attachRoot, mounts, stuck, busy, ran, tokenAtMount, running, annotations, execs, hooks, runscFails, storage, unreachable, unheld, looks, workspaces, files, pod, juicefsCalls, inconsistentChecks, checksFail, checksHold, clones, ownMounts, unmounts, done: () => {
     Effect.runSync(Scope.close(scope, Exit.void));
     rmSync(root, { recursive: true, force: true });
   } };
