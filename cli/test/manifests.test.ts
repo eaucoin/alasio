@@ -2359,7 +2359,7 @@ describe("the webhook intake", () => {
     ]);
   });
 
-  test("where chats' sessions are promoted, reaches the sandbox gateway's port alone beside the log, with a token that promotes alone, the gateway taking it there and told to promote, listing pods by node, and main's alasio telling it its chats' sessions; none of it by default", () => {
+  test("where chats' sessions are promoted, reaches the sandbox gateway's port alone beside the log, with a token that promotes alone, which the stack's setup is told to write, the gateway taking it there and told to promote, listing no pod of any namespace but alasio's, and main's alasio telling it its chats' sessions, no gaps unless sessions are frozen; none of it by default", () => {
     const flowOf = (objects: readonly KubernetesObject[]) => {
       const policies = all<NetworkPolicyObject>(objects, "NetworkPolicy");
       const pod = (name: string) => ({ namespace: "alasio", namespaceLabels: { "kubernetes.io/metadata.name": "alasio" }, labels: one<V1Deployment>(objects, "Deployment", name).spec?.template.metadata?.labels ?? {} });
@@ -2374,7 +2374,9 @@ describe("the webhook intake", () => {
         webhook: [webhook["PROMOTE_URL"], webhook["PROMOTE_TOKEN"]],
         promote: config.promote,
         pods: one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-nodes").rules?.map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`),
-        hints: variables("alasio")["ALASIO_GATEWAY_HINTS"],
+        hints: [variables("alasio")["ALASIO_GATEWAY_HINTS"], variables("alasio")["ALASIO_GATEWAY_HINT_GAPS"]],
+        setup: one<V1Job>(objects, "Job", "alasio-neon-setup").spec?.template.spec?.containers[0]?.env?.find(({ name }) => name === "SESSIONS_PROMOTE")?.value,
+        optional: (container(one<V1Deployment>(objects, "Deployment", "alasio-webhook")).env ?? []).find(({ name }) => name === "PROMOTE_TOKEN")?.valueFrom?.secretKeyRef?.optional,
       };
     };
     assert.deepEqual(flowOf(install({ sessions: { promote: true } })), {
@@ -2382,22 +2384,35 @@ describe("the webhook intake", () => {
       reached: [53, 53, 9092, 8080],
       webhook: ["http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", "alasio-webhook-promote/token"],
       promote: true,
-      pods: ["nodes:get", "pods:list"],
-      hints: "1",
+      pods: ["nodes:get"],
+      hints: ["1", undefined],
+      setup: "1",
+      optional: true,
     });
-    assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: undefined });
+    assert.deepEqual(flowOf(install()), { admitted: false, reached: [53, 53, 9092], webhook: [undefined, undefined], promote: false, pods: ["nodes:get"], hints: [undefined, undefined], setup: undefined, optional: undefined });
   });
 
-  test("where idle sessions are frozen, the gateway is told to freeze them, holding one frozen for as long as its tier policy says, no longer than frozenHoldMax where that is given, listing pods by node for a bind's room, main's alasio telling it its chats' sessions and their gaps, and the node agents reach containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen by default", () => {
+  test("where idle sessions are frozen, the gateway is told to freeze them, holding one frozen for as long as its tier policy says, no longer than frozenHoldMax, an hour unless given, listing no pod of any namespace but alasio's for a pod's room, main's alasio telling it its chats' sessions and their gaps, and the node agents told to freeze, given the Leases of its sessions' namespaces alone to read, reaching containerd's socket under the node's /run, which they mount, its mounts after they start theirs too; none frozen, no Lease read, by default", () => {
     const freezeOf = (objects: readonly KubernetesObject[]) => {
       const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}") as { readonly freeze?: boolean; readonly frozenHoldMaxSeconds?: number | null };
-      const hints = (container(one<V1Deployment>(objects, "Deployment", "alasio")).env ?? []).find(({ name }) => name === "ALASIO_GATEWAY_HINTS")?.value;
+      const variable = (name: string) => (container(one<V1Deployment>(objects, "Deployment", "alasio")).env ?? []).find((each) => each.name === name)?.value;
       const pods = one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-nodes").rules?.map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`);
-      return { freeze: config.freeze, holdMax: config.frozenHoldMaxSeconds, hints, pods };
+      const agentVariable = (one<V1DaemonSet>(objects, "DaemonSet", "alasio-node-agent").spec?.template.spec?.containers[0]?.env ?? []).find(({ name }) => name === "ALASIO_NODE_AGENT_FREEZES")?.value;
+      const leases = all<V1Role>(objects, "Role").filter(({ metadata }) => metadata?.name === "alasio-node-agent").map(({ metadata, rules }) =>
+        `${metadata?.namespace}: ${(rules ?? []).map(({ resources, verbs }) => `${resources?.join(",")}:${verbs.join(",")}`).join(" ")}`
+      ).toSorted();
+      return { freeze: config.freeze, holdMax: config.frozenHoldMaxSeconds, hints: [variable("ALASIO_GATEWAY_HINTS"), variable("ALASIO_GATEWAY_HINT_GAPS")], pods, agent: agentVariable, leases };
     };
-    assert.deepEqual(freezeOf(install({ sessions: { freeze: true } })), { freeze: true, holdMax: null, hints: "1", pods: ["nodes:get", "pods:list"] });
-    assert.deepEqual(freezeOf(install({ sessions: { freeze: true, frozenHoldMax: "2h" } })), { freeze: true, holdMax: 7_200, hints: "1", pods: ["nodes:get", "pods:list"] });
-    assert.deepEqual(freezeOf(install()), { freeze: false, holdMax: null, hints: undefined, pods: ["nodes:get"] });
+    const roles = (sessions: string) => ["alasio: pods:get,list,watch", `alasio-sessions: pods:get,list,watch${sessions}`].toSorted();
+    assert.deepEqual(freezeOf(install({ sessions: { freeze: true } })), { freeze: true, holdMax: 3_600, hints: ["1", "1"], pods: ["nodes:get"], agent: "true", leases: roles(" leases:list") });
+    assert.deepEqual(freezeOf(install({ sessions: { freeze: true, frozenHoldMax: "2h" } })), { freeze: true, holdMax: 7_200, hints: ["1", "1"], pods: ["nodes:get"], agent: "true", leases: roles(" leases:list") });
+    assert.deepEqual(freezeOf(install({ sessions: { freeze: true, frozenHoldMax: null } })).holdMax, null);
+    assert.deepEqual(freezeOf(install()), { freeze: false, holdMax: 3_600, hints: [undefined, undefined], pods: ["nodes:get"], agent: undefined, leases: roles("") });
+    // A branch's sessions' namespace's Role alike.
+    const branchRoles = (config: Record<string, unknown>) =>
+      branchObjects(configOf(config), "feature", BASELINE).filter((object): object is V1Role => object.kind === "Role" && object.metadata?.name === "alasio-node-agent").map(({ metadata, rules }) => `${metadata?.namespace}: ${(rules ?? []).flatMap(({ resources }) => resources ?? []).join(",")}`).toSorted();
+    assert.deepEqual(branchRoles({ sessions: { freeze: true } }), ["alasio-branch-feature-sessions: pods,leases", "alasio-branch-feature: pods"]);
+    assert.deepEqual(branchRoles({}), ["alasio-branch-feature-sessions: pods", "alasio-branch-feature: pods"]);
     assert.throws(() => install({ sessions: { freeze: true, frozenHoldMax: "soon" } }), /must be a duration such as 2h/u);
     const agent = one<V1DaemonSet>(install({ sessions: { freeze: true } }), "DaemonSet", "alasio-node-agent").spec?.template.spec;
     const run = agent?.volumes?.find(({ hostPath }) => hostPath?.path === "/run");
@@ -2735,7 +2750,7 @@ describe("node agents", () => {
     const readers = all<V1Role>(objects, "Role").filter(({ metadata }) => metadata?.name === "alasio-node-agent");
     assert.deepEqual(
       readers.map(({ metadata, rules }) => [metadata?.namespace, rules]),
-      ["alasio", "alasio-sessions"].map((namespace) => [namespace, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }]]),
+      ["alasio", "alasio-sessions"].map((namespace) => [namespace, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]]),
     );
     const reading = all<V1RoleBinding>(objects, "RoleBinding").filter(({ metadata }) => metadata?.name === "alasio-node-agent");
     assert.deepEqual(reading.map(({ subjects, roleRef }) => [subjects, roleRef]), readers.map(() => [[{ kind: "ServiceAccount", name: "alasio-node-agent", namespace: "alasio" }], { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "alasio-node-agent" }]));
@@ -3147,12 +3162,12 @@ describe("branch environments", () => {
       ["alasio-branch-try-sessions", "alasio-receiver"],
       // main's sandbox gateway, which binds in its harness pools.
       ["alasio-branch-try", "alasio-sandbox-gateway-harnesses"],
-      // main's node agents, which watch the pods of the namespaces they attach into, its harness pools' and its sessions', and list their bindings' Leases.
+      // main's node agents, which watch the pods of the namespaces they attach into, its harness pools' and its sessions'.
       ["alasio-branch-try", "alasio-node-agent"],
       ["alasio-branch-try-sessions", "alasio-node-agent"],
     ]);
     for (const namespace of ["alasio-branch-try", "alasio-branch-try-sessions"]) {
-      assert.deepEqual(of<V1Role>("Role", "alasio-node-agent", namespace).rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }]);
+      assert.deepEqual(of<V1Role>("Role", "alasio-node-agent", namespace).rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]);
       assert.deepEqual(of<V1RoleBinding>("RoleBinding", "alasio-node-agent", namespace).subjects, [{ kind: "ServiceAccount", name: "alasio-node-agent", namespace: "alasio" }]);
     }
     assert.deepEqual(of<V1Role>("Role", "alasio", "alasio-branch-try").rules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "patch"] }, { apiGroups: [""], resources: ["configmaps"], resourceNames: ["alasio-started"], verbs: ["get", "patch"] }]);
@@ -4132,7 +4147,7 @@ describe("the sandbox service", () => {
       promote: false,
       // No idle session frozen, as by default, nor a cap on how long one is.
       freeze: false,
-      frozenHoldMaxSeconds: null,
+      frozenHoldMaxSeconds: 3_600,
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

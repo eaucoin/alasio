@@ -94,7 +94,8 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
               ...(config.sessions.promote
                 ? [
                   { name: "PROMOTE_URL", value: `http://${GATEWAY}.${NAMESPACE}.svc.cluster.local:${GATEWAY_PORT}` },
-                  { name: "PROMOTE_TOKEN", valueFrom: { secretKeyRef: { name: PROMOTE_SECRET, key: "token" } } },
+                  // Optional, as the stack's setup writes it after: an intake without it promotes nothing, and takes Telegram's updates all the same.
+                  { name: "PROMOTE_TOKEN", valueFrom: { secretKeyRef: { name: PROMOTE_SECRET, key: "token", optional: true } } },
                 ]
                 : []),
             ],

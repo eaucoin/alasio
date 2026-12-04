@@ -108,7 +108,8 @@ test("the setup's configuration comes from the environment, checked", () => {
 
 test("the stack's secrets are made once, and every service's rendered from them on each run", async () => {
   const kube = fakeKube();
-  const config = setupConfig(ENV);
+  // Chats' sessions promoted, so the webhook intake's token for it is written too.
+  const config = setupConfig({ ...ENV, SESSIONS_PROMOTE: "1" });
   await setupKube({ kube, config, log: () => {} });
   const names = secretNames("q");
   // Every Secret's name, each log principal's among them.
@@ -307,6 +308,10 @@ test("the stack's secrets are made once, and every service's rendered from them 
 
   // A second run keeps every secret and the key, and rewrites what derives from them.
   await setupKube({ kube, config, log: () => {} });
+  // Where chats' sessions are not promoted, as by default, the webhook intake is given no token for it.
+  const unpromoted = fakeKube();
+  await setupKube({ kube: unpromoted, config: setupConfig(ENV), log: () => {} });
+  assert.deepEqual([...unpromoted.secrets.keys()].sort(), every.filter((name) => name !== names.webhookPromote).sort());
   assert.deepEqual(JSON.parse(value(kube, names.root, "secrets.json")), root);
   assert.equal(value(kube, names.root, "auth_public_key.pem"), publicKey);
   assert.equal(kube.writes.filter(([verb]) => verb === "replace").length, every.length);

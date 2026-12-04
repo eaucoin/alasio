@@ -110,10 +110,12 @@ export interface PooledHostOptions {
   readonly bindSessionAhead?: boolean | undefined;
   /** Whether each Telegram chat's turn tells the gateway which session it ran in, for its promotes (hinted): not unless given. */
   readonly hintSessions?: boolean | undefined;
+  /** Whether its hints carry its conversation's idle gaps, for the gateway's tier policy's decision log, where sessions are frozen (hinted): not unless given. */
+  readonly hintGaps?: boolean | undefined;
 }
 
 /** The host of each conversation, bound in its harness's pool, as the module says. */
-export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, written = () => {}, bindSessionAhead = false, hintSessions = false }: PooledHostOptions): Layer.Layer<HarnessHost, never, Store | CodexLoginFreshness> =>
+export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, written = () => {}, bindSessionAhead = false, hintSessions = false, hintGaps = false }: PooledHostOptions): Layer.Layer<HarnessHost, never, Store | CodexLoginFreshness> =>
   Layer.effect(
     HarnessHost,
     Effect.gen(function*() {
@@ -258,14 +260,16 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
       /**
        * Tells the gateway, in the background, which session the turn `start` runs in, where it is a Telegram chat's turn in a
        * session, so the gateway promotes that session as the chat's next message comes (../gateway/promotes.ts): only a
-       * Telegram conversation has a chat the webhook intake names; and its conversation's latest GAPS_TOLD idle gaps, binned,
-       * which its tier policy logs with its decisions (../gateway/tiers.ts), kept for the decision log, from which a learned
-       * policy may later be fitted; no hold depends on them. What fails of it is logged: a promote is a head start alone.
+       * Telegram conversation has a chat the webhook intake names; and, where sessions are frozen (`hintGaps`), its
+       * conversation's latest GAPS_TOLD idle gaps, binned, which its tier policy logs with its decisions (../gateway/tiers.ts),
+       * kept for the decision log, from which a learned policy may later be fitted; no hold depends on them. Where none are, no
+       * gap is read nor told, as nothing logs them. What fails of it is logged: a promote is a head start alone.
        */
       const hinted = (start: TurnRequest): Effect.Effect<void> => {
         const workspace = parseWorkspace(start.workingDirectory);
         if (!hintSessions || !sandboxes || workspace?.kind !== "sessionfs" || !start.conversationId.startsWith(TELEGRAM_CONVERSATION)) return Effect.void;
-        const told = Effect.flatMap(store.conversationGaps(start.conversationId, GAPS_TOLD), (gaps) => sandboxes.hint(workspace.volumeId, start.chatId, gapCounts(gaps)));
+        const gaps = hintGaps ? Effect.map(store.conversationGaps(start.conversationId, GAPS_TOLD), gapCounts) : Effect.succeed(null);
+        const told = Effect.flatMap(gaps, (counts) => sandboxes.hint(workspace.volumeId, start.chatId, counts));
         return Effect.asVoid(Effect.forkDetach(told.pipe(
           Effect.catch((error) => Effect.logWarning(`could not tell the gateway thread=${start.conversationId}'s turn ran in ${workspace.volumeId}: ${error.message}`)),
         )));

@@ -36,6 +36,11 @@ export const ALASIO_GATEWAY_CALLER_KEY_VARIABLE = "ALASIO_GATEWAY_CALLER_KEY";
 export const ALASIO_GATEWAY_FOLDERS_VARIABLE = "ALASIO_GATEWAY_FOLDERS";
 /** The variable that says alasio tells the gateway which session each chat's turn ran in, for its promotes (./promotes.ts): "1" where it does. */
 export const ALASIO_GATEWAY_HINTS_VARIABLE = "ALASIO_GATEWAY_HINTS";
+/** The variable that says alasio's hints carry each conversation's idle gaps, for the tier policy's decision log (./tiers.ts), where idle sessions are frozen: "1" where they do. */
+export const ALASIO_GATEWAY_HINT_GAPS_VARIABLE = "ALASIO_GATEWAY_HINT_GAPS";
+
+/** The variable that tells the stack's setup chats' sessions are promoted (sessions.promote), so it writes the webhook intake's token for it: "1" where they are. */
+export const SESSIONS_PROMOTE_VARIABLE = "SESSIONS_PROMOTE";
 
 /**
  * The token the webhook intake promotes chats' sessions with (./promotes.ts), of the gateway's caller key: one of its own,

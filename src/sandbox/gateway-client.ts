@@ -16,7 +16,8 @@
  * - `release`: lets its binding go (POST /release), saved whole first where it is snapshotted.
  * - `hint`: tells the gateway that a chat's turn ran in it (PUT /hints/<environment>/<chat>), for
  *   the gateway to promote it ahead of the chat's next turn (../gateway/promotes.ts), with its
- *   conversation's idle gaps, binned (`{ gaps }`), for its tier policy's decision log (../gateway/tiers.ts).
+ *   conversation's idle gaps, binned (`{ gaps }`), for its tier policy's decision log (../gateway/tiers.ts), where it tells
+ *   them; its body empty where it does not.
  * - `create`, `remove`, `quota`, `list`, `readFile`, `writeFile`, `fork`: the workspace itself,
  *   as the gateway answers them, through its node agents (POST and DELETE /workspace,
  *   GET /workspace/quota, GET /workspace/all, GET and PUT /workspace/files, POST /workspace/forks);
@@ -121,8 +122,8 @@ export interface GatewayWorkspaces {
   readonly endpoint: (volumeId: string, mode: NetMode, held?: HeldTo) => Effect.Effect<BaymaEndpoint, GatewayError>;
   readonly bind: (volumeId: string, mode: NetMode) => Effect.Effect<void, GatewayError>;
   readonly release: (volumeId: string, mode: NetMode) => Effect.Effect<void, GatewayError>;
-  /** Tells the gateway that the chat `chat`'s turn ran in the workspace, of its internet `mode`, and its conversation's idle gaps `gaps`, binned (../gateway/gaps.ts). */
-  readonly hint: (volumeId: string, mode: NetMode, chat: string, gaps: readonly number[]) => Effect.Effect<void, GatewayError>;
+  /** Tells the gateway that the chat `chat`'s turn ran in the workspace, of its internet `mode`, and its conversation's idle gaps `gaps`, binned (../gateway/gaps.ts), where given. */
+  readonly hint: (volumeId: string, mode: NetMode, chat: string, gaps: readonly number[] | null) => Effect.Effect<void, GatewayError>;
   /** Makes the workspace, of the gateway's quota; again, its quota set anew. */
   readonly create: (volumeId: string) => Effect.Effect<void, GatewayError>;
   /** Deletes the workspace, its snapshots with it, as it does one there is not; refused, 409, while it is bound. */
@@ -292,7 +293,7 @@ export function makeGatewayWorkspaces(options: GatewayWorkspacesOptions | GivenT
       const what = `tell that chat ${chat}'s turn ran in ${volumeId}`;
       // Of its own environment, as its token names it: a harness pool's pod, given tokens alone, tells nothing.
       if ("given" in options) return Effect.fail(new GatewayError({ call: what, reason: "a harness pool's pod tells no hint" }));
-      return ask(what, volumeId, mode, "PUT", `/hints/${encodeURIComponent(options.environment)}/${encodeURIComponent(chat)}`, { body: JSON.stringify({ gaps }) }).pipe(Effect.flatMap(expect(what, [204])), Effect.asVoid);
+      return ask(what, volumeId, mode, "PUT", `/hints/${encodeURIComponent(options.environment)}/${encodeURIComponent(chat)}`, gaps === null ? {} : { body: JSON.stringify({ gaps }) }).pipe(Effect.flatMap(expect(what, [204])), Effect.asVoid);
     },
     create: (volumeId) => {
       const what = `make the workspace ${volumeId}`;
