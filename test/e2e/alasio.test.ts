@@ -3360,6 +3360,10 @@ if (inShard("hold")) {
       }
       const [sampledP50, sampledP99] = [percentileOf(sampled, 0.5), percentileOf(sampled, 0.99)];
       t.diagnostic(`${THAW_SAMPLES} short freezes' thaws added p50 ${sampledP50} ms, p99 ${sampledP99} ms: ${sampled.join(", ")}`);
+      // Where each one's time went, as the gateway logged its bind's steps.
+      const sampledSteps = (await gatewayLogs()).filter((line) => line.includes(`thawed ${key}'s pod ${name} for a bind in `)).slice(-THAW_SAMPLES)
+        .map((line) => line.slice(line.indexOf(" for a bind in ") + " for a bind in ".length));
+      t.diagnostic(`their binds: ${sampledSteps.join("; ")}`);
       const failed = [...failures.values()];
       const measured = {
         frozenSeconds: Math.round(frozenMs / 1000),
@@ -3376,6 +3380,7 @@ if (inShard("hold")) {
         sampledAddedMs: sampled,
         sampledAddedP50Ms: sampledP50,
         sampledAddedP99Ms: sampledP99,
+        sampledBinds: sampledSteps,
         replKept: seen.live === value,
         fileKept: read === digest,
       };
