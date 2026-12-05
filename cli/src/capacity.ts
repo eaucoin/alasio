@@ -8,7 +8,7 @@
  */
 import type { KubernetesObject, V1Container } from "@kubernetes/client-node";
 
-import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../../src/node-agent/names.ts";
+import { NODE_MEMORY_SOFT_EVICTION_BYTES, type NodeMemoryPressure, underMemoryPressure } from "../../src/node-agent/names.ts";
 import type { KubeletConfiguration } from "./kube/api.ts";
 import type { ScaledObject } from "./manifests/scalers.ts";
 import type { VerticalPodAutoscaler } from "./manifests/sizing.ts";
@@ -77,16 +77,11 @@ export function describeMemory({ requested, used, allocatable }: { readonly requ
 }
 
 /**
- * A node's memory, as kubelet weighs it to evict: whether kubelet says the node is under
- * memory pressure; what it has available, its memory less its working set, as the metrics
- * server measures it, null where none does; and the available memory below which its
- * kubelet evicts, null where that is not known.
+ * A node's memory, by its name, as kubelet weighs it to evict (NodeMemoryPressure): what it has available its memory less its
+ * working set, as the metrics server measures it.
  */
-export interface NodeMemory {
+export interface NodeMemory extends NodeMemoryPressure {
   readonly name: string;
-  readonly pressure: boolean;
-  readonly availableBytes: number | null;
-  readonly evictsBelowBytes: number | null;
 }
 
 /**
@@ -159,9 +154,8 @@ const evictedText = (evicted: ReadonlyMap<string, Evicted>): string =>
  * evicted.
  */
 export function describeMemoryPressure(nodes: readonly NodeMemory[], evicted: ReadonlyMap<string, ReadonlyMap<string, Evicted>>): string[] {
-  const short = nodes.filter(({ pressure, availableBytes, evictsBelowBytes }) =>
-    pressure || (availableBytes !== null && evictsBelowBytes !== null && availableBytes < evictsBelowBytes)
-  );
+  // Its availability judged against its kubelet's threshold alone, where that is known.
+  const short = nodes.filter((node) => underMemoryPressure(node.evictsBelowBytes === null ? { ...node, availableBytes: null } : node));
   const lines = short.map(({ name, availableBytes, evictsBelowBytes }) => {
     const said = [
       ...(availableBytes === null ? [] : [`${memoryText(availableBytes)} available`]),

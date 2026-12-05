@@ -14,11 +14,13 @@ import { mintToken, type TokenClaims } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
 import { seeded } from "../src/gateway/gaps.ts";
 import { promoteToken } from "../src/gateway/names.ts";
-import { makePromotes, PROMOTE_PRESSURE_BELOW_BYTES, type PromoteOutcome, PROMOTES, type Promotes } from "../src/gateway/promotes.ts";
+import { makePromotes, PROMOTE_MEMORY_MARGIN_BYTES, type PromoteOutcome, PROMOTES, type Promotes } from "../src/gateway/promotes.ts";
 import type { Sessions } from "../src/gateway/sessions.ts";
 import { OTHER_PODS_REQUEST_BYTES, requestRoomOn } from "../src/gateway/node-memory.ts";
 import { makeTierInputs, SEED_WASTED_SHARE } from "../src/gateway/tiers.ts";
 import { KubeClient } from "../src/kube/client.ts";
+import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../src/node-agent/names.ts";
+import { describeMemoryPressure } from "../cli/src/capacity.ts";
 import type { NodeAgents } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
@@ -320,15 +322,38 @@ test("a promote runs one at a time of a session, and two restores at once of eve
   assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session": 2, "alasio.gateway.promote.outcome=refused-restores": 1 });
 });
 
+test("a promote is refused on a node within its margin of kubelet's threshold, whose status alasio status says is no pressure still, and on one whose kubelet says it is under memory pressure, whatever is available", { timeout: TEST_MS }, async () => {
+  const { env, memory, promotes } = await promotesOf();
+  await hinted(promotes, env, "5001", "fs-margin");
+  // At the threshold, less than the margin above it: refused, a promote stopping short of eviction; alasio status's verdict of
+  // the same node, which judges it at the threshold itself, that it is not short.
+  const within = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES - 1;
+  memory.available = within;
+  assert.equal(await outcome(promotes, env, "5001"), "refused-pressure");
+  assert.deepEqual(describeMemoryPressure([{ name: "node-a", pressure: false, availableBytes: within, evictsBelowBytes: NODE_MEMORY_SOFT_EVICTION_BYTES }], new Map()), []);
+  // Plenty available, as its agent reads it, but its kubelet saying MemoryPressure: refused all the same.
+  memory.available = 8 * GIB;
+  const said = (pressure: "True" | "False") =>
+    core().readNode({ name: "node-a" }).then((node) =>
+      core().replaceNodeStatus({ name: "node-a", body: { ...node, status: { ...node.status, conditions: [...(node.status?.conditions ?? []).filter(({ type }) => type !== "MemoryPressure"), { type: "MemoryPressure", status: pressure, reason: "KubeletHasInsufficientMemory", message: "" }] } } })
+    );
+  await said("True");
+  try {
+    assert.equal(await outcome(promotes, env, "5001"), "refused-pressure");
+  } finally {
+    await said("False");
+  }
+});
+
 test("a promote is refused, nothing bound, while its node's memory is under pressure, kubelet's soft threshold and a margin, and while its node has no room for a sandbox's request and another's to spare, beside what the promotes' restores under way take, as the pods of alasio's namespaces request it", { timeout: TEST_MS }, async () => {
   const { env, restores, memory, promotes, roomIn } = await promotesOf();
   await hinted(promotes, env, "5001", "fs-pressed");
   const key = sessionKey("fs-pressed");
-  memory.available = PROMOTE_PRESSURE_BELOW_BYTES - 1;
+  memory.available = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES - 1;
   assert.equal(await outcome(promotes, env, "5001"), "refused-pressure");
   // The node's 4 GiB requested, less the 256 MiB counted for pods outside alasio's namespaces, but for less than a sandbox's request
   // and another's to spare, by pods of any of alasio's namespaces on it; those ended count nothing.
-  memory.available = PROMOTE_PRESSURE_BELOW_BYTES;
+  memory.available = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES;
   const other = await environment();
   roomIn.push(other.namespace);
   const pod = (name: string, request: string) =>
