@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type AddressInfo, createServer, isIP } from "node:net";
 import { before, test } from "node:test";
 
-import type { V1Pod } from "@kubernetes/client-node";
+import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import { Array as Arr, Deferred, Effect, Fiber, Layer, Logger } from "effect";
 
 import { added } from "./support/metrics.ts";
@@ -70,6 +70,22 @@ test("of binders taking one key's Lease at once, one alone takes it, every time"
   }
   const lease = await run(binder(), readLease(of, keys[0]!));
   assert.deepEqual([lease?.metadata?.name, lease?.metadata?.annotations?.[KEY_ANNOTATION], lease?.metadata?.labels?.[BINDING_LABEL]], [leaseName(keys[0]!), keys[0], keyHash(keys[0]!)]);
+});
+
+test("taking the Lease of a key bound already reads it and writes nothing, as a frozen session's bind does as a request thaws it", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const key = "sessionfs:read-first";
+  const { pod } = await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(of, key));
+  // A client of its own, its writes counted.
+  let writes = 0;
+  const counting = Layer.effect(KubeClient, Effect.map(KubeClient, (kube) => ({
+    ...kube,
+    create: <T extends KubernetesObject>(object: T) => Effect.suspend(() => ((writes += 1), kube.create(object))),
+    replace: <T extends KubernetesObject>(object: T) => Effect.suspend(() => ((writes += 1), kube.replace(object))),
+  }))).pipe(Layer.provide(binder()));
+  const taken = await run(counting, takeLease(of, key, "another-binder"));
+  assert.deepEqual([taken.taken, taken.lease.spec?.holderIdentity, writes], [false, pod, 0]);
 });
 
 test("a binding under way is taken over once it goes unrenewed for its timeout, and one holding a pod never is", async () => {

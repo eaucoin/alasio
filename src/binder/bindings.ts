@@ -124,20 +124,23 @@ export type Taken = { readonly taken: true; readonly lease: BindingLease } | { r
 /**
  * Takes the Lease of `key`'s binding for `binder`: made, where there is none; or taken over,
  * by an update conditioned on the version read, where a binding under way names no holder
- * and has gone unrenewed for `staleMs`. Otherwise it is another binding's.
+ * and has gone unrenewed for `staleMs`. Otherwise it is another binding's. Read first, so a
+ * key bound already, as a frozen session's is as a request thaws it, costs its bind no write.
  */
 export const takeLease = Effect.fnUntraced(function*(pool: Pool, key: string, binder: string, staleMs: number = BINDING_TIMEOUT_MS): Effect.fn.Return<Taken, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
   for (;;) {
     const now = yield* Clock.currentTimeMillis;
-    const made = yield* kube.create(leaseUnderWay(pool, key, binder, now, staleMs)).pipe(
-      Effect.map((lease): Taken => ({ taken: true, lease })),
-      Effect.catchIf(hasStatus(409), () => Effect.succeed(null)),
-    );
-    if (made) return made;
     const held = yield* readLease(pool, key);
-    // Released between the two: made anew.
-    if (!held) continue;
+    if (!held) {
+      const made = yield* kube.create(leaseUnderWay(pool, key, binder, now, staleMs)).pipe(
+        Effect.map((lease): Taken => ({ taken: true, lease })),
+        Effect.catchIf(hasStatus(409), () => Effect.succeed(null)),
+      );
+      // Made by another between the two: read again.
+      if (made) return made;
+      continue;
+    }
     if (held.spec?.holderIdentity || !stale(held, staleMs, now)) return { taken: false, lease: held };
     const fresh = leaseUnderWay(pool, key, binder, now, staleMs);
     const over = yield* kube.replace({ ...held, metadata: { ...held.metadata, annotations: fresh.metadata?.annotations ?? {} }, spec: fresh.spec ?? {} }).pipe(
