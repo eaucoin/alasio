@@ -112,7 +112,7 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   const subscribed = new Set<{ readonly call: ServerWritableStream<Buffer, Buffer>; readonly filters: string }>();
   const identity = (bytes: Buffer) => bytes;
   const method = (path: string, responseStream: boolean) => ({ path, requestStream: false, responseStream, requestSerialize: identity, requestDeserialize: identity, responseSerialize: identity, responseDeserialize: identity });
-  const task = (name: "Pause" | "Resume", topic: string, type: string, status: string) => async (call: ServerUnaryCall<Buffer, Buffer>, answer: (error: { code: number; details: string } | null, value?: Buffer) => void) => {
+  const task = (name: "Pause" | "Resume", topic: string, type: string, status: string) => (call: ServerUnaryCall<Buffer, Buffer>, answer: (error: { code: number; details: string } | null, value?: Buffer) => void) => {
     // PauseTaskRequest and ResumeTaskRequest: container_id, field 1.
     const id = read(call.request).get(1)?.[0] ?? "";
     asked.push(`${name} ${id} in ${String(call.metadata.get("containerd-namespace")[0])}`);
@@ -120,7 +120,7 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
     if (name === "Pause" && failing.has(id)) return answer({ code: 2, details: `runsc could not pause ${id}` });
     // A resume of a task not paused refused, as runsc refuses it through the shim: NOT_FOUND where it is gone, FAILED_PRECONDITION where it runs.
     if (name === "Resume") {
-      const now = (await Effect.runPromise(listed.containers)).find((each) => each.id === id)?.status;
+      const now = releases.statusOf(id);
       if (now !== "paused") return answer(now === undefined ? { code: 5, details: `task ${id} not found` } : { code: 9, details: `cannot resume ${id}, ${now}` });
     }
     releases.held(id, status);
