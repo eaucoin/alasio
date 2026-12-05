@@ -251,7 +251,7 @@ describe("configuration", () => {
       onePassSaves: true,
       deltaAfterColdRestore: true,
       restoreWritesCache: false,
-      restoreReads: "proxy",
+      restoreReads: "presigned",
       nodeAgent: { resources: { requests: { cpu: "250m", memory: "160Mi" }, limits: { memory: "512Mi" } } },
     });
   });
@@ -2746,7 +2746,9 @@ describe("node agents", () => {
       ALASIO_GVISOR_HOOKS_OVER_SOCKET_SINCE: "20261102.0-eaucoin.11",
       // None unless the config says so.
       ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE: "",
-      ALASIO_GVISOR_RESTORES_BY_URL_SINCE: "",
+      // Restores read by URLs unless the config says they read through the agent, the node admitted to the bundled store.
+      ALASIO_GVISOR_RESTORES_BY_URL_SINCE: NODE_PINS.gvisor.restoresByUrlSince,
+      ALASIO_STORE_FROM_NODES_POLICY: "alasio/alasio-seaweedfs-from-nodes",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",
@@ -2770,11 +2772,12 @@ describe("node agents", () => {
     // A restore's pages written through to the node's cache from the release that can, where the config says so alone.
     assert.equal(env({ sessions: { snapshots: { restoreWritesCache: true } } })["ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE"], "20261102.0-eaucoin.11");
     assert.equal(env({ sessions: { snapshots: { restoreWritesCache: false } } })["ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE"], "");
-    // A restore read straight from the store by URLs from the release that can, where the config says so alone, its node
-    // admitted to the bundled store by the policy it is given; an operator's store admits its readers itself.
-    const presigned = env({ sessions: { snapshots: { restoreReads: "presigned" } } });
-    assert.equal(presigned["ALASIO_GVISOR_RESTORES_BY_URL_SINCE"], NODE_PINS.gvisor.restoresByUrlSince);
-    assert.equal(presigned["ALASIO_STORE_FROM_NODES_POLICY"], "alasio/alasio-seaweedfs-from-nodes");
+    // A restore read straight from the store by URLs from the release that can, unless the config says it reads through the
+    // agent, its node admitted to the bundled store by the policy it is given; an operator's store admits its readers itself.
+    for (const presigned of [env(), env({ sessions: { snapshots: { restoreReads: "presigned" } } })]) {
+      assert.equal(presigned["ALASIO_GVISOR_RESTORES_BY_URL_SINCE"], NODE_PINS.gvisor.restoresByUrlSince);
+      assert.equal(presigned["ALASIO_STORE_FROM_NODES_POLICY"], "alasio/alasio-seaweedfs-from-nodes");
+    }
     assert.equal(env({ sessions: { snapshots: { restoreReads: "proxy" } } })["ALASIO_GVISOR_RESTORES_BY_URL_SINCE"], "");
     assert.equal(env({ sessions: { snapshots: { restoreReads: "proxy" } } })["ALASIO_STORE_FROM_NODES_POLICY"], undefined);
     const operators = env({ sessions: { snapshots: { restoreReads: "presigned" } }, objectStore: { bundled: { enabled: false }, external: { endpoint: "https://s3.example.com", existingSecret: "s3", snapshotsSecret: "s3-snapshots" } }, lake: { enabled: false } });
@@ -2852,6 +2855,8 @@ describe("node agents", () => {
 
   test("admit the nodes to the bundled store's S3 port, where restores read it by URLs, by the addresses the sandbox gateway keeps in a policy it alone may write, of host addresses alone, and no session's pod, which the agents may read and nothing more, as no rule of theirs writes any NetworkPolicy; nothing of it where restores read through the agents, or the store is an operator's", () => {
     const presigned = { sessions: { snapshots: { restoreReads: "presigned" } } };
+    // As installed unless the config says restores read through the agents.
+    assert.deepEqual(install({}).filter(({ metadata }) => metadata?.name === "alasio-seaweedfs-from-nodes"), install(presigned).filter(({ metadata }) => metadata?.name === "alasio-seaweedfs-from-nodes"));
     const objects = install(presigned);
     const name = "alasio-seaweedfs-from-nodes";
     const policy = one<NetworkPolicyObject>(objects, "NetworkPolicy", name);
@@ -2894,7 +2899,7 @@ describe("node agents", () => {
     }
     // Through the agents, or an operator's store: none of it.
     const external = { objectStore: { bundled: { enabled: false }, external: { endpoint: "https://s3.example.com", existingSecret: "s3", snapshotsSecret: "s3-snapshots" } }, lake: { enabled: false } };
-    for (const file of [{}, { sessions: { snapshots: { restoreReads: "proxy" } } }, { ...presigned, ...external }, { ...presigned, networkPolicies: { enabled: false } }]) {
+    for (const file of [{ sessions: { snapshots: { restoreReads: "proxy" } } }, { ...presigned, ...external }, { ...presigned, networkPolicies: { enabled: false } }]) {
       const none = install(file);
       assert.deepEqual(all(none, "NetworkPolicy").filter(({ metadata }) => metadata?.name === name), []);
       assert.deepEqual(none.filter(({ metadata }) => metadata?.name === "alasio-node-agent-store-admission" || metadata?.name === "alasio-sandbox-gateway-store-admission"), []);
@@ -4055,8 +4060,8 @@ describe("the sandbox service", () => {
       nodeAgents: { namespace: "alasio", selector: "app.kubernetes.io/name=alasio,app.kubernetes.io/instance=alasio,app.kubernetes.io/component=node-agent", daemonSet: "alasio-node-agent", port: 8484, release: VERSION },
       // Where bound pods' bayma exports its telemetry: the receiver's Service.
       receiver: { host: "alasio-receiver.alasio.svc.cluster.local", port: 4318 },
-      // Restores read through the node agents: no policy of the nodes' to keep.
-      storeFromNodes: null,
+      // Restores read by URLs: the policy that admits the nodes to the bundled store, which the gateway keeps.
+      storeFromNodes: { namespace: "alasio", name: "alasio-seaweedfs-from-nodes", storeLabels: { "app.kubernetes.io/name": "alasio", "app.kubernetes.io/instance": "alasio", "app.kubernetes.io/component": "seaweedfs" } },
       // No folder workspaces, of no host profile.
       folders: null,
       // Conversations' harnesses in pools of their own, main's in its namespace, of no folder conversations.

@@ -14,8 +14,8 @@
  * ALASIO_E2E_AGENTS is the number of agent nodes beside the server (0 unless set), and
  * ALASIO_E2E_KEEP=1 keeps the cluster, its registry and the run's directory afterwards.
  * ALASIO_E2E_RESTORE_READS, where set, is how the installation's restores read the snapshots
- * bucket (sessions.snapshots.restoreReads): `presigned` runs them straight from the store, as a run
- * on two agents proves that path across nodes.
+ * bucket (sessions.snapshots.restoreReads): `proxy` through the node agents, `presigned` straight
+ * from the store, as they do unless said, which a run on two agents proves across nodes.
  * ALASIO_E2E_REGISTRY names a registry the images were pushed to already, each as
  * `<registry>/<name>:e2e`, as CI's images job pushes them once for all its end-to-end
  * runs: `alasio init` pulls the node image, and the nodes alasio's, from there, without a
@@ -71,6 +71,7 @@ import { kind, type KindName, KubeApi, type ListOptions, type ObjectRef } from "
 import { awaitReady, podProblems, selectorOf } from "../../cli/src/kube/rollout.ts";
 import { GATEWAY_COMPONENT as COLLECTOR_COMPONENT } from "../../cli/src/manifests/collector.ts";
 import { componentName, NAMESPACE, RELEASE, selectorLabels } from "../../cli/src/manifests/common.ts";
+import { RESTORE_READS_DEFAULT } from "../../cli/src/manifests/config.ts";
 import { LOG_COMPONENT } from "../../cli/src/manifests/log.ts";
 import { COMPONENTS as OBJECT_STORE_COMPONENTS } from "../../cli/src/manifests/object-store.ts";
 import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT } from "../../cli/src/manifests/sandbox-gateway.ts";
@@ -94,8 +95,10 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 export const TARGET = targetOf(process.env["ALASIO_E2E_TARGET"]);
 /** Agent nodes beside the server. */
 export const AGENTS = Number(process.env["ALASIO_E2E_AGENTS"] ?? 0);
-/** How the installation's restores read the snapshots bucket, where the run says (ALASIO_E2E_RESTORE_READS); its default otherwise. */
-export const RESTORE_READS = process.env["ALASIO_E2E_RESTORE_READS"] || "";
+/** How the run's installation is configured to have its restores read the snapshots bucket (ALASIO_E2E_RESTORE_READS), if at all. */
+const RESTORE_READS_SAID = restoreReadsOf(process.env["ALASIO_E2E_RESTORE_READS"]);
+/** How the installation's restores read the snapshots bucket: as the run says, or as they do unless said. */
+export const RESTORE_READS: "proxy" | "presigned" = RESTORE_READS_SAID ?? RESTORE_READS_DEFAULT;
 /** Whether the cluster, and the run's directory, are kept afterwards. */
 export const KEEP = process.env["ALASIO_E2E_KEEP"] === "1";
 /** The cluster in Docker: one of its own for each number of agents, so runs of each can be kept side by side. */
@@ -124,6 +127,13 @@ export function targetOf(value: string | undefined): "host" | "docker" {
   if (!value || value === "docker") return "docker";
   if (value === "host") return "host";
   throw new Error(`ALASIO_E2E_TARGET is ${value}, not host or docker`);
+}
+
+/** How `value` says restores read the snapshots bucket, or nothing, where it is unset or empty. */
+export function restoreReadsOf(value: string | undefined): "proxy" | "presigned" | undefined {
+  if (!value) return undefined;
+  if (value === "proxy" || value === "presigned") return value;
+  throw new Error(`ALASIO_E2E_RESTORE_READS is ${value}, not proxy or presigned`);
 }
 
 /** The shards of the suites, each run on a cluster of its own. */
@@ -799,7 +809,7 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
           releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.
           ...(SHARD === "snapshots" ? { liveEvery: `${LIVE_EVERY_SECONDS}s` } : {}),
-          ...(RESTORE_READS ? { restoreReads: RESTORE_READS } : {}),
+          ...(RESTORE_READS_SAID ? { restoreReads: RESTORE_READS_SAID } : {}),
         },
       // On one agent, but in the snapshots shard, where a session runs on any node, as it may be restored on another than it was saved on.
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
