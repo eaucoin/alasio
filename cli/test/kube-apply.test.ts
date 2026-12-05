@@ -22,6 +22,7 @@ import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, removeInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
 import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf } from "../src/kube/rollout.ts";
+import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
 import { type FakeKube, serveFakeKube } from "./support/fake-kube.ts";
 
@@ -502,7 +503,6 @@ test("a PriorityClass whose preemption changes, which cannot change, is made ane
   assert.equal(kube.get(floor)?.["preemptionPolicy"], "Never");
   const deleted = kube.changes.slice(before).filter(({ method }) => method === "DELETE").map(({ path }) => path);
   assert.deepEqual(deleted.filter((path) => path.includes("/priorityclasses/")).sort(), [
-    "/apis/scheduling.k8s.io/v1/priorityclasses/alasio-bound",
     "/apis/scheduling.k8s.io/v1/priorityclasses/alasio-component",
     floor,
     "/apis/scheduling.k8s.io/v1/priorityclasses/alasio-turn",
@@ -510,6 +510,78 @@ test("a PriorityClass whose preemption changes, which cannot change, is made ane
   const again = kube.changes.length;
   await run(applyInstallation(objectsOf({ autoscaling: { preemption: false } }), WAIT));
   assert.deepEqual(kube.changes.slice(again).filter(({ method, path }) => method === "DELETE" && path.includes("/priorityclasses/")), []);
+});
+
+test("a PriorityClass the installation no longer has is pruned with the rest, a pod running under it left as it is", async (t) => {
+  const { kube, run } = await rig(t);
+  const bound = "/apis/scheduling.k8s.io/v1/priorityclasses/alasio-bound";
+  const pod = "/api/v1/namespaces/alasio/pods/alasio-neon-safekeeper-2";
+  // As the release before left it: its class of the StatefulSets their claims hold to a node, and a pod of one running under it.
+  kube.put("priorityclasses", { apiVersion: "scheduling.k8s.io/v1", kind: "PriorityClass", metadata: { name: "alasio-bound", labels: { "alasio.dev/installation": "alasio" } }, value: 100_001 });
+  const running = { apiVersion: "v1", kind: "Pod", metadata: { name: "alasio-neon-safekeeper-2", namespace: "alasio" }, spec: { priorityClassName: "alasio-bound", priority: 100_001, nodeName: "machine" }, status: { phase: "Running" } };
+  kube.put("pods", running);
+  await run(applyInstallation(objectsOf(), WAIT));
+  assert.equal(kube.get(bound), undefined);
+  assert.ok(kube.changes.some(({ method, path }) => method === "DELETE" && path === bound));
+  // Each pod keeps the priority it was given, and its StatefulSet makes it again of the new revision, under the new class.
+  assert.ok(!kube.changes.some(({ path }) => path === pod));
+  assert.equal((kube.get(pod)?.spec as { priorityClassName?: string } | undefined)?.priorityClassName, "alasio-bound");
+});
+
+/** The memory the platform's workloads of `objects` ask, their replicas times what each pod requests. */
+const platformAsks = (objects: readonly KubernetesObject[]): number =>
+  (objects as readonly { kind?: string; spec?: { replicas?: number; template?: { spec?: { priorityClassName?: string; containers?: { resources?: { requests?: Record<string, string> } }[] } } } }[])
+    .filter(({ kind, spec }) => (kind === "Deployment" || kind === "StatefulSet") && spec?.template?.spec?.priorityClassName === "alasio-platform")
+    .reduce((sum, { spec }) => sum + (spec?.replicas ?? 1) * (spec?.template?.spec?.containers ?? []).reduce((all, { resources }) => all + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0), 0);
+
+test("rolls the platform's pods only once the nodes have room for what they ask beside the pods bound there, waiting for it, and fails having rolled none once the timeout runs out", async (t) => {
+  const objects = objectsOf();
+  const asks = platformAsks(objects);
+  assert.ok(asks > 0);
+  const GIB = 2 ** 30;
+  const setUp = (kube: FakeKube) => {
+    kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${64 * GIB}` }, conditions: [{ type: "Ready", status: "True" }] } });
+    // A session's pod bound on the node, leaving a GiB less than the platform asks.
+    kube.put("pods", {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: "sandboxes-none-bound", namespace: "alasio-sessions" },
+      spec: { nodeName: "machine", containers: [{ name: "bayma", image: "bayma", resources: { requests: { memory: `${64 * GIB - asks + GIB}` } } }] },
+      status: { phase: "Running" },
+    });
+  };
+  const rolled = (kube: FakeKube) => kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/statefulsets/alasio-seaweedfs-master"));
+
+  // No room until the timeout: none of the platform's rolled, and why said.
+  const short = await rig(t);
+  setUp(short.kube);
+  await assert.rejects(short.run(applyInstallation(objects, WAIT)), (error: Error) => {
+    assert.match(error.message, /the platform's pods ask .* more memory than they hold, and the nodes had .* unrequested beside the pods there, the sessions' and harnesses' bound among them, within 2s: none of the platform's was rolled/u);
+    return true;
+  });
+  assert.equal(rolled(short.kube), false);
+  assert.ok(short.progress.some((line) => line.startsWith("the platform's pods ask ") && line.includes("waiting for room before rolling them")), short.progress.join("\n"));
+
+  // Room once the session is released: rolled then.
+  const freed = await rig(t);
+  setUp(freed.kube);
+  // Released once the apply says it waits.
+  const releasing = setInterval(() => {
+    if (!freed.progress.some((line) => line.includes("waiting for room before rolling them"))) return;
+    freed.kube.drop("/api/v1/namespaces/alasio-sessions/pods/sandboxes-none-bound");
+    clearInterval(releasing);
+  }, 20);
+  t.after(() => clearInterval(releasing));
+  await freed.run(applyInstallation(objects, { timeout: "10 seconds", poll: "10 millis" }));
+  assert.equal(rolled(freed.kube), true);
+  assert.ok(freed.progress.some((line) => line.includes("waiting for room before rolling them")));
+
+  // Room from the first: rolled without a wait.
+  const roomy = await rig(t);
+  roomy.kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${64 * GIB}` }, conditions: [{ type: "Ready", status: "True" }] } });
+  await roomy.run(applyInstallation(objects, WAIT));
+  assert.equal(rolled(roomy.kube), true);
+  assert.ok(!roomy.progress.some((line) => line.includes("waiting for room")));
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {

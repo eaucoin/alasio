@@ -1103,14 +1103,14 @@ describe("object store", () => {
   const MASTERS = "alasio-seaweedfs-master-0.alasio-seaweedfs-master.alasio.svc.cluster.local:9333";
   const args = (objects: readonly KubernetesObject[], kind: "StatefulSet" | "Deployment", name: string) => container(one<V1StatefulSet>(objects, kind, name)).args ?? [];
 
-  test("runs SeaweedFS as its parts, each at one replica, under the names the stack reaches it by, on the floor, above it those its claims hold to a node", () => {
+  test("runs SeaweedFS as its parts, each at one replica, under the names the stack reaches it by, all of the platform", () => {
     const objects = install();
     const parts = [
-      ["StatefulSet", "alasio-seaweedfs-master", "alasio-bound"],
-      ["StatefulSet", "alasio-seaweedfs-volume", "alasio-bound"],
-      ["StatefulSet", "alasio-seaweedfs-filer", "alasio-floor"],
-      ["StatefulSet", "alasio-seaweedfs-filer-store", "alasio-bound"],
-      ["Deployment", "alasio-seaweedfs", "alasio-floor"],
+      ["StatefulSet", "alasio-seaweedfs-master", "alasio-platform"],
+      ["StatefulSet", "alasio-seaweedfs-volume", "alasio-platform"],
+      ["StatefulSet", "alasio-seaweedfs-filer", "alasio-platform"],
+      ["StatefulSet", "alasio-seaweedfs-filer-store", "alasio-platform"],
+      ["Deployment", "alasio-seaweedfs", "alasio-platform"],
     ] as const;
     for (const [kind, name, priorityClassName] of parts) {
       const workload = one<V1StatefulSet>(objects, kind, name);
@@ -1168,6 +1168,14 @@ describe("object store", () => {
     for (const arg of ["-dir=/data", "-max=40", "-minFreeSpace=5GiB", "-dataCenter=dc1", "-rack=rack1"]) assert.ok(container(volume).args?.includes(arg), arg);
     assert.equal(volume.spec?.volumeClaimTemplates?.[0]?.spec?.resources?.requests?.["storage"], "50Gi");
     assert.equal(volume.spec?.podManagementPolicy, "Parallel");
+  });
+
+  test("lets each volume server hold the page cache its reads go through, and requests its working set without it", () => {
+    // Under a 2Gi limit, it reclaimed and read again about as much of its cache as it served.
+    assert.deepEqual(container(one<V1StatefulSet>(install(), "StatefulSet", "alasio-seaweedfs-volume")).resources, {
+      requests: { cpu: "50m", memory: "576Mi" },
+      limits: { memory: "4Gi" },
+    });
   });
 
   test("starts each master and volume server by the image's entrypoint once no other holds the lock of its volume, which it waits for unended by its liveness probe, and the filers, on none, as the image does", () => {
@@ -2025,11 +2033,11 @@ describe("the log", () => {
     return Result.isFailure(decoded) ? decoded.failure.message : "taken";
   };
 
-  test("runs Kafka on the floor, one node by default, restricted, its admin made as it is formatted, its metrics by the JMX exporter", () => {
+  test("runs Kafka of the platform, one node by default, restricted, its admin made as it is formatted, its metrics by the JMX exporter", () => {
     const objects = install();
     const statefulSet = log(objects);
     const pod = statefulSet.spec?.template.spec;
-    assert.deepEqual([statefulSet.spec?.replicas, statefulSet.spec?.podManagementPolicy, statefulSet.spec?.serviceName, pod?.priorityClassName], [1, "Parallel", "alasio-log", "alasio-bound"]);
+    assert.deepEqual([statefulSet.spec?.replicas, statefulSet.spec?.podManagementPolicy, statefulSet.spec?.serviceName, pod?.priorityClassName], [1, "Parallel", "alasio-log", "alasio-platform"]);
     assert.deepEqual(pod?.containers.map(({ name }) => name), ["log", "access"]);
     const [node, access] = pod?.containers ?? [];
     assert.equal(node?.image, "ghcr.io/eaucoin/alasio-log:0.0.0-development");
@@ -2047,7 +2055,9 @@ describe("the log", () => {
       KAFKA_OPTS: "-javaagent:/opt/jmx-exporter/jmx_prometheus_javaagent.jar=9464:/etc/log/metrics.yaml",
       EXTRA_ARGS: "-name kafkaServer",
     });
-    assert.deepEqual(node?.resources, { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "1Gi" } });
+    assert.deepEqual(node?.resources, { requests: { cpu: "100m", memory: "912Mi" }, limits: { memory: "1Gi" } });
+    // A limit given under the request left out is requested too, as no pod requests more than its limit.
+    assert.deepEqual(log(install({ log: { resources: { limits: { memory: "768Mi" } } } })).spec?.template.spec?.containers[0]?.resources, { requests: { cpu: "100m", memory: "768Mi" }, limits: { memory: "768Mi" } });
     for (const each of [...(pod?.containers ?? []), ...(pod?.initContainers ?? [])]) {
       assert.deepEqual(each.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true }, each.name);
     }
@@ -3264,54 +3274,103 @@ function podSpecs(objects: readonly KubernetesObject[]): [string, V1PodSpec][] {
   ];
 }
 
+/** The platform's workloads: what holds alasio's state, and what the rest cannot run without a moment. */
+const PLATFORM = [
+  "alasio-keda-metrics-apiserver",
+  "alasio-keda-operator",
+  "alasio-log",
+  "alasio-neon-controller-db",
+  "alasio-neon-pageserver",
+  "alasio-neon-safekeeper",
+  "alasio-neon-storage-broker",
+  "alasio-neon-storage-controller",
+  "alasio-seaweedfs",
+  "alasio-seaweedfs-filer",
+  "alasio-seaweedfs-filer-store",
+  "alasio-seaweedfs-master",
+  "alasio-seaweedfs-volume",
+  "alasio-valkey",
+];
+
 describe("scaling", () => {
-  test("runs every pod under a PriorityClass: the floor's and what runs turns given up last, of one value, so neither takes the other's place, and the floor its claims hold to a node above both; the headroom's first and preempting nothing", () => {
+  test("runs every pod under a PriorityClass: the platform's above all, then the floor's and what runs turns, of one value, so neither takes the other's place; the headroom's first; the platform and the headroom preempting nothing", () => {
     const objects = install({ host: { enabled: true } });
     const classes = new Map(all<V1PriorityClass>(objects, "PriorityClass").map((each) => [each.metadata?.name ?? "", each]));
     const value = (name: string) => classes.get(name)?.value ?? Number.NaN;
     assert.equal(value("alasio-floor"), value("alasio-turn"));
-    assert.ok(value("alasio-bound") > value("alasio-floor"));
+    assert.ok(value("alasio-platform") > value("alasio-turn"));
     assert.ok(value("alasio-turn") > value("alasio-component") && value("alasio-component") > value("alasio-headroom"));
-    assert.deepEqual([...classes.values()].filter(({ preemptionPolicy }) => preemptionPolicy === "Never").map(({ metadata }) => metadata?.name), ["alasio-headroom"]);
+    // Nor does the platform take a lower pod's place, a turn's among them: its value ranks it, last to be evicted.
+    assert.deepEqual([...classes.values()].filter(({ preemptionPolicy }) => preemptionPolicy === "Never").map(({ metadata }) => metadata?.name), ["alasio-platform", "alasio-headroom"]);
     const tiers = new Map(podSpecs(objects).map(([name, spec]) => [name, spec.priorityClassName]));
     for (const [name, priorityClassName] of [...tiers, ...podSpecs(branchObjects(configOf(), "try", BASELINE)).map(([name, spec]) => [name, spec.priorityClassName])]) {
       assert.ok(priorityClassName && (classes.has(priorityClassName) || priorityClassName.startsWith("system-")), name);
     }
-    assert.deepEqual(["alasio-seaweedfs", "alasio-grafana", "alasio-collector", "alasio-lake-query"].map((name) => tiers.get(name)), Array(4).fill("alasio-floor"));
+    assert.deepEqual(["alasio-grafana", "alasio-collector", "alasio-lake-query", "alasio-sandbox-gateway", "alasio-keda-admission-webhooks", "alasio-vpa-recommender"].map((name) => tiers.get(name)), Array(6).fill("alasio-floor"));
     // The lake's loader sleeps, and its maintenance waits a pass.
     assert.deepEqual(["alasio-lake-loader", "alasio-lake-maintenance", "alasio-lake-merge"].map((name) => tiers.get(name)), Array(3).fill("alasio-component"));
-    // Above the floor, exactly its StatefulSets whose claims hold them to a node; a branch has none.
-    const held = (of: readonly KubernetesObject[]) =>
-      all<V1StatefulSet>(of, "StatefulSet").filter(({ spec }) => (spec?.volumeClaimTemplates?.length ?? 0) > 0).map(({ metadata }) => metadata?.name).sort();
-    assert.deepEqual(held(objects), [
-      "alasio-log",
-      "alasio-neon-controller-db",
-      "alasio-neon-pageserver",
-      "alasio-neon-safekeeper",
-      "alasio-seaweedfs-filer-store",
-      "alasio-seaweedfs-master",
-      "alasio-seaweedfs-volume",
-      "alasio-valkey",
-    ]);
-    assert.deepEqual([...tiers].filter(([, priorityClassName]) => priorityClassName === "alasio-bound").map(([name]) => name).sort(), held(objects));
-    assert.deepEqual(held(branchObjects(configOf(), "try", BASELINE)), []);
+    // Of the platform, exactly what holds alasio's state and what the rest cannot run without; a branch has none of it.
+    const platform = (of: readonly KubernetesObject[]) => podSpecs(of).filter(([, spec]) => spec.priorityClassName === "alasio-platform").map(([name]) => name).sort();
+    assert.deepEqual(platform(objects), PLATFORM);
+    assert.deepEqual(platform(branchObjects(configOf(), "try", BASELINE)), []);
+    // Every StatefulSet whose claims hold it to a node is among them.
+    const held = all<V1StatefulSet>(objects, "StatefulSet").filter(({ spec }) => (spec?.volumeClaimTemplates?.length ?? 0) > 0).map(({ metadata }) => metadata?.name ?? "");
+    assert.deepEqual(held.filter((name) => !PLATFORM.includes(name)), []);
     // Main's compute is alasio's database, which every turn needs.
     assert.equal(tiers.get("alasio-neon-compute"), "alasio-floor");
     // Its read replica serves the lake's loads, which may wait.
     assert.equal(tiers.get("alasio-neon-compute-ro"), "alasio-component");
     // The Jobs alasio up waits for are of the floor, taking what sleeps' place where the node is full; a backup waits.
     assert.deepEqual(["alasio-neon-setup", "alasio-vpa-certgen", "alasio-neon-backup"].map((name) => tiers.get(name)), ["alasio-floor", "alasio-floor", "alasio-component"]);
-    assert.deepEqual(["alasio", "sandboxes-none", "sandboxes-full", "folder-bayma"].map((name) => tiers.get(name)), Array(4).fill("alasio-turn"));
+    assert.deepEqual(["alasio", "sandboxes-none", "sandboxes-full", "folder-bayma", "harness-claude", "harness-codex", "harness-folder-claude", "harness-folder-codex"].map((name) => tiers.get(name)), Array(8).fill("alasio-turn"));
     // A branch's alasio runs turns; its lake's loader and its compute sleep.
     const branch = new Map(podSpecs(branchObjects(configOf(), "try", BASELINE)).map(([name, spec]) => [name, spec.priorityClassName]));
     assert.deepEqual(["alasio", "alasio-lake-loader", "alasio-neon-compute"].map((name) => branch.get(name)), ["alasio-turn", "alasio-component", "alasio-component"]);
+  });
+
+  test("has the platform's pods and the floor's that keep the stack up request at least the memory each was seen to use on a box, every container something", () => {
+    const objects = install({ host: { enabled: true } });
+    const specs = new Map(podSpecs(objects));
+    // Each one's floor, in MiB, by its workload and container: its VPA target on a box, or its use there with 15 % more where that is more.
+    const floors: readonly (readonly [string, string, number])[] = [
+      ["alasio-seaweedfs-master", "master", 208],
+      ["alasio-seaweedfs-volume", "volume", 464],
+      ["alasio-seaweedfs-filer", "filer", 368],
+      ["alasio-seaweedfs-filer-store", "valkey", 176],
+      ["alasio-seaweedfs", "s3", 576],
+      ["alasio-valkey", "valkey", 64],
+      ["alasio-neon-safekeeper", "safekeeper", 96],
+      ["alasio-neon-pageserver", "pageserver", 256],
+      ["alasio-neon-controller-db", "postgres", 64],
+      ["alasio-neon-storage-controller", "storage-controller", 64],
+      ["alasio-neon-storage-broker", "storage-broker", 64],
+      ["alasio-neon-proxy", "proxy", 128],
+      ["alasio-neon-control", "neon-control", 112],
+      ["alasio-keda-operator", "keda-operator", 112],
+      ["alasio-keda-metrics-apiserver", "keda-metrics-apiserver", 80],
+      ["alasio-keda-admission-webhooks", "keda-admission-webhooks", 48],
+      ["alasio-log", "log", 912],
+      ["alasio-log", "access", 80],
+      ["alasio-sandbox-gateway", "sandbox-gateway", 256],
+      ["alasio-receiver", "receiver", 160],
+      ["alasio-node-agent", "node-agent", 160],
+      ["alasio-collector", "collector", 144],
+    ];
+    for (const [workload, name, mebibytes] of floors) {
+      const requested = specs.get(workload)?.containers.find((each) => each.name === name)?.resources?.requests?.["memory"] ?? "0";
+      assert.ok(memoryBytes(requested) >= mebibytes * 2 ** 20, `${workload}/${name} requests ${requested}, under ${mebibytes}Mi`);
+    }
+    // None of the platform's is BestEffort, first evicted: each container requests memory and CPU.
+    for (const workload of PLATFORM) {
+      for (const { name, resources } of specs.get(workload)?.containers ?? []) assert.ok(resources?.requests?.["memory"] && resources.requests["cpu"], `${workload}/${name}`);
+    }
   });
 
   test("lets alasio's pods take others' places only on a cluster it makes, unless told, and keeps no headroom where they may not", () => {
     const policies = (objects: readonly KubernetesObject[]) =>
       all<V1PriorityClass>(objects, "PriorityClass").map(({ metadata, preemptionPolicy }) => [metadata?.name, preemptionPolicy]);
     assert.deepEqual(policies(install()), [
-      ["alasio-bound", "PreemptLowerPriority"],
+      ["alasio-platform", "Never"],
       ["alasio-floor", "PreemptLowerPriority"],
       ["alasio-turn", "PreemptLowerPriority"],
       ["alasio-component", "PreemptLowerPriority"],
@@ -3549,21 +3608,21 @@ describe("scaling", () => {
     assert.ok(Result.isFailure(refused) && refused.failure.message === "autoscaling.headroom.scaling.max must equal min: nothing scales it between them");
   });
 
-  test("installs KEDA as its release does, in alasio's namespace under alasio's names, restricted, pinned and small, on the floor; none where the cluster has its own", () => {
+  test("installs KEDA as its release does, in alasio's namespace under alasio's names, restricted, pinned and small, its operator and metrics API server of the platform, its webhooks on the floor; none where the cluster has its own", () => {
     const objects = install();
     assert.deepEqual(
       all(objects, "CustomResourceDefinition").map(({ metadata }) => metadata?.name).filter((name) => name?.endsWith("keda.sh")).sort(),
       ["cloudeventsources.eventing.keda.sh", "clustercloudeventsources.eventing.keda.sh", "clustertriggerauthentications.keda.sh", "scaledjobs.keda.sh", "scaledobjects.keda.sh", "triggerauthentications.keda.sh"],
     );
-    for (const name of ["alasio-keda-operator", "alasio-keda-metrics-apiserver", "alasio-keda-admission-webhooks"]) {
+    for (const [name, priorityClassName] of [["alasio-keda-operator", "alasio-platform"], ["alasio-keda-metrics-apiserver", "alasio-platform"], ["alasio-keda-admission-webhooks", "alasio-floor"]] as const) {
       const deployment = one<V1Deployment>(objects, "Deployment", name);
       const pod = deployment.spec?.template.spec;
       assert.equal(deployment.metadata?.namespace, "alasio");
-      assert.equal(pod?.priorityClassName, "alasio-floor");
+      assert.equal(pod?.priorityClassName, priorityClassName, name);
       assert.deepEqual(pod?.securityContext, { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: { type: "RuntimeDefault" } });
       assert.deepEqual(container(deployment).securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] }, readOnlyRootFilesystem: true });
       assert.match(container(deployment).image ?? "", /^ghcr\.io\/kedacore\/keda[-a-z]*:2\.21\.0@sha256:[0-9a-f]{64}$/u, name);
-      assert.ok(memoryBytes(container(deployment).resources?.requests?.["memory"] ?? "") <= 64 * 2 ** 20, name);
+      assert.ok(memoryBytes(container(deployment).resources?.requests?.["memory"] ?? "") <= 128 * 2 ** 20, name);
     }
     const operator = container(one<V1Deployment>(objects, "Deployment", "alasio-keda-operator"));
     for (const arg of ["--cert-secret-name=alasio-keda-certs", "--operator-service-name=alasio-keda-operator", "--metrics-server-service-name=alasio-keda-metrics-apiserver", "--webhooks-service-name=alasio-keda-admission-webhooks", "--validating-webhook-name=alasio-keda-admission"]) {

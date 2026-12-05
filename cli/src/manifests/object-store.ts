@@ -308,7 +308,7 @@ interface PartOptions {
   readonly strictly?: boolean;
 }
 
-/** The StatefulSet `name` of `component`, of `scale`, running `containers`, as every part of the store's is: on the floor, above it where its claims hold it to a node, as the data stack's user. */
+/** The StatefulSet `name` of `component`, of `scale`, running `containers`, as every part of the store's is: of the platform, as the data stack's user. */
 function partStatefulSet(
   config: InstallConfig,
   name: string,
@@ -330,7 +330,7 @@ function partStatefulSet(
       template: {
         metadata: { labels: stackLabels(component) },
         spec: {
-          ...priority(storage ? "bound" : "floor"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           ...spread(component, scale, strictly),
           terminationGracePeriodSeconds: 30,
@@ -628,7 +628,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
       template: {
         metadata: { labels: stackLabels(COMPONENTS.gateway) },
         spec: {
-          ...priority("floor"),
+          ...priority("platform"),
           ...stackPodSpec(config),
           // Its connections' buffers held small: the kernel's are charged to its cgroup,
           // and it holds a connection for each request under way or waiting (GATEWAY_SYSCTLS).
