@@ -41,7 +41,7 @@
  * - The limits, each refusing a promote outright, nothing bound: one promote at a time of a
  *   session (PROMOTES_PER_SESSION); PROMOTE_RESTORES_AT_ONCE restores of promotes at once; none
  *   while a bind this replica runs of a pool of its environment's sessions waits for a pod; none on
- *   a node under memory pressure (PROMOTE_PRESSURE_BELOW_BYTES), nor on one without the room its
+ *   a node under memory pressure, or within PROMOTE_MEMORY_MARGIN_BYTES of it, nor on one without the room its
  *   pod requests, the pods of the other promotes' restores under way, and a sandbox's request to
  *   spare beside; and its restore releases no frozen session for its room (./sessions.ts place),
  *   nor does its pod while it waits for one (./sessions.ts promoting). Its pod is of a class one
@@ -59,6 +59,7 @@
  */
 import { timingSafeEqual } from "node:crypto";
 
+import type { V1Node } from "@kubernetes/client-node";
 import { Cause, Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
@@ -67,7 +68,7 @@ import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
 import { KubeClient } from "../kube/client.ts";
-import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
+import { underMemoryPressure } from "../node-agent/names.ts";
 import type { NodeAgents } from "../sandbox/node-agents.ts";
 import { sessionKey, volumeIdOfKey } from "../sandbox/names.ts";
 import { meter } from "../telemetry/index.ts";
@@ -105,15 +106,14 @@ export const PROMOTES_PER_SESSION = 1;
  */
 export const PROMOTE_RESTORES_AT_ONCE = 2;
 
-/** How far above kubelet's soft eviction threshold a node's available memory stays for a promote to restore there: a sandbox's own request. */
-export const PROMOTE_MEMORY_MARGIN_BYTES = 512 * 1024 ** 2;
-
 /**
- * Below how much available memory a node is under pressure for a promote, as its agent says it
- * (GET /memory, MemAvailable): kubelet's soft eviction threshold, as alasio's nodes run it, and
- * a margin, so a promote's session, held unclaimed, never brings a node to evicting.
+ * How far above the threshold its kubelet evicts below a node's available memory stays for a promote to restore there: a
+ * sandbox's own request. A promote is speculative, a session restored that no turn may claim, so it stops short of eviction,
+ * not at it: a node within this margin of its threshold is under pressure for a promote (../node-agent/names.ts
+ * underMemoryPressure), as its MemoryPressure condition, or its available memory as its agent reads it (GET /memory,
+ * MemAvailable), says.
  */
-export const PROMOTE_PRESSURE_BELOW_BYTES = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES;
+export const PROMOTE_MEMORY_MARGIN_BYTES = 512 * 1024 ** 2;
 
 /** How a promote came out, as PROMOTES counts it: `refused-waiting` where a bind of a pool of its environment's sessions waits for a pod. */
 export type PromoteOutcome =
@@ -185,14 +185,17 @@ export const makePromotes = Effect.fnUntraced(function*(
   const counted = (outcome: PromoteOutcome): Effect.Effect<PromoteOutcome> => Effect.sync(() => (promotes.add(1, { "alasio.gateway.promote.outcome": outcome }), outcome));
 
   /**
-   * Whether `node` may take a promote's restore whose pod requests `wanted` bytes: `pressure`, its available memory under
-   * PROMOTE_PRESSURE_BELOW_BYTES; `full`, what it has for pods less what its pods that have not ended request under what
+   * Whether `node` may take a promote's restore whose pod requests `wanted` bytes: `pressure`, under memory pressure or within
+   * PROMOTE_MEMORY_MARGIN_BYTES of it, as its MemoryPressure condition and its agent's MemAvailable say, its kubelet's threshold
+   * taken as alasio starts its kubelets with; `full`, what it has for pods less what its pods that have not ended request under what
    * the `restores` promotes' restores under way, this one among them, whose pods may not be made yet, want, and a sandbox's
    * request `spare` beside, so a turn's own bind finds room still; or `room`.
    */
   const roomOn = (node: string, wanted: number, restores: number, spare: number): Effect.Effect<"room" | "pressure" | "full"> =>
     Effect.gen(function*() {
-      if ((yield* agents.availableMemory(node)) < PROMOTE_PRESSURE_BELOW_BYTES) return "pressure" as const;
+      const conditions = ((yield* kube.read("v1", "Node", "", node)) as V1Node | null)?.status?.conditions ?? [];
+      const pressure = conditions.some(({ type, status }) => type === "MemoryPressure" && status === "True");
+      if (underMemoryPressure({ pressure, availableBytes: yield* agents.availableMemory(node), evictsBelowBytes: null }, PROMOTE_MEMORY_MARGIN_BYTES)) return "pressure" as const;
       const room = yield* requestRoomOn(kube, node, yield* roomIn, otherPodsReserveBytes);
       return room !== null && room >= wanted * restores + spare ? ("room" as const) : ("full" as const);
     }).pipe(

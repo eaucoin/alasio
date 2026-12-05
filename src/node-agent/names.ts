@@ -208,6 +208,28 @@ export const NODE_MEMORY_RESERVED_BYTES = (1024 + 512) * 1024 ** 2;
 export const NODE_MEMORY_SOFT_EVICTION_BYTES = 1536 * 1024 ** 2;
 export const NODE_MEMORY_HARD_EVICTION_BYTES = 1024 ** 3;
 
+/**
+ * A node's memory as kubelet weighs it to evict: whether kubelet says the node is under memory pressure (its MemoryPressure
+ * condition); what it has available, null where that is not read; and the available memory below which its kubelet evicts,
+ * as its configuration (/configz) says it, null where that is not known.
+ */
+export interface NodeMemoryPressure {
+  readonly pressure: boolean;
+  readonly availableBytes: number | null;
+  readonly evictsBelowBytes: number | null;
+}
+
+/**
+ * Whether `node` is under memory pressure, or within `marginBytes` of it: its kubelet says so, or what it has available is
+ * under the threshold its kubelet evicts below, or NODE_MEMORY_SOFT_EVICTION_BYTES, the one alasio starts its kubelets with,
+ * where that is not known, plus `marginBytes`. The one judgement of it alasio makes: alasio status's (cli/src/capacity.ts)
+ * and the gateway's of a promote's node (src/gateway/promotes.ts). What is available is each one's own reading of it, and the
+ * two differ: status's is the node's memory less its working set, as the metrics server measures it; the gateway's
+ * MemAvailable, as the node's agent reads it (GET /memory), which counts what the kernel could reclaim of the page cache.
+ */
+export const underMemoryPressure = ({ pressure, availableBytes, evictsBelowBytes }: NodeMemoryPressure, marginBytes = 0): boolean =>
+  pressure || (availableBytes !== null && availableBytes < (evictsBelowBytes ?? NODE_MEMORY_SOFT_EVICTION_BYTES) + marginBytes);
+
 /** The root the gVisor shims run runsc with for Kubernetes' containers, under the node's /run. */
 export const RUNSC_ROOT = "/run/containerd/runsc/k8s.io";
 
