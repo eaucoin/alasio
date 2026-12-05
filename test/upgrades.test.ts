@@ -138,6 +138,27 @@ test("the cut-over's list of what it keeps in OUT names everything it writes the
   }
 });
 
+/**
+ * The lines of the shell script `script`, but its comments, that end a pipe in what may exit before it has read all it is
+ * given, head, a grep that ends at a match (-q, -m), or read a grep -f's list, which with no line exits without reading: under
+ * pipefail, what writes to it dies of SIGPIPE, the pipe's failure, set -e's and a condition's false.
+ */
+const earlyExits = (script: string) =>
+  script.split("\n").filter((line) => !/^\s*#/u.test(line) && (/\|\s*head\b/u.test(line) || /\|\s*grep\s+(?:-\S*[qm]|--quiet|--max-count)/u.test(line) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
+
+test("the cut-over ends no pipe in what may exit before it has read all it is given, nor greps a list that may be empty", () => {
+  // As the cut-over from 10.0.28's remount step did, on a machine that served no layer lazily.
+  assert.deepEqual(earlyExits([
+    "# mounted | head names none in a comment",
+    `mounted fuse | { grep -F -x -f "$OUT/layers-before" || true; } | sort -r | xargs -r -n 1 umount -l`,
+    `printf '%s\\n' "$said" | grep -qi 'error'`,
+    `printf '%s\\n' "$made" | grep -o 'x' | head -n 1`,
+    `grep -qx 'passthrough = true' "$config"`,
+    `printf '%s\\n' "$said" | grep -c .`,
+  ].join("\n")).length, 3);
+  assert.deepEqual(earlyExits(readFileSync(SCRIPT, "utf8")), []);
+});
+
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
   const at = machine();
   try {
