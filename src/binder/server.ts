@@ -284,6 +284,8 @@ export interface BinderServerOptions {
    * where the bindings are not watched (`routeHeld`).
    */
   readonly relay?: (bound: HeldTo, body: Uint8Array) => Effect.Effect<Answer>;
+  /** Told of each request that may bind as it is passed to its binding's pod, with `binding`, the binding's Lease uid: nothing unless given. */
+  readonly relayed?: (binding: string) => Effect.Effect<void>;
   /** How it stops, as the module says: STOP_CALLS_MS and STOP_LINGER_MS but for tests. */
   readonly stopping?: { readonly callsMs: number; readonly lingerMs: number };
   /** What the spans of a key's requests say of it beside its key, as the workspace it names: none unless given. */
@@ -332,7 +334,7 @@ const Flights = Schema.Struct({ flights: Schema.Number });
 const decodeFlights = Schema.decodeUnknownOption(Flights);
 
 /** Serves the front on `port` until the scope closes, as the module says. */
-export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, grants, relay, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
+export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, grants, relay, relayed = () => Effect.void, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
   const binder = yield* Binder;
   const kube = yield* KubeClient;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -602,7 +604,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       const passed = (to: Routed) =>
         Effect.gen(function*() {
           // One that binds nothing only reads what the binding has, as whether it is idle, and so keeps it no longer.
-          if (!unbound) yield* active(key, to.pool, to.binding);
+          if (!unbound) yield* Effect.andThen(active(key, to.pool, to.binding), relayed(to.binding));
           yield* spanEvent("alasio.front.forwarded", { "alasio.binder.binding": to.binding, "k8s.namespace.name": to.pool.namespace });
           // A call holds its binding against its caller's release while it is under way; a GET does not, as the
           // stream an MCP client listens on for what its server sends of its own, open for as long as the client is,

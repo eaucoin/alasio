@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
 import { CoreV1Api, KubeConfig, type V1Deployment, type V1Node, type V1Pod, type V1PodSpec, type V1PodTemplateSpec } from "@kubernetes/client-node";
-import { Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect";
+import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 import { added, collected } from "./support/metrics.ts";
@@ -18,7 +18,7 @@ import { freeLabels, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
-import { ATTACH_DURATION, DETACH_DURATION, makeSessions, type SessionsOptions } from "../src/gateway/sessions.ts";
+import { ATTACH_DURATION, DETACH_DURATION, makeSessions, type SessionsOptions, STATUS_POLL } from "../src/gateway/sessions.ts";
 import { makeStandbys, STANDBY_MEMORY_BYTES, type Standbys } from "../src/gateway/standbys.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import type { CheckpointRequest, Manifest } from "../src/node-agent/agent.ts";
@@ -247,6 +247,8 @@ const options = (env: SessionsEnvironment & { template?: V1PodTemplateSpec }, po
   },
   pools: { none: "sandboxes-none", full: "sandboxes-full" },
   releaseAfterMs: 60_000,
+  // Each bound pod's bayma asked how it stands at each look, as the tests look when they will, but where a test says otherwise.
+  statusPoll: { firstMs: 0, mostMs: 0 },
   podPort,
   quotaBytes: 2 * 1024 ** 3,
   bindingKey,
@@ -2155,14 +2157,144 @@ test("a bound pod ending whose key was bound anew to another pod before its rele
   assert.deepEqual(recorded.asked, []);
 });
 
-/** A stand-in for bayma's /status that says its state generation too, as bayma 0.14 does. */
-async function baymaOfGeneration(): Promise<{ port: number; status: { execsRunning: number; execsQueued: number; idleSinceMs: number | null; generation: number }; close: () => void }> {
-  const stand = { status: { execsRunning: 0, execsQueued: 0, idleSinceMs: 0 as number | null, generation: 1 } };
-  const server = createServer((_incoming, outgoing) => void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(stand.status)));
+/** A stand-in for bayma's /status that says its state generation too, as bayma 0.14 does, and how many times it was asked. */
+async function baymaOfGeneration(): Promise<{ port: number; status: { execsRunning: number; execsQueued: number; idleSinceMs: number | null; generation: number }; readonly asked: number; close: () => void }> {
+  const stand = { status: { execsRunning: 0, execsQueued: 0, idleSinceMs: 0 as number | null, generation: 1 }, asked: 0 };
+  const server = createServer((_incoming, outgoing) => {
+    stand.asked += 1;
+    outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(stand.status));
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { port: (server.address() as AddressInfo).port, get status() { return stand.status; }, set status(value) { stand.status = value; }, close: () => server.close() };
+  return { port: (server.address() as AddressInfo).port, get status() { return stand.status; }, set status(value) { stand.status = value; }, get asked() { return stand.asked; }, close: () => server.close() };
 }
+
+/**
+ * Looks at the bound pods of `sessions` every 5 s of the test's clock, as the gateway does, from `from` s to `to` s since
+ * the test's clock was set, sweeping them as often, too, where `sweeping`, `before` run ahead of each look: when, in s, `stand`
+ * was asked at a look, and the keys each sweep released, by when.
+ */
+const lookEvery5s = (
+  sessions: { readonly live: Effect.Effect<void, KubeApiError, never>; readonly sweep: Effect.Effect<readonly string[], KubeApiError, never> },
+  stand: { readonly asked: number },
+  from: number,
+  to: number,
+  { sweeping = false, before = () => Effect.void }: { readonly sweeping?: boolean; readonly before?: (at: number) => Effect.Effect<void, KubeApiError, KubeClient> } = {},
+) =>
+  Effect.gen(function*() {
+    const askedAt: number[] = [];
+    const releasedAt: [number, readonly string[]][] = [];
+    for (let at = from; at <= to; at += 5) {
+      yield* before(at);
+      const was = stand.asked;
+      yield* sessions.live;
+      if (stand.asked > was) askedAt.push(at);
+      if (sweeping) {
+        const released = yield* sessions.sweep;
+        if (released.length > 0) releasedAt.push([at, released]);
+      }
+      yield* TestClock.adjust(5_000);
+    }
+    return { askedAt, releasedAt };
+  });
+
+/** Runs `effect` on the test's clock, set to now, and a KubeClient of its own. */
+const onTestClock = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> =>
+  Effect.runPromise(Effect.andThen(TestClock.setTime(Date.now()), effect).pipe(Effect.provide(Layer.merge(TestClock.layer(), Layer.fresh(KubeClient.layer)))));
+
+test("an idle bound pod's bayma is asked how it stands, as its pods are looked at every 5 s, 5, 10, 20, 40, 60 and 60 s apart, as it says nothing goes on in it", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await baymaOfGeneration();
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), statusPoll: STATUS_POLL }, agents().agents);
+    const key = sessionKey("fs-quiet");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 1_000, generation: 1 };
+    const { askedAt } = await onTestClock(lookEvery5s(sessions, stand, 0, 215));
+    assert.deepEqual(askedAt, [0, 5, 15, 35, 75, 135, 195]);
+  } finally {
+    stand.close();
+  }
+});
+
+test("an idle bound pod's bayma is asked how it stands again from 5 s apart once a request of its binding is relayed, its Lease's active stamp moves on, or it says its state generation, or its last exec, moved on since", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await baymaOfGeneration();
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), statusPoll: STATUS_POLL }, agents().agents);
+    const key = sessionKey("fs-woken");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    const idleSinceMs = Date.now() - 1_000;
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs, generation: 1 };
+    const { askedAt } = await onTestClock(lookEvery5s(sessions, stand, 0, 210, {
+      before: (at) =>
+        Effect.gen(function*() {
+          // A request relayed by this replica, as its next ask was 60 s on.
+          if (at === 90) yield* sessions.relayed(bound.binding);
+          // One relayed by another, its Lease stamped, as its next ask was 40 s on.
+          if (at === 140) yield* touchLease(env.none, key, yield* Clock.currentTimeMillis);
+          // Between two asks, as its next was 10 s on, its state generation alone moved on, as bayma moves it of its own.
+          if (at === 150) stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs, generation: 2 };
+          // And, as its next was 20 s on, the time of its last exec alone.
+          if (at === 175) stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: idleSinceMs + 174_000, generation: 2 };
+        }),
+    }));
+    assert.deepEqual(askedAt, [0, 5, 15, 35, 75, 90, 95, 105, 125, 140, 145, 155, 160, 170, 190, 195, 205]);
+  } finally {
+    stand.close();
+  }
+});
+
+test("an idle bound pod whose bayma is asked how it stands seldom is released by the sweep within its wait and a sweep's 5 s of its last exec all the same", async () => {
+  const env = await environment(1);
+  const stand = await baymaOfGeneration();
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), statusPoll: STATUS_POLL }, agents().agents);
+    const key = sessionKey("fs-released");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    // Its last exec ran as the test's clock is set, after its bind's stamp: its wait, 60 s, is over at 60 s.
+    const idleSinceMs = Date.now() + 1_000;
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs, generation: 1 };
+    const { releasedAt } = await onTestClock(Effect.andThen(TestClock.setTime(idleSinceMs), lookEvery5s(sessions, stand, 0, 60, { sweeping: true })));
+    assert.deepEqual(releasedAt, [[60, [key]]]);
+  } finally {
+    stand.close();
+  }
+});
+
+test("a bound pod whose sandbox was killed for its memory while its bayma is asked how it stands seldom is released as oom at the next look all the same", async () => {
+  const env = await environment(1, { gvisor: true, memoryLimit: "1Gi" });
+  const stand = await baymaOfGeneration();
+  const recorded = agents();
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), statusPoll: STATUS_POLL }, recorded.agents);
+    const key = sessionKey("fs-killed-idle");
+    const oomBefore = await releasedFor(env.namespace, "oom");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 1_000, generation: 1 };
+    await onTestClock(Effect.gen(function*() {
+      // Its next ask 60 s on, at 135 s.
+      assert.deepEqual((yield* lookEvery5s(sessions, stand, 0, 75)).askedAt, [0, 5, 15, 35, 75]);
+      // Ended as kubelet says one the kernel killed for its memory ended, then looked at, its bayma not asked.
+      yield* withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 137, reason: "OOMKilled" } } }] } }));
+      assert.deepEqual((yield* lookEvery5s(sessions, stand, 80, 80)).askedAt, []);
+      // Its release under way, its pod's end waited for on the test's clock.
+      for (const deadline = Date.now() + 10_000; (yield* readLease(env.none, key)) !== null; yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)))) {
+        assert.ok(Date.now() < deadline, "its binding was not let go");
+        yield* TestClock.adjust(500);
+      }
+    }));
+    // Taken live by none, into none.
+    assert.deepEqual(recorded.asked, [`record ${env.namespace}/fs-killed-idle released into none`, `detach node-a ${env.namespace}/${bound.pod}`]);
+    await countedReleased(env.namespace, "oom", oomBefore);
+  } finally {
+    stand.close();
+  }
+});
 
 test("a bound pod whose execs run is saved live every liveEvery, its sandbox running on, and its snapshot spent by its node's agent once bayma's generation moves on from it", async () => {
   const env = await environment(1, { gvisor: true });
