@@ -37,6 +37,7 @@ import {
   ROLLS_WITH_CONFIG_ANNOTATION,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
+import { awaitPlatformRoom, type NoRoomForPlatform } from "./room.ts";
 import { awaitGone, awaitReady, awaitRolled, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
@@ -139,7 +140,7 @@ export function labelled(object: KubernetesObject): KubernetesObject {
 const key = (ref: ObjectRef): string => `${ref.apiVersion}/${ref.kind}/${ref.namespace ?? ""}/${ref.name}`;
 
 /** How applying an installation fails. */
-export type ApplyError = KubeApiError | NotReadyInTime | RolloutFailed | PolicyNotInForce;
+export type ApplyError = KubeApiError | NotReadyInTime | RolloutFailed | PolicyNotInForce | NoRoomForPlatform;
 
 /** How long the policies of pods are waited for to hold them as applied before any workload is, at most, whatever the apply's timeout. */
 const POLICY_IN_FORCE_MS = 60_000;
@@ -425,6 +426,10 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
     }
     if (phase.includes("PriorityClass")) yield* replaceChangedClasses(batch, options);
     if (phase.includes("Deployment")) {
+      // No pod of the platform's rolled before the nodes have room for what they ask more, as none takes another pod's place (./room.ts).
+      const began = yield* Clock.currentTimeMillis;
+      yield* awaitPlatformRoom(batch, yield* sharedAfter(options, spent));
+      spent += (yield* Clock.currentTimeMillis) - began;
       // No pod made by a workload before its policy holds it as applied.
       yield* policiesInForce(objects);
       yield* handOverReplicas(batch);

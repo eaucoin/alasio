@@ -152,6 +152,12 @@ export interface KubeconfigRef {
   readonly context?: string | undefined;
 }
 
+/** A kubelet's configuration, as far as alasio reads it: its eviction thresholds, by signal. */
+export interface KubeletConfiguration {
+  readonly evictionSoft?: Readonly<Record<string, string>>;
+  readonly evictionHard?: Readonly<Record<string, string>>;
+}
+
 /** What `list` is given beyond the kind. */
 export interface ListOptions {
   /** The namespace listed; every namespace when none is given. */
@@ -220,6 +226,8 @@ export class KubeApi extends Context.Service<KubeApi, {
   readonly portForward: (target: PodRef, port: number, connection: Duplex) => Effect.Effect<void, KubeApiError>;
   /** The pods the kubelet of `node` lists as its own, as the API server's proxy of it answers. */
   readonly nodePods: (node: string) => Effect.Effect<readonly V1Pod[], KubeApiError>;
+  /** The configuration the kubelet of `node` runs with, as the API server's proxy of its /configz answers: its eviction thresholds among it. */
+  readonly kubeletConfig: (node: string) => Effect.Effect<KubeletConfiguration, KubeApiError>;
   /** The values now of the external metric `name` in `namespace`, of what `labelSelector` selects, as the API's external metrics answer them (KEDA's). */
   readonly externalMetric: (namespace: string, name: string, labelSelector: string) => Effect.Effect<readonly string[], KubeApiError>;
 }>()("alasio/kube/KubeApi") {
@@ -469,6 +477,8 @@ function makeKubeApi(kubeConfig: KubeConfig, busyUntil: number | undefined): Kub
       }).pipe(Effect.map(({ items }) => (items ?? []).map(({ value }) => value))),
     nodePods: (node) =>
       json<{ readonly items?: readonly V1Pod[] | null }>({ method: "GET", path: `/api/v1/nodes/${encodeURIComponent(node)}/proxy/pods` }).pipe(Effect.map(({ items }) => items ?? [])),
+    kubeletConfig: (node) =>
+      json<{ readonly kubeletconfig?: KubeletConfiguration }>({ method: "GET", path: `/api/v1/nodes/${encodeURIComponent(node)}/proxy/configz` }).pipe(Effect.map(({ kubeletconfig }) => kubeletconfig ?? {})),
     list: <T extends KubernetesObject>(kind: Kind, { namespace, labelSelector, fieldSelector }: ListOptions = {}) =>
       json<{ readonly items: readonly T[] }>({ method: "GET", path: collectionPath(kind, namespace), query: { labelSelector, fieldSelector } }).pipe(
         Effect.map(({ items }) => items.map((item) => ({ ...item, apiVersion: kind.apiVersion, kind: kind.kind }))),

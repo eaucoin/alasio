@@ -11,7 +11,8 @@
  * - in alasio's namespace, under alasio's names, which the operator is told, as it makes
  *   their certificate and puts its CA in the APIService and the webhooks; what it may
  *   write there is its certificate's Secret alone, and it reads no Secret elsewhere;
- * - restricted, on pinned images, under the floor's priority, with small requests;
+ * - restricted, on pinned images, its operator and metrics API server under the platform's
+ *   priority, as nothing KEDA sleeps wakes without them, its webhooks under the floor's;
  * - neither its HTTP add-on, as nothing of alasio's scales on HTTP requests, nor the
  *   aggregated roles that give the cluster's users its objects.
  *
@@ -120,7 +121,7 @@ function operator(config: InstallConfig): KubernetesObject[] {
     ...HEALTH_PROBES,
     resources: operator.resources,
     volumeMounts: [certs.mount],
-  }, [certs.volume]);
+  }, [certs.volume], "platform");
 }
 
 /** The metrics API server, which serves the API server the metrics of ScaledObjects' triggers, from the operator. */
@@ -146,7 +147,7 @@ function metricsApiServer(config: InstallConfig): KubernetesObject[] {
     readinessProbe: { httpGet: { path: "/readyz", port: 6443, scheme: "HTTPS" }, initialDelaySeconds: 5 },
     resources: metricsApiServer.resources,
     volumeMounts: [{ name: "tmp", mountPath: "/tmp" }, certs.mount],
-  }, [{ name: "tmp", emptyDir: {} }, certs.volume]);
+  }, [{ name: "tmp", emptyDir: {} }, certs.volume], "platform");
 }
 
 /** The admission webhooks, which refuse a ScaledObject that cannot work, such as two on one workload. */
