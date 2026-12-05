@@ -34,7 +34,7 @@ import { posix } from "node:path";
 import type { KubernetesObject, V1Container, V1LabelSelector, V1PodSpec, V1PodTemplateSpec, V1ResourceRequirements } from "@kubernetes/client-node";
 
 import { SERVING_LABEL } from "../../../neon/control/endpoints.ts";
-import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../../../src/binder/names.ts";
+import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL, SERVING_CONDITION } from "../../../src/binder/names.ts";
 import { branchNamespace, branchSessionsNamespace } from "../../../src/branch/names.ts";
 import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, ownDirectory, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
 import { BUSY_ANNOTATIONS, BUSY_LABEL } from "../../../src/kube/busy-label.ts";
@@ -934,25 +934,28 @@ const POD_STATUS_FIELDS = [
 ] as const;
 
 /**
- * What `account`, the sandbox gateway's, may change of a pod's status, as it lets a restore's
- * pod be ready once its node's agent resumed its sandbox (src/gateway/snapshots.ts): the
- * RESUMED_CONDITION of a pool's pod in `namespace` that is gated on it, set true, and nothing
- * else, its addresses above all, which network policies are programmed from. RBAC lets it
- * patch the status of any pod of the namespace, whole.
+ * What `account`, the sandbox gateway's, may change of a pod's status, as it lets a pool's pod
+ * be ready by its readiness gates' conditions: a restore's once its node's agent resumed its
+ * sandbox (src/gateway/snapshots.ts), and any once its bind found it accepting
+ * (src/binder/binder.ts). The RESUMED_CONDITION or SERVING_CONDITION of a pool's pod in
+ * `namespace` that is gated on it, set true, and nothing else, its addresses above all, which
+ * network policies are programmed from. RBAC lets it patch the status of any pod of the
+ * namespace, whole.
  */
-export function resumedConditionPolicy(name: string, account: string, namespace: string): KubernetesObject[] {
-  const resumed = JSON.stringify(RESUMED_CONDITION);
-  const others = (object: string) => `${object}.status.?conditions.orValue([]).filter(condition, condition.type != ${resumed})`;
+export function readinessConditionsPolicy(name: string, account: string, namespace: string): KubernetesObject[] {
+  const gates = `[${JSON.stringify(RESUMED_CONDITION)}, ${JSON.stringify(SERVING_CONDITION)}]`;
+  const others = (object: string) => `${object}.status.?conditions.orValue([]).filter(condition, !(condition.type in ${gates}))`;
   return admissionPolicy(name, [{ apiGroups: [""], resources: ["pods/status"], operations: ["UPDATE"] }], `request.userInfo.username == "${account}"`, [
     {
       expression: `request.namespace == ${JSON.stringify(namespace)} && ${JSON.stringify(POOL_LABEL)} in object.metadata.?labels.orValue({}) && ` +
-        `object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == ${resumed})`,
-      message: "the sandbox gateway sets the status of no pod but a restore's of its pools'",
+        `object.status.?conditions.orValue([]).all(condition, !(condition.type in ${gates}) || ` +
+        `object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))`,
+      message: "the sandbox gateway sets the status of no pod but its pools', and of a condition none but those its readiness gates name",
     },
     {
       expression: `${others("object")} == ${others("oldObject")} && ` +
-        `object.status.?conditions.orValue([]).all(condition, condition.type != ${resumed} || condition.status == "True")`,
-      message: `the sandbox gateway sets no condition of a pod's but ${RESUMED_CONDITION}, and that true`,
+        `object.status.?conditions.orValue([]).all(condition, !(condition.type in ${gates}) || condition.status == "True")`,
+      message: `the sandbox gateway sets no condition of a pod's but ${RESUMED_CONDITION} and ${SERVING_CONDITION}, and those true`,
     },
     {
       expression: POD_STATUS_FIELDS.map((field) =>

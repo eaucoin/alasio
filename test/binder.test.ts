@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isIP } from "node:net";
+import { type AddressInfo, createServer, isIP } from "node:net";
 import { before, test } from "node:test";
 
 import type { V1Pod } from "@kubernetes/client-node";
@@ -9,7 +9,7 @@ import { added } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { BIND_DURATION, BindStepFailed, BindTimeout, Binder, type BinderOptions } from "../src/binder/binder.ts";
 import { ACTIVE_ANNOTATION, type BindingLease, claim, markReleasing, markTier, readLease, reconcile, RELEASING_ANNOTATION, releaseLease, renewLease, takeLease, TIER_ANNOTATION } from "../src/binder/bindings.ts";
-import { BINDING_LABEL, boundLabels, FREE_LABEL, freeLabels, KEY_ANNOTATION, keyHash, leaseName, type Pool, POOL_LABEL } from "../src/binder/names.ts";
+import { BINDING_LABEL, boundLabels, FREE_LABEL, freeLabels, KEY_ANNOTATION, keyHash, leaseName, type Pool, POOL_LABEL, SERVING_CONDITION } from "../src/binder/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
@@ -368,6 +368,45 @@ test("a pod gated on a condition serves once the condition holds, whatever kubel
   await run(binder(), withKube((client) => client.patchPodStatus(of.namespace, "ungated", status({ ContainersReady: "True", Ready: "False" }))));
   const ungated = await bindIn(layer, (each) => Effect.flip(each.bind(of, "sessionfs:ungated")));
   assert.ok(ungated instanceof BindTimeout && ungated.waited === "pod serving", String(ungated));
+});
+
+test("a pod whose readiness is its binder's, gated on its serving condition and probed by no kubelet, serves once it accepts on its port, the bind setting its condition then, and not before", async () => {
+  const of = await pool();
+  const layer = binderOf({ waitMs: 8_000 });
+  const key = "sessionfs:accepting";
+  // A port of the test's own, nothing accepting on it until the test listens again.
+  const listener = createServer((socket) => socket.end());
+  try {
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const port = (listener.address() as AddressInfo).port;
+    await new Promise<void>((resolve, reject) => listener.close((error) => (error ? reject(error) : resolve())));
+    // Free, running at that address, its container running, and Ready not, as kubelet says a pod whose gate's condition is unset.
+    await run(binder(), withKube((client) =>
+      Effect.gen(function*() {
+        yield* client.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name: "accepting", namespace: of.namespace, labels: { ...freeLabels(of) } }, spec: { containers: [{ name: "bayma", image: "agent", ports: [{ name: "mcp", containerPort: port }] }], readinessGates: [{ conditionType: SERVING_CONDITION }] } });
+        yield* client.patchPodStatus(of.namespace, "accepting", { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "ContainersReady", status: "True" }, { type: "Ready", status: "False" }] } });
+      })
+    ));
+    const bound = await bindIn(layer, (each) =>
+      Effect.gen(function*() {
+        const binding = yield* Effect.forkChild(each.bind(of, key));
+        // Not serving while nothing accepts on its port.
+        yield* Effect.sleep("1500 millis");
+        assert.equal(binding.pollUnsafe(), undefined);
+        assert.equal(yield* each.bound(of, key), null);
+        // Accepting: serving, to the bind waiting on it, kubelet saying it Ready or not.
+        yield* Effect.promise(() => new Promise<void>((resolve) => listener.listen(port, "127.0.0.1", resolve)));
+        const { heldAt: _heldAt, ...got } = yield* Fiber.join(binding);
+        assert.deepEqual(yield* each.bound(of, key), got);
+        return got;
+      })
+    );
+    assert.deepEqual([bound.pod, bound.address], ["accepting", "127.0.0.1"]);
+    const pod = await run(binder(), withKube((client) => client.read("v1", "Pod", of.namespace, "accepting"))) as V1Pod | null;
+    assert.deepEqual(pod?.status?.conditions?.filter(({ type }) => type === SERVING_CONDITION).map(({ status, reason }) => [status, reason]), [["True", "Accepting"]]);
+  } finally {
+    listener.close();
+  }
 });
 
 test("a binding under way is renewed however long its pod takes to make, so no other binder takes it over meanwhile", async () => {

@@ -22,23 +22,54 @@
  * no way to thaw it waits, as for its pod to serve; and the key's binding as it is now (`bound`)
  * is none meanwhile.
  *
+ * A pool's pod whose readiness is its binder's, gated on SERVING_CONDITION (./names.ts) with no
+ * readiness probe of kubelet's, is said serving by the bind that waits for it, once it accepts
+ * on its port: so it serves without a probe period's wait, and stays Ready while it is frozen.
+ *
  * Each bind and release is traced, step by step, its spans saying its key, its pool, and what
  * `attributesOf` says of the key beside: a bind's Lease taken, its pod got and readied, and its
  * wait for the pod to serve; a release's step before, and its end, a trace of its own, linked to
  * the release's, where it runs on in the background.
  */
 import { randomUUID } from "node:crypto";
+import { connect } from "node:net";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { Clock, Context, Effect, Fiber, Layer, Schema, Semaphore } from "effect";
 
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { type Attributes, currentTraceparent, meter, withAlasioSpan } from "../telemetry/index.ts";
-import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
-import { boundAnnotations, boundLabels, type Pool } from "./names.ts";
+import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, running, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
+import { boundAnnotations, boundLabels, type Pool, SERVING_CONDITION } from "./names.ts";
 
 /** How often a bind looks again, for a free pod, a binding another has under way, or its pod serving. */
 export const BIND_POLL_MS = 250;
+/** How long a bind's try of a pod's port waits to connect, as kubelet's tcpSocket probe waits by default. */
+const ACCEPT_TIMEOUT_MS = 1_000;
+
+/**
+ * Whether `pod`'s readiness is its binder's to say (SERVING_CONDITION), and not said yet: the port it accepts on, its
+ * first container port, where so; null where not.
+ */
+const awaitsServing = (pod: V1Pod): number | null => {
+  const gated = (pod.spec?.readinessGates ?? []).some(({ conditionType }) => conditionType === SERVING_CONDITION);
+  const said = (pod.status?.conditions ?? []).some(({ type, status }) => type === SERVING_CONDITION && status === "True");
+  return gated && !said ? (pod.spec?.containers.flatMap(({ ports }) => ports ?? [])[0]?.containerPort ?? null) : null;
+};
+
+/** Whether `address` accepts a TCP connection on `port` within ACCEPT_TIMEOUT_MS: one made and closed, as kubelet's tcpSocket probe makes one. */
+const accepts = (address: string, port: number): Effect.Effect<boolean> =>
+  Effect.callback<boolean>((resume) => {
+    const socket = connect({ host: address, port, timeout: ACCEPT_TIMEOUT_MS });
+    const said = (accepted: boolean) => {
+      socket.destroy();
+      resume(Effect.succeed(accepted));
+    };
+    socket.once("connect", () => said(true));
+    socket.once("timeout", () => said(false));
+    socket.once("error", () => said(false));
+    return Effect.sync(() => socket.destroy());
+  });
 /**
  * How often a bind renews its Lease while its binding is under way, by default: a sixth of
  * ./bindings.ts's BINDING_TIMEOUT_MS, so it is taken over only after five renewals in a row
@@ -241,12 +272,21 @@ export class Binder extends Context.Service<Binder, {
             () => Effect.sync(() => void waits.set(poolKey(pool), (waits.get(poolKey(pool)) ?? 1) - 1)),
           );
 
-        /** The binding `binding`'s pod `name` once it serves, by `deadline`. */
+        /**
+         * The binding `binding`'s pod `name` once it serves, by `deadline`. A pod whose readiness is its binder's
+         * (SERVING_CONDITION) is said serving once it accepts on its port, running, its condition set true then.
+         */
         const servingBy = (pool: Pool, key: string, binding: string, name: string, deadline: number): Effect.Effect<Bound, KubeApiError | BindTimeout> =>
           Effect.gen(function*() {
             for (;;) {
               const pod = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
               if (pod && serving(pod) && pod.status?.podIP) return { binding, pod: name, address: pod.status.podIP };
+              const port = pod && pod.status?.podIP && running(pod) ? awaitsServing(pod) : null;
+              if (port !== null && (yield* accepts(pod?.status?.podIP ?? "", port))) {
+                const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+                yield* kube.patchPodStatus(pool.namespace, name, { status: { conditions: [{ type: SERVING_CONDITION, status: "True", lastTransitionTime: now, reason: "Accepting" }] } });
+                continue;
+              }
               if ((yield* Clock.currentTimeMillis) >= deadline) return yield* new BindTimeout({ key, pool: pool.name, waited: "pod serving" });
               yield* Effect.sleep(BIND_POLL_MS);
             }
