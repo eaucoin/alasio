@@ -6,12 +6,13 @@
  * release (test/e2e/alasio.test.ts).
  */
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { Result } from "effect";
@@ -259,13 +260,17 @@ esac
     podsFile: pods,
     /** The pods kubectl deleted, `<namespace>/<name>` each. */
     deleted: () => (existsSync(deleted) ? readFileSync(deleted, "utf8").split("\n").filter(Boolean) : []),
-    /** The cut-over, its process's own, with `env` besides, beside what the test runs meanwhile, ended past a minute: what it came to, and what it said. */
-    cutOverAsync: async (env: Readonly<Record<string, string>> = {}) => {
+    /**
+     * The cut-over, its process's own, with `env` besides, beside what the test runs meanwhile, `meanwhile` among it, given
+     * the cut-over's process, ended past a minute: what it came to, and what it said.
+     */
+    cutOverAsync: async (env: Readonly<Record<string, string>> = {}, meanwhile?: (child: ChildProcess) => Promise<void>) => {
       // Its steps traced apart from what it says, on a descriptor of their own.
       const child = spawn("bash", ["-x", SCRIPT], {
         env: { PATH: pathOf(bin), OUT: out, CONFIG: config, UPGRADE: "true", UPGRADE_CHECK: "true", NODE_ROOT: node, BASH_XTRACEFD: "3", ...env },
         stdio: ["ignore", "ignore", "pipe", "pipe"],
       });
+      const besides = meanwhile?.(child);
       let said = "";
       let traced = "";
       child.stderr?.on("data", (chunk: Buffer) => (said += chunk.toString()));
@@ -278,6 +283,7 @@ esac
       const exited = child.exitCode;
       if (!ended) child.kill("SIGKILL");
       assert.ok(ended, `the cut-over ${exited === null ? "ran on" : `exited with ${exited}, its output held open,`} past a minute, its last steps:\n${traced.split("\n").slice(-30).join("\n")}\nhaving said:\n${said}`);
+      await besides;
       return { code: child.exitCode, said };
     },
     /**
@@ -1180,6 +1186,8 @@ function stargzNode({ root, bin, node, pods, passthrough }: { root: string; bin:
   writeFileSync(pods, `${ON_LAYERS.bound} alasio-sessions sandboxes-none-bound\n${PULLED_WHOLE} alasio alasio-gateway-0\n${ON_LAYERS.free} alasio-sessions sandboxes-none-free\n${ON_LAYERS.standby} alasio-sessions sandboxes-none-standby\n${OF_K3S} kube-system coredns-0\n`);
   const calls = join(root, "calls");
   const startFails = join(root, "start-fails");
+  const umountFails = join(root, "umount-fails");
+  const umountHold = join(root, "umount-hold");
   const state = join(root, "daemon");
   writeFileSync(state, "active");
   // Each start a manager of its own, a process of the test's, kept in MANAGERS for the test to end, started at its PID's ticks.
@@ -1201,9 +1209,13 @@ case "$*" in
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
-  // Unmounts what is mounted last at the mount point it is given.
+  // Unmounts what is mounted last at the mount point it is given, waiting first while the test holds it, 10 s at the most;
+  // failing while umountFails is there.
   writeFileSync(join(bin, "umount"), `#!/bin/sh
 echo "umount $*" >>'${calls}'
+waited=0
+while [ -e '${umountHold}' ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+[ ! -e '${umountFails}' ] || { echo "umount: $2: target is busy" >&2; exit 32; }
 mountinfo='${at("/proc/self/mountinfo")}'
 awk -v at="$2" '{ line[NR] = $0; if ($5 == at) last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print line[i] }' "$mountinfo" >"$mountinfo.left"
 mv "$mountinfo.left" "$mountinfo"
@@ -1218,6 +1230,10 @@ mv "$mountinfo.left" "$mountinfo"
       return read;
     },
     startFails: (fails: boolean) => (fails ? writeFileSync(startFails, "") : rmSync(startFails, { force: true })),
+    /** What systemctl and umount were asked so far, left for `calls` to say. */
+    asked: () => (existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []),
+    umountFails: (fails: boolean) => (fails ? writeFileSync(umountFails, "") : rmSync(umountFails, { force: true })),
+    umountHold: (held: boolean) => (held ? writeFileSync(umountHold, "") : rmSync(umountHold, { force: true })),
     /** Whether the daemon runs, as systemctl says. */
     active: () => readFileSync(state, "utf8").trim() === "active",
   };
@@ -1377,7 +1393,7 @@ test("the cut-over whose daemon does not start again goes on with it when run ag
     node.startFails(true);
     const failed = await at.cutOverAsync();
     assert.notEqual(failed.code, 0);
-    assert.match(failed.said, /FAILED: stargz-snapshotter's daemon could not be started \(remount\.log\): the cut-over run again goes on with it\n$/u);
+    assert.match(failed.said, /FAILED: stargz-snapshotter's daemon could not be started \(remount\.log\): the cut-over run again goes on with it\n[^\n]* stargz-snapshotter's daemon, which the cut-over stopped, could not be started again as it fails \(remount\.log\): no pod starts until it is \(systemctl start stargz-snapshotter\)\n$/u);
     assert.deepEqual(at.deleted(), []);
     assert.equal(await endsWithin(node.manager, 500), false, "the FUSE manager before was killed with its containers running on");
     node.calls();
@@ -1457,6 +1473,51 @@ test("the cut-over whose layers before hold no container, while others run on sn
     assert.equal(run.code, 0, run.said);
     assert.match(run.said, /unmounted the 2 layers it served, lazily, which 0 containers read on[^\n]*\n(?:[^\n]*\n){2}[^\n]* no container runs on the layers before: no pod of theirs to delete\n/u);
     assert.deepEqual(at.deleted(), []);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over that fails once it has stopped the daemon starts it again before it ends, saying so, and goes on from there when run again", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    node.umountFails(true);
+    const failed = await at.cutOverAsync();
+    assert.notEqual(failed.code, 0, failed.said);
+    assert.match(failed.said, new RegExp(`FAILED: the layer ${layer(123)} of stargz-snapshotter's FUSE manager could not be unmounted \\(remount\\.log\\): the cut-over run again goes on with it\\n[^\\n]* started stargz-snapshotter's daemon again, which the cut-over stopped, as it fails: pods start again, and a run again goes on from where this one stopped\\n$`, "u"));
+    assert.deepEqual(node.calls(), ["systemctl stop stargz-snapshotter", `umount -l ${layer(123)}`, "systemctl is-active --quiet stargz-snapshotter", "systemctl start stargz-snapshotter"]);
+    assert.equal(node.active(), true);
+    assert.deepEqual(at.deleted(), []);
+    // Run again: the manager the daemon started as the run before failed a manager before too, its layers' unmounted with the others.
+    node.umountFails(false);
+    const again = await at.cutOverAsync();
+    assert.equal(again.code, 0, again.said);
+    assert.deepEqual(node.calls(), ["systemctl stop stargz-snapshotter", `umount -l ${layer(123)}`, `umount -l ${layer(12)}`, "systemctl is-active --quiet stargz-snapshotter", "systemctl start stargz-snapshotter"]);
+    const [first, second] = readFileSync(join(at.root, MANAGERS), "utf8").split("\n");
+    assert.match(again.said, new RegExp(`stopping stargz-snapshotter's daemon, its FUSE manager ${node.manager.pid}, ${first} serving its layers on[^\\n]*\\n(?:[^\\n]*\\n)*[^\\n]* each layer mounted anew through its FUSE manager ${second}\\n(?:[^\\n]*\\n)*[^\\n]* killed the FUSE manager before, ${node.manager.pid}, [^\\n]*\\n[^\\n]* killed the FUSE manager before, ${first}, `, "u"));
+    assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free", "alasio-sessions/sandboxes-none-standby"]);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over ended by a signal once it has stopped the daemon starts it again as it ends, saying so", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    node.umountHold(true);
+    const ended = await at.cutOverAsync({}, async (child) => {
+      // Its first unmount under way, the daemon stopped.
+      for (let waited = 0; !node.asked().some((call) => call.startsWith("umount ")) && waited < 400; waited++) await sleep(50);
+      child.kill("SIGTERM");
+      node.umountHold(false);
+    });
+    assert.equal(ended.code, 143, ended.said);
+    assert.match(ended.said, /\n[^\n]* started stargz-snapshotter's daemon again, which the cut-over stopped, as it fails: pods start again, and a run again goes on from where this one stopped\n$/u);
+    assert.equal(node.active(), true);
   } finally {
     node.manager.kill();
     at.remove();

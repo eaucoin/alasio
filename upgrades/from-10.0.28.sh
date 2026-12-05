@@ -690,8 +690,10 @@ store_said() {
 # passthrough, as the target's imagePassthrough may set it off, or no daemon of alasio's runs on
 # this machine, as on a cluster in Docker, whose nodes the upgrade makes anew where it changes
 # their configuration, none is mounted anew; nor where the daemon serves no layer lazily, as where
-# every image it holds was pulled whole, its daemon then not stopped at all. Run again, it goes
-# on from where it stopped.
+# every image it holds was pulled whole, its daemon then not stopped at all. Once the daemon is
+# stopped, the cut-over ending by any way but through starts it again where it is stopped still,
+# and says so, so that no pod waits on it until the cut-over is run again. Run again, it goes on
+# from where it stopped.
 STARGZ_ROOT=/var/lib/containerd-stargz-grpc
 # Where the daemon mounts its snapshots' layers, each in a directory of its own.
 STARGZ_SNAPSHOTS=$STARGZ_ROOT/snapshotter/snapshots/
@@ -731,6 +733,26 @@ managers_since() {
 }
 # The FUSE managers of OUT/manager-before, by their PIDs, said as a list.
 managers_before() { awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 }' "$OUT/manager-before"; }
+# From the daemon's stop on, the cut-over ending by any way but through, a failure, set -e's or a signal, starts it again where it
+# is stopped still, said, so that no pod waits on it until a run again: which goes on from where this one stopped.
+stargz_watched() {
+  trap 'stargz_started_again $?' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+stargz_started_again() {
+  local status=$1
+  trap - EXIT
+  if ! systemctl is-active --quiet stargz-snapshotter; then
+    if systemctl start stargz-snapshotter >>"$OUT/remount.log" 2>&1; then
+      log "started stargz-snapshotter's daemon again, which the cut-over stopped, as it fails: pods start again, and a run again goes on from where this one stopped"
+    else
+      log "stargz-snapshotter's daemon, which the cut-over stopped, could not be started again as it fails (remount.log): no pod starts until it is (systemctl start stargz-snapshotter)"
+    fi
+  fi
+  exit "$status"
+}
 # The containers whose roots are overlays of a layer before (OUT/layers-before), by their ids: each overlay's lowerdirs read as
 # containerd writes them, absolute, or, where they would not fit a page of options, relative to the snapshots directory of its
 # snapshotter, its upperdir's; each layer told by the stargz-snapshotter snapshot it is (STARGZ_SNAPSHOTS<id>/fs), not its path.
@@ -793,6 +815,7 @@ layers_mounted_anew() {
       for pid in $(managers_since); do printf '%s %s\n' "$pid" "$(started_at "$pid")" >>"$OUT/manager-before"; done
     fi
     log "stopping stargz-snapshotter's daemon, its FUSE manager $(managers_before) serving its layers on (remount.log)"
+    stargz_watched
     systemctl stop stargz-snapshotter >>"$OUT/remount.log" 2>&1 || fail "stargz-snapshotter's daemon could not be stopped (remount.log): the cut-over run again goes on with it"
     # The layers the managers before serve, as they were before any was unmounted: those of a run before too, and any mounted since.
     served=$(served_layers) || fail "the layers stargz-snapshotter's daemon serves could not be read from $node_root/proc/self/mountinfo"
@@ -816,6 +839,8 @@ layers_mounted_anew() {
     date -u +%FT%TZ >"$OUT/unmounted"
     log "unmounted the $(wc -l <"$OUT/layers-before") layers it served, lazily, which $(wc -l <"$OUT/containers-before") containers read on, the manager serving them still"
   fi
+  # A run before's, which stopped the daemon, as this one's: started again however this one ends.
+  stargz_watched
   if ! systemctl is-active --quiet stargz-snapshotter; then
     log "starting stargz-snapshotter's daemon, which starts a FUSE manager of its own and mounts each layer again through it, under FUSE passthrough"
     systemctl start stargz-snapshotter >>"$OUT/remount.log" 2>&1 || fail "stargz-snapshotter's daemon could not be started (remount.log): the cut-over run again goes on with it"
@@ -868,6 +893,7 @@ layers_mounted_anew() {
       log "the FUSE manager before, $before, had ended already, with the layers it served, which nothing reads"
     fi
   done <"$OUT/manager-before"
+  trap - EXIT HUP INT TERM
   date -u +%FT%TZ >"$OUT/remounted"
   log "the session image's layers mounted anew, under FUSE passthrough, $(seconds_since "$began") s after this run of the step began"
 }
