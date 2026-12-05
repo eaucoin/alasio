@@ -8,17 +8,17 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { V1Deployment, V1Pod, V1Service } from "@kubernetes/client-node";
+import type { V1DaemonSet, V1Deployment, V1Pod, V1Service } from "@kubernetes/client-node";
 
 import { NODE_PINS, STARGZ_SERVICE } from "../../cli/src/cluster/node.ts";
 import { selectorOf } from "../../cli/src/kube/rollout.ts";
-import { NAMESPACE, selectorLabels } from "../../cli/src/manifests/common.ts";
+import { componentName, NAMESPACE, selectorLabels } from "../../cli/src/manifests/common.ts";
 import { GATEWAY as STORE_GATEWAY } from "../../cli/src/manifests/object-store.ts";
 import { FREE_LABEL } from "../../src/binder/names.ts";
-import { CONTAINERD, gvisorHandler, NODE_AGENT_TOKEN_VARIABLE } from "../../src/node-agent/names.ts";
+import { CONTAINERD, gvisorHandler, NODE_AGENT_TOKEN_VARIABLE, RESTORES_BY_URL_SINCE_VARIABLE } from "../../src/node-agent/names.ts";
 import { kube, nodeAgents, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { gone } from "./alasio.ts";
-import type { Shaping } from "./shaping.ts";
+import { canaryBroken, type Counts, type Shaping, settledCounts } from "./shaping.ts";
 import { BENCH_DIR, COMMON, PROFILE, PROFILES, TOXIPROXY } from "./settings.ts";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -27,10 +27,16 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const RUNSC_LOGS = "/var/log/runsc";
 /** The CRI client on the node: k3s's own. */
 const CRICTL = "k3s crictl";
-/** The chain of rules, in each node agent's network namespace, that counts its traffic with the store (storeBytes). */
+/** The chain of rules, in each node agent's network namespace, that counts its traffic with the store (storeBytes); the node's own is counted by NODE_SENT_RULE and NODE_RECEIVED_RULE. */
 const STORE_CHAIN = "BENCH-STORE";
-/** The user toxiproxy runs as, in an agent's network namespace and in the node's, whose connections are not sent to it again. */
-const PROXY_UID = 65534;
+/**
+ * The user toxiproxy runs as, in an agent's network namespace and in the node's, whose connections are not sent to it
+ * again: one of its own, which no user of the node's is, nor anything the node runs (shapeAgents checks), so that the
+ * connections the rules let around toxiproxy are its alone.
+ */
+const PROXY_UID = 64_311;
+/** The user the canary connects as (shapeAgents), around toxiproxy on purpose, as no user of the node's is either. */
+const CANARY_UID = 64_312;
 /**
  * Where the profile's toxiproxy listens in each node agent's network namespace, for the agent's own connections to the
  * store; and in the node's, for those of what runs there, the restores' checkpoint gofers reading the store directly
@@ -40,9 +46,12 @@ const SHAPED = {
   agent: { api: "127.0.0.1:8474", listen: "127.0.0.1:28333" },
   node: { api: "127.0.0.1:8475", listen: "127.0.0.1:28334" },
 } as const;
-/** The comments of the rules that send connections to the store to toxiproxy, and that count those that reach it otherwise (shapingHeld). */
+/** The comments of the rules that send connections to the store to toxiproxy, and that count those that reach it otherwise (shaping). */
 const SHAPED_RULE = "bench-shaped";
 const UNSHAPED_RULE = "bench-unshaped";
+/** The comments of the rules that count, in the node's own network namespace, what it sends the store and receives from it (countStore). */
+const NODE_SENT_RULE = "bench-store-sent";
+const NODE_RECEIVED_RULE = "bench-store-received";
 
 /** The id of the pod sandbox of the pod `name`, as containerd names it, which its sandbox's boot log is under. */
 export async function sandboxIdOf(node: string, name: string): Promise<string> {
@@ -103,27 +112,48 @@ export async function layerCacheBytes(node: string): Promise<number | null> {
 }
 
 /**
- * The bytes that moved between the node agents' network and the store, as counted by
- * the rules countStore puts in the agent's network namespace on `node`: sent to it and received
- * from it, all the agent's clients of the bucket together (its uploads, its proxy of the restores'
- * reads, its fetches), and toxiproxy's on the emulated profiles, which carries them.
+ * The bytes that moved between `node` and the store, as counted by the rules countStore puts in its node agent's network
+ * namespace and in the node's own: sent to it and received from it, all the agent's clients of the bucket together (its
+ * uploads, its proxy of the restores' reads, its fetches), and the node's (the restores' checkpoint gofers reading the
+ * store by URLs), and toxiproxy's on the emulated profiles, which carries them.
  */
 export async function storeBytes(node: string): Promise<{ readonly sent: number; readonly received: number }> {
-  const listed = await onNode(node, `nsenter --target ${await agentPid(node)} --net sh -c 'iptables -L ${STORE_CHAIN} -v -x -n'`);
-  const bytes = (direction: string) => Number(listed.split("\n").find((line) => line.includes(`/* ${direction} */`))?.trim().split(/\s+/u)[1] ?? NaN);
-  return { sent: bytes("sent"), received: bytes("received") };
+  const [[, inAgent] = ["agent", ""]] = await networksOf(node);
+  const bytes = (listed: string, comment: string) => Number(listed.split("\n").find((line) => line.includes(`/* ${comment} */`))?.trim().split(/\s+/u)[1] ?? NaN);
+  const agent = await onNode(node, `${inAgent} iptables -L ${STORE_CHAIN} -v -x -n`);
+  const [out, into] = [await onNode(node, "iptables -t mangle -L POSTROUTING -v -x -n"), await onNode(node, "iptables -t mangle -L INPUT -v -x -n")];
+  return { sent: bytes(agent, "sent") + bytes(out, NODE_SENT_RULE), received: bytes(agent, "received") + bytes(into, NODE_RECEIVED_RULE) };
 }
 
-/** Counts, in the agent's network namespace on `node`, what it sends to the store's Service and receives from it (storeBytes). */
+/** `node`'s network namespaces that reach the store, each with what enters it: its node agent's, and the node's own. */
+async function networksOf(node: string): Promise<readonly (readonly ["agent" | "node", string])[]> {
+  return [["agent", `nsenter --target ${await agentPid(node)} --net`], ["node", ""]];
+}
+
+/** The nodes countStore and shapeAgents put rules and toxiproxies on, which unshapeNodes takes off. */
+const touched = new Set<string>();
+
+/**
+ * Counts what `node`'s agent sends the store's Service and receives from it, in its network namespace, and what the node
+ * itself does, in its own (storeBytes), but over the loopback, as a client's to toxiproxy is. In the node's, a connection
+ * is matched by the Service's address it was made to, as the node translates it to a pod's, once it has; and only the
+ * node's own, sent from its addresses and received in it, not its pods' that it passes on, nor again as its bridge to
+ * them passes it on: in the mangle table, which no controller of the node's writes, as k3s's network policy controller
+ * writes the filter table's whole, its counters with it.
+ */
 export async function countStore(node: string): Promise<void> {
   const address = await storeAddress();
-  const inNetns = `nsenter --target ${await agentPid(node)} --net`;
+  touched.add(node);
+  const [[, inAgent] = ["agent", ""]] = await networksOf(node);
+  const store = `-p tcp -m conntrack --ctorigdst ${address} --ctorigdstport 8333`;
   await onNode(node, [
-    `${inNetns} iptables -N ${STORE_CHAIN}`,
-    `${inNetns} iptables -A ${STORE_CHAIN} ! -o lo -d ${address} -p tcp --dport 8333 -m comment --comment sent`,
-    `${inNetns} iptables -A ${STORE_CHAIN} ! -i lo -s ${address} -p tcp --sport 8333 -m comment --comment received`,
-    `${inNetns} iptables -I OUTPUT -j ${STORE_CHAIN}`,
-    `${inNetns} iptables -I INPUT -j ${STORE_CHAIN}`,
+    `${inAgent} iptables -N ${STORE_CHAIN}`,
+    `${inAgent} iptables -A ${STORE_CHAIN} ! -o lo -d ${address} -p tcp --dport 8333 -m comment --comment sent`,
+    `${inAgent} iptables -A ${STORE_CHAIN} ! -i lo -s ${address} -p tcp --sport 8333 -m comment --comment received`,
+    `${inAgent} iptables -I OUTPUT -j ${STORE_CHAIN}`,
+    `${inAgent} iptables -I INPUT -j ${STORE_CHAIN}`,
+    `iptables -t mangle -I POSTROUTING 1 ! -o lo ${store} --ctdir ORIGINAL -m addrtype --src-type LOCAL -m physdev ! --physdev-is-bridged -m comment --comment ${NODE_SENT_RULE}`,
+    `iptables -t mangle -I INPUT 1 ! -i lo ${store} --ctdir REPLY -m comment --comment ${NODE_RECEIVED_RULE}`,
   ].join(" && "));
 }
 
@@ -279,31 +309,47 @@ export async function inAgentNetwork(node: string, argv: readonly string[]): Pro
 }
 
 /**
- * Puts the profile's toxics between the store and every client of it on each node: toxiproxy, as an unprivileged user,
- * in each node agent's network namespace for the agent's own connections, and in the node's for what reads the store
- * from there, the restores' checkpoint gofers reading it directly (presigned); each one's connections to the store's
- * Service sent to its toxiproxy, before the Service's own rules (kube-proxy's) send them on, and those that reach the
- * store otherwise counted (shapingHeld). Then the agent started again, so it makes its connections anew.
+ * Puts the profile's toxics between the store and every client of it on each node: toxiproxy, as a user of its own
+ * (PROXY_UID), in each node agent's network namespace for the agent's own connections, and in the node's for what reads
+ * the store from there, the restores' checkpoint gofers reading it directly (presigned); each one's connections to the
+ * store's Service sent to its toxiproxy, before the Service's own rules (kube-proxy's) send them on, and those that reach
+ * the store otherwise counted (shaping). Then the agent started again, so it makes its connections anew; and a canary,
+ * one connection from each namespace around toxiproxy, which must be counted as one, so that a count of none means none.
+ * The store's Service is of IPv4 alone, which the rules match: one of IPv6 too fails it.
  */
 export async function shapeAgents(): Promise<void> {
   if (!PROFILES[PROFILE]?.emulated) return;
   const address = await storeAddress();
+  const families = (await kube.get<V1Service>(ref("Service", STORE_GATEWAY, NAMESPACE)))?.spec?.ipFamilies ?? [];
+  if (families.join() !== "IPv4") throw new Error(`the store's Service ${STORE_GATEWAY} is of ${families.join(" and ") || "no family"}, where the profile is put on IPv4 alone`);
   const server = join(BENCH_DIR, "toxiproxy-server");
   const shape = new URL("store/shape.ts", COMMON).pathname;
   for (const node of (await nodeAgents()).keys()) {
+    touched.add(node);
+    // Its users its own: none of the node's, nothing the node runs as them.
+    for (const uid of [PROXY_UID, CANARY_UID]) {
+      const used = await onNode(node, `{ getent passwd ${uid}; ps -e -o uid= | awk '$1 == ${uid}'; } || true`);
+      if (used.trim() !== "") throw new Error(`the user ${uid}, toxiproxy's or its canary's, is one of ${node}'s already: ${used.trim()}`);
+    }
     await onNode(node, `[ -x ${server} ] || { curl -fsSL -o ${server} https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY}/toxiproxy-server-linux-amd64 && chmod +x ${server}; }`);
     const pid = await agentPid(node);
     for (const [where, inNetns] of [["agent", `nsenter --target ${pid} --net`], ["node", ""]] as const) {
       const { api, listen } = SHAPED[where];
       const [host, port] = api.split(":");
-      const log = `${BENCH_DIR}/logs/toxiproxy-${where === "agent" ? "" : "node-"}${node}.log`;
+      const log = toxiproxyLog(node, where);
+      // Its own, as one an earlier run left there would answer for it.
+      if ((await onNode(node, `${inNetns} curl -fsS http://${api}/version || true`)).trim() !== "") throw new Error(`a toxiproxy answers at ${api} in ${where}'s network on ${node} already`);
       await onNode(node, `${inNetns} setpriv --reuid=${PROXY_UID} --regid=${PROXY_UID} --clear-groups ${server} -host ${host} -port ${port} >${log} 2>&1 &`);
       await onNode(node, `for _ in $(seq 50); do ${inNetns} curl -fsS http://${api}/version && exit 0; sleep 0.2; done; exit 1`);
       await onNode(node, `${inNetns} ${process.execPath} ${shape} --api http://${api} --profile ${PROFILE} --listen ${listen} --upstream ${address}:8333`);
       await onNode(node, [
-        `${inNetns} iptables -t nat -I OUTPUT 1 -p tcp -d ${address} --dport 8333 -m owner ! --uid-owner ${PROXY_UID} -m comment --comment ${SHAPED_RULE} -j DNAT --to-destination ${listen}`,
-        // What reached the store's Service but not toxiproxy: counted after the rule above has had its turn.
-        `${inNetns} iptables -I OUTPUT 1 -p tcp --syn -m conntrack --ctorigdst ${address} --ctorigdstport 8333 ! -d ${listen.split(":")[0]} -m owner ! --uid-owner ${PROXY_UID} -m comment --comment ${UNSHAPED_RULE}`,
+        // All but toxiproxy's own, and the canary's.
+        `${inNetns} iptables -t nat -I OUTPUT 1 -p tcp -d ${address} --dport 8333 -m owner ! --uid-owner ${PROXY_UID} -m owner ! --uid-owner ${CANARY_UID} -m comment --comment ${SHAPED_RULE} -j DNAT --to-destination ${listen}`,
+        // What reached the store's Service but not toxiproxy: counted once the rule above and the Service's own have had
+        // their turn, in a table no controller of the node's writes, as k3s's network policy controller writes the filter
+        // table's whole, its counters with it; of the namespace's own, from its addresses, not its pods' that it passes on,
+        // and as it is routed, not again as the node's bridge to its pods passes it on.
+        `${inNetns} iptables -t mangle -I POSTROUTING 1 -p tcp --syn -m conntrack --ctorigdst ${address} --ctorigdstport 8333 ! -d ${listen.split(":")[0]} -m owner ! --uid-owner ${PROXY_UID} -m addrtype --src-type LOCAL -m physdev ! --physdev-is-bridged -m comment --comment ${UNSHAPED_RULE}`,
       ].join(" && "));
     }
     // Started again in its pod, whose network namespace, the rules and the proxy in it, stays.
@@ -312,29 +358,71 @@ export async function shapeAgents(): Promise<void> {
   for (const deadline = Date.now() + 300_000; ; await sleep(2000)) {
     const agents = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("node-agent")) });
     const restarted = agents.every(({ status }) => (status?.containerStatuses?.find(({ name }) => name === "node-agent")?.restartCount ?? 0) > 0);
-    if (restarted && (await nodeAgents()).size === agents.length) return;
+    if (restarted && (await nodeAgents()).size === agents.length) break;
     if (Date.now() > deadline) throw new Error("the node agents did not come back within 300 s of their restart");
   }
+  // The canary: one connection from each namespace around toxiproxy, given up before its SYN would be sent again.
+  const before = await shaping();
+  for (const node of (await nodeAgents()).keys()) {
+    for (const [, inNetns] of await networksOf(node)) {
+      await onNode(node, `${inNetns} setpriv --reuid=${CANARY_UID} --regid=${CANARY_UID} --clear-groups curl -s -o /dev/null --connect-timeout 0.9 http://${address}:8333/ || true`);
+    }
+  }
+  const broken = canaryBroken(before, await shaping());
+  if (broken !== null) throw new Error(broken);
 }
 
-/** The counts of Shaping on every node, now; nothing where the profile is not emulated. */
+/** The log of the toxiproxy in `where`'s network on `node`, which says each connection it accepted. */
+const toxiproxyLog = (node: string, where: "agent" | "node") => `${BENCH_DIR}/logs/toxiproxy-${where === "agent" ? "" : "node-"}${node}.log`;
+
+/**
+ * The counts of Shaping on every node, now; nothing where the profile is not emulated. Of each toxiproxy, its connections
+ * sent and accepted are read at once, as connections being made settle (settledCounts).
+ */
 export async function shaping(): Promise<Shaping> {
   if (!PROFILES[PROFILE]?.emulated) return {};
-  const counts: Record<string, { sent: number; accepted: number; unshaped: number }> = {};
+  const counts: Record<string, Counts> = {};
   for (const node of (await nodeAgents()).keys()) {
-    const pid = await agentPid(node);
-    for (const [where, inNetns] of [["agent", `nsenter --target ${pid} --net`], ["node", ""]] as const) {
-      const packets = async (table: string, comment: string) => {
-        const listed = await onNode(node, `${inNetns} iptables -t ${table} -L OUTPUT -v -x -n`);
+    for (const [where, inNetns] of await networksOf(node)) {
+      const packets = async (table: string, chain: string, comment: string) => {
+        const listed = await onNode(node, `${inNetns} iptables -t ${table} -L ${chain} -v -x -n`);
         const line = listed.split("\n").find((each) => each.includes(`/* ${comment} */`));
-        if (line === undefined) throw new Error(`no rule ${comment} in the ${table} table of ${where} on ${node}`);
+        if (line === undefined) throw new Error(`no rule ${comment} in the ${table} table's ${chain} of ${where} on ${node}`);
         return Number(line.trim().split(/\s+/u)[0]);
       };
-      const log = `${BENCH_DIR}/logs/toxiproxy-${where === "agent" ? "" : "node-"}${node}.log`;
-      const accepted = Number((await onNode(node, `grep -c '"message":"Accepted client"' ${log} || true`)).trim());
-      counts[`${node} ${where}`] = { sent: await packets("nat", SHAPED_RULE), accepted, unshaped: await packets("filter", UNSHAPED_RULE) };
+      const { sent, accepted } = await settledCounts({
+        accepted: async () => Number((await onNode(node, `grep -c '"message":"Accepted client"' ${toxiproxyLog(node, where)} || true`)).trim()),
+        sent: () => packets("nat", "OUTPUT", SHAPED_RULE),
+      }, 5000);
+      counts[`${node} ${where}`] = { sent, accepted, unshaped: await packets("mangle", "POSTROUTING", UNSHAPED_RULE) };
     }
   }
   return counts;
 }
 
+/**
+ * Takes off every node what countStore and shapeAgents put on it beside alasio, once alasio is gone: the rules in its own
+ * network namespace, by their comments and chain, and the toxiproxies, by their user, none of which is left then, or it
+ * fails. The agents' namespaces go with their pods.
+ */
+export async function unshapeNodes(): Promise<void> {
+  for (const node of touched) {
+    await onNode(node, [
+      ...[["nat", "OUTPUT", SHAPED_RULE], ["mangle", "POSTROUTING", UNSHAPED_RULE], ["mangle", "POSTROUTING", NODE_SENT_RULE], ["mangle", "INPUT", NODE_RECEIVED_RULE]].map(([table, chain, comment]) =>
+        `while n=$(iptables -t ${table} -L ${chain} --line-numbers -n | awk '/\\/\\* ${comment} \\*\\// { print $1; exit }'); [ -n "$n" ]; do iptables -t ${table} -D ${chain} "$n"; done`
+      ),
+      `pkill -u ${PROXY_UID} || true`,
+    ].join("; "));
+    // None of it left, as a host the benchmark ran on again would find it.
+    const left = await onNode(node, `for _ in $(seq 25); do pgrep -u ${PROXY_UID} >/dev/null || break; sleep 0.2; done; { iptables-save | grep -E '${SHAPED_RULE}|${UNSHAPED_RULE}|${NODE_SENT_RULE}|${NODE_RECEIVED_RULE}'; pgrep -a -u ${PROXY_UID}; } || true`);
+    if (left.trim() !== "") throw new Error(`what shaped and counted the store on ${node} is left there: ${left.trim()}`);
+  }
+  touched.clear();
+}
+
+/** How the installation's restores read the snapshots bucket, as its node agents are told: by URLs straight from the store, or through the agent's proxy. */
+export async function restoreReadPath(): Promise<"presigned" | "proxy"> {
+  const agents = await kube.get<V1DaemonSet>(ref("DaemonSet", componentName("node-agent"), NAMESPACE));
+  const since = agents?.spec?.template.spec?.containers.find(({ name }) => name === "node-agent")?.env?.find(({ name }) => name === RESTORES_BY_URL_SINCE_VARIABLE)?.value ?? "";
+  return since === "" ? "proxy" : "presigned";
+}

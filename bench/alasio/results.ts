@@ -8,6 +8,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { TARGET } from "../../test/e2e/harness.ts";
+import type { Expected } from "./shaping.ts";
 import { type Span, spanLine } from "./spans.ts";
 import { ALASIO_UNDER_TEST, BAYMA_UNDER_TEST, BENCH_DIR, HOST, PROFILE, PROFILES, RELEASE_UNDER_TEST, TOXIPROXY, VARIANT } from "./settings.ts";
 
@@ -57,10 +58,14 @@ export interface Result {
 }
 
 /**
- * How the store answered through the profile as the job began (./node.ts probeStore), and the SeaweedFS release its
- * gateways run (./node.ts storeVersion), which every line says.
+ * How the store answered through the profile as the job began (./node.ts probeStore), the SeaweedFS release its gateways
+ * run (./node.ts storeVersion), and how the installation's restores read it (./node.ts restoreReadPath), which every line
+ * says, the last in its details (restore_reads).
  */
-export const store: { probed: Record<string, number>; version: string } = { probed: {}, version: "" };
+export const store: { probed: Record<string, number>; version: string; readPath: "presigned" | "proxy" | null } = { probed: {}, version: "", readPath: null };
+
+/** What a run must have sent the store through the profile's toxiproxy (./shaping.ts shapingBroken), as the job's profile and read path say. */
+export const shapingExpected = (): Expected => ({ emulated: PROFILES[PROFILE]?.emulated ?? false, byUrls: store.readPath === "presigned" });
 
 /** Appends `result` to results.jsonl. */
 export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics, correctness = NO_CHECKS, details = {} }: Result): void {
@@ -85,7 +90,7 @@ export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics,
     versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "local", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
-    details,
+    details: { ...details, restore_reads: store.readPath },
   };
   appendFileSync(join(BENCH_DIR, "results.jsonl"), `${JSON.stringify(line)}\n`);
 }
