@@ -116,6 +116,7 @@ import { NAME, SNAPSHOT_ID } from "../kube/sandbox-shape.ts";
 import { currentTraceparent, meter, withAlasioSpan, withWaitSpan } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
 import { CacheError, type CachedWorkspace, DIGEST, LAYERS_DIR, PAGE_BYTES, PAGES_FILE, PAGES_METADATA_FILE, type PagesMarks, type SnapshotCache, type StagedPages, type StampedImage } from "./cache.ts";
+import { type ClearsWatch, makeClears } from "./clears.ts";
 import type { GoferReads } from "./gofer-reads.ts";
 import { Restores } from "./guard.ts";
 import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
@@ -1406,6 +1407,7 @@ function telling(cache: SnapshotCache, changed: Effect.Effect<void>): SnapshotCa
     prepareRemote: told(cache.prepareRemote),
     drop: told(cache.drop),
     clear: told(cache.clear),
+    prune: told(cache.prune),
     discard: told(cache.discard),
     evict: told(cache.evict),
     room: told(cache.room),
@@ -1573,28 +1575,25 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   const manifestKey = (ref: WorkspaceRef, snapshot: string): string => `${prefixOf(ref)}/${MANIFESTS_DIR}/${snapshot}.json`;
 
   /**
-   * How many times the agent cleared each workspace's cache, by its name (clearCache): what a fetch of its images began
-   * before a clear is not kept after it (clearedSince).
+   * The agent's clears of the workspaces' caches (clearCache), counted for what watches one (./clears.ts): what a fetch of
+   * its images began before a clear is not kept after it.
    */
-  const clears = new Map<string, number>();
+  const clears = makeClears();
 
   /** Clears the workspace's cache, counted so (clears). */
   const clearCache = (ref: WorkspaceRef): Effect.Effect<void, CacheError> =>
-    Effect.sync(() => clears.set(prefixOf(ref), (clears.get(prefixOf(ref)) ?? 0) + 1)).pipe(Effect.andThen(cache.clear(ref.environment, ref.workspace)));
-
-  /** Whether the agent has cleared the workspace's cache since the call, as the function it returns says. */
-  const clearedSince = (ref: WorkspaceRef): (() => boolean) => {
-    const at = clears.get(prefixOf(ref)) ?? 0;
-    return () => (clears.get(prefixOf(ref)) ?? 0) !== at;
-  };
+    Effect.sync(() => clears.cleared(prefixOf(ref))).pipe(Effect.andThen(cache.clear(ref.environment, ref.workspace)));
 
   /**
    * `keep`, which puts in the workspace's cache what was written of it beside its images, unless the cache was cleared since
-   * that began, as `cleared` says; then `discard`, which removes what was written, and ClearedMeanwhile: what was written
-   * is of a cache no more there. Run as the workspace is held, as a clear is.
+   * that began, as `cleared` says; then `discard`, which removes what was written, the directories left holding nothing
+   * removed after it (./cache.ts prune), and ClearedMeanwhile: what was written is of a cache no more there. Run as the
+   * workspace is held, as a clear is.
    */
-  const unlessCleared = <A, E>(cleared: () => boolean, keep: Effect.Effect<A, E>, discard: Effect.Effect<void, CacheError>): Effect.Effect<A, E | CacheError | ClearedMeanwhile> =>
-    Effect.suspend((): Effect.Effect<A, E | CacheError | ClearedMeanwhile> => (cleared() ? discard.pipe(Effect.andThen(Effect.fail(new ClearedMeanwhile()))) : keep));
+  const unlessCleared = <A, E>(ref: WorkspaceRef, cleared: () => boolean, keep: Effect.Effect<A, E>, discard: Effect.Effect<void, CacheError>): Effect.Effect<A, E | CacheError | ClearedMeanwhile> =>
+    Effect.suspend((): Effect.Effect<A, E | CacheError | ClearedMeanwhile> =>
+      cleared() ? discard.pipe(Effect.andThen(cache.prune(ref.environment, ref.workspace)), Effect.andThen(Effect.fail(new ClearedMeanwhile()))) : keep
+    );
 
   /** Holds the workspaces in flight, as the cache spares them, until the function it returns is called. */
   const holdInFlight = (workspaces: readonly WorkspaceRef[]): (() => void) => {
@@ -1681,10 +1680,14 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     );
   };
 
-  /** Forgets the workspace's snapshots: the cache's copy, then in the bucket, uncommitted first and then its objects deleted. */
+  /**
+   * Forgets the workspace's snapshots: the cache's copy, then in the bucket, uncommitted first and then its objects deleted;
+   * its compaction stopped first, as the workspace moves on from what it would commit.
+   */
   const forgetNow = (ref: WorkspaceRef): Effect.Effect<void, S3Error | CacheError> =>
     Effect.gen(function*() {
       const prefix = prefixOf(ref);
+      yield* FiberMap.remove(compactionsRunning, prefix);
       yield* clearCache(ref);
       yield* bucket.remove(`${prefix}/${CURRENT_FILE}`);
       yield* Effect.forEach(yield* bucket.list(`${prefix}/`), ({ key }) => bucket.remove(key), { discard: true });
@@ -2472,8 +2475,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
 
   /**
    * Copies the current snapshot of `from` to `to` and commits it, as the module says:
-   * `to`'s manifest. Once it has begun writing, one that fails forgets `to`'s snapshots,
-   * rather than leave part of one, or one `to` was to move on from.
+   * `to`'s manifest, `to`'s compaction stopped, as `to` moves on from what it would commit.
+   * Once it has begun writing, one that fails forgets `to`'s snapshots, rather than leave part
+   * of one, or one `to` was to move on from.
    */
   const copyNow = (from: WorkspaceRef, to: WorkspaceRef): Effect.Effect<Manifest, NoSnapshot | SnapshotCorrupt | S3Error | CacheError> =>
     Effect.gen(function*() {
@@ -2483,6 +2487,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       if (prefixOf(from) === prefixOf(to)) return source;
       yield* Effect.annotateCurrentSpan({ "alasio.snapshot": source.snapshot });
       const written = yield* Effect.gen(function*() {
+        yield* FiberMap.remove(compactionsRunning, prefixOf(to));
         yield* clearCache(to);
         const layers = yield* Effect.forEach(source.layers, (layer) =>
           Effect.forEach(layer.files, (file) =>
@@ -2743,9 +2748,12 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       // Spared from now on, before the fetch runs, what the restore writes in the cache with it.
       const release = ended === null ? () => {} : holdInFlight([ref]);
       // Kept only where the workspace's cache is not cleared meanwhile, as one forgotten or copied over is.
-      const cleared = clearedSince(ref);
-      return (ended === null ? fetchNow(ref, manifest, reader, cleared) : fetchWritten(ref, manifest, staged, ended, cleared)).pipe(
-        Effect.ensuring(Effect.sync(release)),
+      const watch = clears.watch(prefixOf(ref));
+      return (ended === null ? fetchNow(ref, manifest, reader, watch.cleared) : fetchWritten(ref, manifest, staged, ended, watch.cleared)).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          release();
+          watch.done();
+        })),
         withAlasioSpan("alasio.node_agent.fetch", { attributes: { ...spanAttributes(ref), "alasio.snapshot": manifest.snapshot }, parent: null, links: begunIn === null ? [] : [begunIn] }),
         withLogScope("node-agent"),
         Effect.forkIn(scope),
@@ -2768,7 +2776,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       const { environment, workspace } = ref;
       const counted = (outcome: string) => Effect.sync(() => parentsKept.add(1, { "alasio.node_agent.parent.outcome": outcome }));
       // Kept only where the workspace's cache is not cleared meanwhile.
-      const cleared = clearedSince(ref);
+      const watch: ClearsWatch = clears.watch(prefixOf(ref));
       const kept = Effect.gen(function*() {
         const file = own.files.find(({ path }) => path === PAGES_METADATA_FILE);
         if (file === undefined) return yield* new SnapshotCorrupt({ environment, workspace, reason: `its image ${own.digest} has no ${PAGES_METADATA_FILE}, as its manifest says` });
@@ -2784,10 +2792,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
               reason: `its image ${own.digest}'s ${PAGES_METADATA_FILE} is ${got.bytes} bytes of SHA-256 ${got.sha256}, where its manifest says ${file.bytes} bytes of ${file.sha256}`,
             });
           }
-          yield* exclusive([ref], unlessCleared(cleared, cache.keepParent(environment, workspace, own.digest, directory), onDisk(() => rm(directory, { recursive: true, force: true }))));
+          yield* exclusive([ref], unlessCleared(ref, watch.cleared, cache.keepParent(environment, workspace, own.digest, directory), onDisk(() => rm(directory, { recursive: true, force: true }))));
         }).pipe(Effect.onError(() => onDisk(() => rm(directory, { recursive: true, force: true })).pipe(Effect.ignore)));
       });
       return inFlightWhile([ref], kept).pipe(
+        Effect.ensuring(Effect.sync(watch.done)),
         Effect.andThen(counted("kept")),
         Effect.catch((error) =>
           counted(error._tag).pipe(
@@ -2804,13 +2813,22 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   /**
    * The image `layer` of the workspace's, from the bucket into the cache, as fetchLater fetches one: the workspace in flight
    * meanwhile, held to look at what the cache holds of it and to commit it, unless its cache was cleared since the fetch
-   * began, as `cleared` says.
+   * began, as `cleared` says, room made for it only where it was not by then, as another workspace evicted for what would
+   * not be kept is lost for nothing. What it staged of it, as one that fails leaves it, is removed, as the workspace is held,
+   * as prepare stages its download by the same name.
    */
   const fetchedWhole = (ref: WorkspaceRef, manifest: Manifest, layer: Layer, cleared: () => boolean): Effect.Effect<void, S3Error | CacheError | SnapshotCorrupt | ClearedMeanwhile> =>
     inFlightWhile([ref], Effect.gen(function*() {
+      if (cleared()) return yield* new ClearedMeanwhile();
       yield* cache.room(bytesOf([layer]), spared).pipe(Effect.flatMap(logEvicted));
-      yield* received(ref, manifest.snapshot, layer);
-      yield* exclusive([ref], unlessCleared(cleared, committed(ref, manifest.snapshot, layer), cache.unstage(ref.environment, ref.workspace, manifest.snapshot)));
+      yield* Effect.gen(function*() {
+        yield* received(ref, manifest.snapshot, layer);
+        yield* exclusive([ref], unlessCleared(ref, cleared, committed(ref, manifest.snapshot, layer), cache.unstage(ref.environment, ref.workspace, manifest.snapshot)));
+      }).pipe(
+        Effect.onError(() =>
+          exclusive([ref], cache.unstage(ref.environment, ref.workspace, manifest.snapshot).pipe(Effect.andThen(cache.prune(ref.environment, ref.workspace)))).pipe(Effect.ignore)
+        ),
+      );
       yield* Effect.sync(() => fetches.add(1, { "alasio.node_agent.fetch.outcome": "fetched" }));
     }));
 
@@ -2889,6 +2907,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
                 yield* receivedInto(ref, pages.directory, layer, others);
                 // A pages copy is stamped as such only where it is the one moved in: one held already keeps its own stamp.
                 yield* exclusive([ref], unlessCleared(
+                  ref,
                   cleared,
                   Effect.flatMap(cache.commitPages(pages), (moved) => (moved ? cache.stamp(ref.environment, ref.workspace, layer.digest, read, manifest.layers[0]?.digest) : Effect.void)),
                   cache.unstagePages(pages),

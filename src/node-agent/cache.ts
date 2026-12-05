@@ -44,7 +44,7 @@
  * budget, and what it cannot be made for is refused.
  */
 import { randomBytes } from "node:crypto";
-import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, statfs, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import { Clock, Effect, Schema, type Scope } from "effect";
@@ -58,6 +58,8 @@ export interface CacheOptions {
   readonly graceMs: number;
   /** The bytes free on the cache's disk, as statfs says unless told. */
   readonly free?: (root: string) => Promise<number>;
+  /** How a directory is moved, as rename moves it unless told: a test's, as of a directory that cannot be moved, as one that is a mount's. */
+  readonly move?: (from: string, to: string) => Promise<void>;
 }
 
 /** What the cache leaves free on the node's disk whatever it writes: the node's own room to run. */
@@ -291,8 +293,14 @@ export interface SnapshotCache {
    * starts; removed as the scope ends. The workspace is not used by it.
    */
   readonly chainCopy: (environment: string, workspace: string, digests: readonly string[]) => Effect.Effect<string, CacheError, Scope.Scope>;
-  /** Removes everything of the workspace, whatever writes in it meanwhile, which writes in a directory of it made anew. */
+  /**
+   * Removes everything of the workspace, whatever writes in it meanwhile, which writes in a directory of it made anew: done
+   * once its directory is moved aside, which is then removed, or left, said, to clean where it cannot be. One that cannot
+   * be moved, as a mount's cannot, is removed where it is, as the agent holds the workspace, nothing of its own writing in it.
+   */
   readonly clear: (environment: string, workspace: string) => Effect.Effect<void, CacheError>;
+  /** Removes the workspace's directories that hold nothing, its images', its pages metadata's and its stamps', then its own, as a write discarded leaves them. */
+  readonly prune: (environment: string, workspace: string) => Effect.Effect<void, CacheError>;
   /**
    * Removes the workspace's images but `keep`, the pages metadata it keeps of others (keepParent),
    * and the snapshots prepared of it, if it was
@@ -348,6 +356,13 @@ async function unlessGone<A>(found: Promise<A>): Promise<A | null> {
   });
 }
 
+/** Removes the directory `directory` where it holds nothing; one that holds something, or is gone, is left as it is. */
+async function removedIfEmpty(directory: string): Promise<void> {
+  await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+  });
+}
+
 /**
  * The bytes of the files under `directory`, each once however many links it has there, but
  * those being written; what is removed as it is walked, as the agent moves an image or
@@ -375,7 +390,7 @@ async function size(directory: string): Promise<number> {
 }
 
 /** The node's snapshot cache in `root`, as the module says. */
-export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: CacheOptions): SnapshotCache {
+export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk, move = rename }: CacheOptions): SnapshotCache {
   const attempt = <A>(run: () => Promise<A>): Effect.Effect<A, CacheError> =>
     Effect.tryPromise({ try: run, catch: (cause) => new CacheError({ reason: cause instanceof Error ? cause.message : String(cause) }) });
 
@@ -467,13 +482,28 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
    * Removes the directory of the workspace whole: moved aside at once, under the cache's root, then removed there. What
    * writes in the workspace by its paths meanwhile, as a fetch of its images writes as it downloads them, writes in a
    * directory made anew, and none in the one being removed, whose removal it would fail as a directory found not empty.
+   * Once moved, the workspace is gone from the cache: what of it cannot be removed then is said, and left to clean. One
+   * that cannot be moved aside, as a mount's cannot be moved off its file system (EXDEV), is removed where it is.
    */
   const removeWhole = (environment: string, workspace: string): Effect.Effect<void, CacheError> =>
-    attempt(async () => {
+    Effect.gen(function*() {
+      const directory = workspaceDir(environment, workspace);
       const aside = join(root, `${REMOVED_PREFIX}${randomBytes(8).toString("hex")}`);
-      if ((await unlessGone(rename(workspaceDir(environment, workspace), aside))) === null) return;
+      const moved = yield* attempt(() =>
+        unlessGone(move(directory, aside)).then(
+          (done) => (done === null ? "gone" : "moved"),
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "EXDEV") return "unmovable";
+            throw error;
+          },
+        )
+      );
+      if (moved === "gone") return;
+      if (moved === "unmovable") return yield* attempt(() => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 }));
       // A write that found the directory by its path as it was moved may still land in it: removed again then, as it is gone from its path.
-      await rm(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+      yield* attempt(() => rm(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 })).pipe(
+        Effect.catch((error) => Effect.logWarning(`the node's cache could not remove what it moved aside of ${environment}/${workspace}, which it removes as the next agent starts: ${error.reason}`)),
+      );
     });
 
   /** Removes `cached` whole. */
@@ -683,6 +713,14 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
 
     clear: removeWhole,
 
+    prune: (environment, workspace) => {
+      const directory = workspaceDir(environment, workspace);
+      return attempt(async () => {
+        for (const under of [LAYERS_DIR, PARENTS_DIR, STAMPS_DIR]) await removedIfEmpty(join(directory, under));
+        await removedIfEmpty(directory);
+      });
+    },
+
     discard: (environment, workspace, keep) =>
       Effect.gen(function*() {
         checked(environment, workspace, null, keep);
@@ -745,27 +783,35 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
         return evicted;
       }),
 
-    clean: attempt(async () => {
-      await rm(join(root, INSPECT_DIR), { recursive: true, force: true });
-      // What an agent that stopped as it removed a workspace left moved aside.
-      for (const name of (await readdir(root).catch(() => [] as string[])).filter((each) => each.startsWith(REMOVED_PREFIX))) await rm(join(root, name), { recursive: true, force: true });
-      for (const environment of (await directories(root)).filter((name) => NAME.test(name))) {
-        for (const workspace of (await directories(join(root, environment))).filter((name) => NAME.test(name))) {
+    clean: Effect.gen(function*() {
+      /** The names in `directory`, none where it is not there; none either where it cannot be listed, said, so that the rest is cleaned. */
+      const entries = (directory: string) =>
+        attempt(() => unlessGone(readdir(directory))).pipe(
+          Effect.map((found) => found ?? []),
+          Effect.catch((error) => Effect.logWarning(`the node's cache could not list ${directory} to remove what was left half written or half removed in it: ${error.reason}`).pipe(Effect.as([] as string[]))),
+        );
+      yield* attempt(() => rm(join(root, INSPECT_DIR), { recursive: true, force: true }));
+      // What an agent that stopped as it removed a workspace left moved aside, or one that could not remove it.
+      for (const name of (yield* entries(root)).filter((each) => each.startsWith(REMOVED_PREFIX))) yield* attempt(() => rm(join(root, name), { recursive: true, force: true }));
+      for (const environment of (yield* attempt(() => directories(root))).filter((name) => NAME.test(name))) {
+        for (const workspace of (yield* attempt(() => directories(join(root, environment)))).filter((name) => NAME.test(name))) {
           for (const under of [LAYERS_DIR, PARENTS_DIR, STAMPS_DIR]) {
             const directory = join(workspaceDir(environment, workspace), under);
-            const entries = await readdir(directory).catch(() => [] as string[]);
-            await Promise.all(entries.filter((name) => name.startsWith(".")).map((name) => rm(join(directory, name), { recursive: true, force: true })));
+            const halfWritten = (yield* entries(directory)).filter((name) => name.startsWith("."));
+            yield* attempt(() => Promise.all(halfWritten.map((name) => rm(join(directory, name), { recursive: true, force: true }))));
           }
-          // The pages metadata kept of an image the cache holds whole, as an agent that stopped between the image's commit and its
-          // removal left it.
-          const held = await directories(join(workspaceDir(environment, workspace), LAYERS_DIR));
-          for (const digest of (await directories(join(workspaceDir(environment, workspace), PARENTS_DIR))).filter((name) => held.includes(name))) {
-            await rm(join(workspaceDir(environment, workspace), PARENTS_DIR, digest), { recursive: true, force: true });
-          }
-          // The pages files staged for restores (stagePages), which no fetch of this agent's will commit.
-          for (const snapshot of (await directories(workspaceDir(environment, workspace))).filter((name) => SNAPSHOT.test(name))) {
-            await rm(join(workspaceDir(environment, workspace), snapshot, PAGES_CACHE_DIR), { recursive: true, force: true });
-          }
+          yield* attempt(async () => {
+            // The pages metadata kept of an image the cache holds whole, as an agent that stopped between the image's commit and its
+            // removal left it.
+            const held = await directories(join(workspaceDir(environment, workspace), LAYERS_DIR));
+            for (const digest of (await directories(join(workspaceDir(environment, workspace), PARENTS_DIR))).filter((name) => held.includes(name))) {
+              await rm(join(workspaceDir(environment, workspace), PARENTS_DIR, digest), { recursive: true, force: true });
+            }
+            // The pages files staged for restores (stagePages), which no fetch of this agent's will commit.
+            for (const snapshot of (await directories(workspaceDir(environment, workspace))).filter((name) => SNAPSHOT.test(name))) {
+              await rm(join(workspaceDir(environment, workspace), snapshot, PAGES_CACHE_DIR), { recursive: true, force: true });
+            }
+          });
         }
       }
     }),
