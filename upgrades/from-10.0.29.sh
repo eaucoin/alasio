@@ -36,11 +36,22 @@
 # through, after it. Each change's steps are a section of their own below, between its BEGIN
 # and END lines, which the flow at the end of the script calls. None changes, before the
 # point of no return, what a run that fails there would have to make again: a step that does
-# brings what makes it again, for the flow to run as such a run ends. None has any yet: the
-# upgrade alone takes an installation of 10.0.29 to this release, its apply pruning the
-# PriorityClass 10.0.29 gave the StatefulSets their claims hold to a node, alasio-bound, with
-# the rest of what this release no longer has, and making the platform's pods again under
-# alasio-platform.
+# brings what makes it again, for the flow to run as such a run ends. A step that finds nothing
+# to do, as on a machine without what it changes, changes nothing, stopping nothing. A step that
+# stops what pods need, as a service of the machine's, sets an EXIT trap before it does, which
+# starts it again wherever the cut-over ends but through (a failure, set -e's or a signal's)
+# and says so, so that nothing waits on it until the cut-over is run again. And as the script
+# runs under pipefail, no pipe ends in what may exit before it has read all it is given
+# (grep -q, grep -m, head, sed's q, an awk that exits) nor in a grep -f of a list that may be
+# empty, which exits without reading: what writes to it then dies of SIGPIPE, which pipefail
+# makes the pipe's failure, set -e the script's, and a condition false. A set is read by an awk
+# that reads all of its input (FILENAME == ARGV[1]), a match in a string by a here-string or
+# [[ =~ ]], and a mount by its type whole (fuse is neither fusectl nor fuse.rawBridge).
+#
+# None has any step yet: the upgrade alone takes an installation of 10.0.29 to this release,
+# its apply pruning the PriorityClass 10.0.29 gave the StatefulSets their claims hold to a
+# node, alasio-bound, with the rest of what this release no longer has, and making the
+# platform's pods again under alasio-platform.
 #
 # Run again, it goes on from where it stopped: a run that failed before the point of no
 # return starts over. Once past it (OUT/point-of-no-return), a run again goes on from there,
