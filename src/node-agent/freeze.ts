@@ -251,9 +251,12 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       const events = yield* tasks.events([RESUMED_TOPIC]).pipe(Scope.provide(listening));
       const subscribed = yield* Clock.currentTimeMillis;
       const resumed: string[] = [];
-      yield* Effect.gen(function*() {
-        for (const id of recorded.containers.toReversed()) if (yield* resumedOf(namespace, pod, id)) resumed.push(id);
-      }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
+      // All at once: gVisor's tasks of one sandbox resume as one, each through a process of runsc's of its own.
+      yield* Effect.forEach(
+        recorded.containers.toReversed(),
+        (id) => Effect.map(resumedOf(namespace, pod, id), (done) => void (done && resumed.push(id))),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
       const resumedAt = yield* Clock.currentTimeMillis;
       yield* record(namespace, pod, null).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
       const thawMs = (yield* Clock.currentTimeMillis) - began;
