@@ -373,9 +373,14 @@ const Snapshots = Schema.Struct({
    * request is its own, as measured (NODE_AGENT_OWN_BYTES, src/node-agent/names.ts); its
    * limit is at least that and its budget of what it holds written and not yet on the disk
    * (NODE_AGENT_MEMORY_FLOOR, 224 MiB), and leaves room over both for the page cache it
-   * reads through, which the kernel reclaims under it.
+   * reads through, which the kernel reclaims under it. Its CPU request is its weight when its
+   * node's CPU is all taken, as a save beside a restore takes it: at 250m, against a session's
+   * 100m and the store's 20m, what it does for the node's restores (prepare, standby restore,
+   * resume) waits less on a save's sandbox and store; at 20m it waited a third of a restore's
+   * time beside a release, against 6 % unloaded. It is a quarter of a core of the node's
+   * allocatable CPU held for it (cores less kube-reserved's and system-reserved's 250m each).
    */
-  nodeAgent: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "512Mi" } }) }), {}),
+  nodeAgent: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "250m", memory: "160Mi" }, limits: { memory: "512Mi" } }) }), {}),
 });
 
 /**
