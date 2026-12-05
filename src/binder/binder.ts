@@ -39,7 +39,7 @@ import { Clock, Context, Effect, Fiber, Layer, Schema, Semaphore } from "effect"
 
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { type Attributes, currentTraceparent, meter, withAlasioSpan } from "../telemetry/index.ts";
-import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, running, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
+import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, finished, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, running, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
 import { boundAnnotations, boundLabels, type Pool, SERVING_CONDITION } from "./names.ts";
 
 /** How often a bind looks again, for a free pod, a binding another has under way, or its pod serving. */
@@ -481,6 +481,13 @@ export class Binder extends Context.Service<Binder, {
               } else if (holder) {
                 const pod = yield* provide(boundPod(pool, key));
                 if (pod?.metadata?.name === holder && !pod.metadata.deletionTimestamp) {
+                  // Ended, as kubelet's eviction of it ends it: never thawed, nor waited on to serve, but its binding's release waited
+                  // for, as one under way is, so the key binds after, from what the release left.
+                  if (finished(pod)) {
+                    if ((yield* Clock.currentTimeMillis) >= deadline) return yield* new BindTimeout({ key, pool: pool.name, waited: "binding" });
+                    yield* Effect.sleep(BIND_POLL_MS);
+                    continue;
+                  }
                   if (frozen(taken.lease)) {
                     // Frozen: thawed, then its Lease marked running, before it serves; looked at again where the Lease changed
                     // meanwhile, or, given no way to thaw it, until it is thawed, as its pod is waited for to serve.

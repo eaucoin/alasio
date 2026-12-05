@@ -67,6 +67,16 @@ export const restarted = (pod: V1Pod): boolean =>
   (pod.status?.containerStatuses ?? []).some(({ restartCount, state, lastState }) => restartCount > 0 || state?.terminated !== undefined || lastState?.terminated !== undefined);
 
 /**
+ * Whether `pod` has ended, never to serve its binding again: its phase Failed or Succeeded, or each of its containers
+ * terminated, as kubelet's eviction of it ends it. What releases such a binding (src/gateway/sessions.ts) is a bind's to wait
+ * for.
+ */
+export const finished = (pod: V1Pod): boolean => {
+  const statuses = pod.status?.containerStatuses ?? [];
+  return pod.status?.phase === "Failed" || pod.status?.phase === "Succeeded" || (statuses.length > 0 && statuses.every(({ state }) => state?.terminated !== undefined));
+};
+
+/**
  * Whether `pod` runs ready, and is not being deleted: serving its binding. Ready as kubelet says
  * it; or, of a pod of readiness gates, once every condition they name is true, whatever kubelet
  * said of its containers before the last of them was set: what sets them checks the pod serves

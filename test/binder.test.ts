@@ -236,6 +236,31 @@ test("a key bound to a pod frozen, as its Lease says, Ready as kubelet says it, 
   assert.deepEqual(await bindIn(layer, (each) => each.bound(of, key)), first);
 });
 
+test("a key bound to a pod that ended, as kubelet's eviction ends one frozen, is neither thawed nor waited on to serve: its bind waits for the binding's release, then binds anew", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ waitMs: 6_000 });
+  const key = "sessionfs:evicted";
+  const { pod: first } = await bindIn(layer, (each) => each.bind(of, key));
+  const held = await run(binder(), readLease(of, key));
+  assert.ok(await run(binder(), markTier(held!, "T1")));
+  // Ended as kubelet ends a pod it evicts: failed, its container terminated.
+  await run(binder(), withKube((client) => client.patchPodStatus(of.namespace, first, { status: { phase: "Failed", containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, state: { terminated: { exitCode: 137, reason: "Error" } } }] } })));
+  const thawed: string[] = [];
+  const bound = await bindIn(layer, (each) =>
+    Effect.gen(function*() {
+      const binding = yield* Effect.forkChild(each.bind(of, key, { thaw: (pod) => Effect.sync(() => void thawed.push(pod.metadata?.name ?? "")) }));
+      yield* Effect.sleep("1 second");
+      assert.equal(binding.pollUnsafe(), undefined);
+      // Released, as the gateway releases a binding whose pod ended: the bind waiting on it binds anew.
+      assert.equal(yield* each.release(of, key, {}, first), "released");
+      return yield* Fiber.join(binding);
+    })
+  );
+  assert.deepEqual(thawed, []);
+  assert.notEqual(bound.pod, first);
+});
+
 test("a release its `unless` says to keep, as its Lease is read, keeps the binding, not marked releasing, its pod as it was", async () => {
   const of = await pool();
   await freePods(of, 1);
