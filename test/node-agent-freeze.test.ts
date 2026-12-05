@@ -99,7 +99,10 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
   releases.rooted("pause");
-  const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
+  const listed = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
+  // runsc as the agent asks it, its listings counted.
+  let lists = 0;
+  const runsc = { ...listed, containers: Effect.tap(listed.containers, () => Effect.sync(() => void (lists += 1))) };
   const socket = join(root, "containerd.sock");
   const dir = join(root, "frozen");
   const asked: string[] = [];
@@ -108,12 +111,17 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   const subscribed = new Set<{ readonly call: ServerWritableStream<Buffer, Buffer>; readonly filters: string }>();
   const identity = (bytes: Buffer) => bytes;
   const method = (path: string, responseStream: boolean) => ({ path, requestStream: false, responseStream, requestSerialize: identity, requestDeserialize: identity, responseSerialize: identity, responseDeserialize: identity });
-  const task = (name: "Pause" | "Resume", topic: string, type: string, status: string) => (call: ServerUnaryCall<Buffer, Buffer>, answer: (error: { code: number; details: string } | null, value?: Buffer) => void) => {
+  const task = (name: "Pause" | "Resume", topic: string, type: string, status: string) => async (call: ServerUnaryCall<Buffer, Buffer>, answer: (error: { code: number; details: string } | null, value?: Buffer) => void) => {
     // PauseTaskRequest and ResumeTaskRequest: container_id, field 1.
     const id = read(call.request).get(1)?.[0] ?? "";
     asked.push(`${name} ${id} in ${String(call.metadata.get("containerd-namespace")[0])}`);
     if (name === "Pause") recordedAtPause.push(existsSync(join(dir, `${NAMESPACE}_${POD}.json`)));
     if (name === "Pause" && failing.has(id)) return answer({ code: 2, details: `runsc could not pause ${id}` });
+    // A resume of a task not paused refused, as runsc refuses it through the shim: NOT_FOUND where it is gone, FAILED_PRECONDITION where it runs.
+    if (name === "Resume") {
+      const now = (await Effect.runPromise(listed.containers)).find((each) => each.id === id)?.status;
+      if (now !== "paused") return answer(now === undefined ? { code: 5, details: `task ${id} not found` } : { code: 9, details: `cannot resume ${id}, ${now}` });
+    }
     releases.held(id, status);
     if (!silent) for (const { call: each, filters } of subscribed) if (filters.includes(`topic=="${topic}"`)) each.write(envelope(topic, id, type));
     if (name === "Pause" && late.has(id)) return void setTimeout(() => answer(null, Buffer.alloc(0)), 1_000);
@@ -148,11 +156,11 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
     rmSync(root, { recursive: true, force: true });
   };
   closing.push(done);
-  const statuses = async () => Object.fromEntries((await Effect.runPromise(runsc.containers)).map(({ id, status: state }) => [id, state]));
+  const statuses = async () => Object.fromEntries((await Effect.runPromise(listed.containers)).map(({ id, status: state }) => [id, state]));
   const answerHeld = () => {
     for (const answer of answers.splice(0)) answer();
   };
-  return { releases, runsc, asked, recordedAtPause, freezes, agent, dir, statuses, answerHeld };
+  return { releases, runsc, asked, recordedAtPause, freezes, agent, dir, statuses, answerHeld, lists: () => lists };
 }
 
 const asked = { namespace: NAMESPACE, pod: POD };
@@ -189,11 +197,13 @@ test("a freeze pauses each task of the pod's sandbox once, through containerd's 
   // Frozen already: nothing more asked.
   await Effect.runPromise(node.freezes.freeze(asked));
   assert.equal(node.asked.length, 2);
-  // Its events counted as they come, in the background.
+  // Its events counted as they come, in the background; each task resumed straight away, runsc asked of none.
+  const listedBefore = node.lists();
   const thawed = await added(FREEZES, async () => {
     await Effect.runPromise(node.freezes.thaw(asked).pipe(Effect.provide(TracingLayer)));
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
+  assert.equal(node.lists(), listedBefore, "the thaw listed runsc's containers before it resumed them");
   assert.deepEqual(node.asked.slice(2), ["Resume bayma in k8s.io", "Resume pause in k8s.io"]);
   assert.deepEqual(thawed, { "alasio.node_agent.freeze.action=thaw,alasio.node_agent.freeze.events=seen": 1 });
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });

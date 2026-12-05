@@ -3335,6 +3335,11 @@ if (inShard("hold")) {
       t.diagnostic(`thawed by a request after ${Math.round(frozenMs / 1000)} s frozen: answered ${thawed.status} in ${thawed.ms} ms, ${addedMs} ms past a running session's ${runningMs} ms (${running.join(", ")})`);
       await mark(Math.round((Date.now() - frozenAt) / 60_000));
       await look();
+      // Where the thaw's time went, as its node's agent logged it: its resumes, and the rest.
+      const agentPod = (await nodeAgents()).get(node) ?? "";
+      const agentThaw = (await kube.logs(NAMESPACE, agentPod, "node-agent")).split("\n").filter((line) => line.includes(`thawed ${SESSIONS}/${name}, frozen `)).at(-1);
+      const agentSaid = agentThaw?.slice(Math.max(0, agentThaw.indexOf("thawed "))) ?? "none logged";
+      t.diagnostic(`its node's agent: ${agentSaid}`);
       const seen = await repl.read(session, sessionId);
       const read = await inSession(session, digestOf(FILE));
       const failed = [...failures.values()];
@@ -3347,6 +3352,7 @@ if (inShard("hold")) {
         runningMs: running,
         thawedMs: thawed.ms,
         addedMs,
+        agentThaw: agentSaid,
         addedBudgetMs: THAW_ADDED_BUDGET_MS,
         replKept: seen.live === value,
         fileKept: read === digest,

@@ -225,26 +225,43 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       }
     });
 
-  /** Thaws the pod `pod` of `namespace` whose record is `recorded`, under its lock: each container runsc holds paused resumed, then its record removed. */
+  /**
+   * Whether containerd's resume of the container `id` of the pod `pod` of `namespace` was through: true; or, where it was
+   * refused, false where runsc holds it paused no more, gone or running since, as one a freeze cut short never paused is,
+   * which no resume is owed; and the refusal where runsc holds it paused still.
+   */
+  const resumedOf = (namespace: string, pod: string, id: string) =>
+    tasks.resume(id).pipe(
+      Effect.as(true),
+      Effect.catch((refused) => Effect.flatMap(ofPod(namespace, pod), (listed) => (listed.some((each) => each.id === id && each.status === "paused") ? Effect.fail(refused) : Effect.succeed(false)))),
+    );
+
+  /**
+   * Thaws the pod `pod` of `namespace` whose record is `recorded`, under its lock: each container it froze resumed, then its
+   * record removed, and the thaw logged with how long its resumes took. Each is resumed straight away, runsc asked of none
+   * unless containerd refuses one (resumedOf): listing runsc's containers takes a process of runsc's, tens of ms a thaw
+   * would otherwise wait on before its first resume.
+   */
   const thawRecorded = (namespace: string, pod: string, recorded: Frozen) =>
     Effect.gen(function*() {
       const began = yield* Clock.currentTimeMillis;
-      // Of those it paused, those runsc holds paused still: one gone since is resumed by none.
-      const held = new Set((yield* ofPod(namespace, pod)).filter(({ status }) => status === "paused").map(({ id }) => id));
       // Its resumes' events heard in the background, for the count and the log alone: the thaw is through as containerd
       // answers each resume, which it does once the shim has resumed the task, so a request waiting on it waits on no event.
       const listening = yield* Scope.make();
       const events = yield* tasks.events([RESUMED_TOPIC]).pipe(Scope.provide(listening));
+      const subscribed = yield* Clock.currentTimeMillis;
       const resumed: string[] = [];
       yield* Effect.gen(function*() {
-        for (const id of recorded.containers.toReversed()) {
-          if (!held.has(id)) continue;
-          yield* tasks.resume(id);
-          resumed.push(id);
-        }
-        yield* record(namespace, pod, null);
+        for (const id of recorded.containers.toReversed()) if (yield* resumedOf(namespace, pod, id)) resumed.push(id);
       }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
-      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": (yield* Clock.currentTimeMillis) - began, "alasio.node_agent.freeze.tasks": resumed.length });
+      const resumedAt = yield* Clock.currentTimeMillis;
+      yield* record(namespace, pod, null).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
+      const thawMs = (yield* Clock.currentTimeMillis) - began;
+      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": thawMs, "alasio.node_agent.thaw.resume_ms": resumedAt - subscribed, "alasio.node_agent.freeze.tasks": resumed.length });
+      yield* Effect.logInfo(
+        `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${resumed.length} task(s) resumed in ${resumedAt - subscribed} ms, ` +
+          `${thawMs} ms in all, its events subscribed to in ${subscribed - began} ms`,
+      );
       yield* Effect.forkDetach(
         Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" }).pipe(
           Effect.flatMap((seen) => counted("thaw", namespace, pod, seen, false)),
