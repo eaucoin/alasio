@@ -4099,6 +4099,42 @@ test("a sandbox restored from the bucket, checkpointed as its pod stops while it
     })
   ));
 
+test("a workspace whose cache is cleared while its images are fetched into it after a restore from the bucket, as a copy over it clears it, keeps none of them there: what the fetch downloaded is not put in the cache, said so", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const taker = yield* node("node-1");
+      const base = yield* taker.agent.checkpoint(request("fs-abc"));
+      yield* taker.agent.checkpoint(request("fs-other"));
+      const [image] = base.layers;
+      assert.ok(image);
+      // Its restore's reads quiet soon, and its images fetched then.
+      const there = yield* node("node-2", { quietMs: 100 });
+      // The first get of its image's files held until the workspace is copied over, as one of a large image takes its time:
+      // each of them downloaded after the copy.
+      let gotten = () => {};
+      const held = new Promise<void>((resolve) => (gotten = resolve));
+      let holding = 0;
+      s3.holdGet = (key) => (key.startsWith(`main/fs-abc/layers/${image.digest}/`) && holding === 0 ? ((holding += 1), held) : null);
+      const { logged, exit } = yield* logging(preparing(there.agent, workspace));
+      assert.ok(Exit.isSuccess(exit));
+      yield* there.agent.resume(resumeRequest(exit.value.manifest.snapshot));
+      for (const deadline = Date.now() + 10_000; holding === 0; yield* Effect.sleep("20 millis")) assert.ok(Date.now() < deadline, "its image was not fetched");
+      // Copied over as its image is being downloaded beside the cache's: the workspace's cache cleared, its objects in the bucket kept.
+      yield* there.agent.copy({ environment: "main", workspace: "fs-other" }, workspace);
+      gotten();
+      // The fetch ends, its download done, keeping none of it.
+      const said = `the node's cache of main/fs-abc was cleared as the images of its snapshot ${exit.value.manifest.snapshot} were fetched into it: they are not kept`;
+      yield* Effect.sync(() => logged.includes(said)).pipe(
+        Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: Boolean }),
+        Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die(new Error(`the fetch did not say so: ${logged.join(" | ")}`)) }),
+      );
+      const layers = join(there.cacheDir, "main", "fs-abc", "layers");
+      assert.deepEqual(existsSync(layers) ? readdirSync(layers) : [], []);
+      assert.ok(!logged.some((line) => line.startsWith("fetched the images of")), logged.join("\n"));
+    })
+  ));
+
 test("a sandbox restored from the bucket where its node's agent is told to keep its image's pages metadata is checkpointed as a delta of that image before the image is fetched into the cache, by a release or live, its image uploaded in one pass or not: runsc reads of its parent only that file, kept apart from the cache's images, and removed once the image is fetched; the delta restores on another node", async () => {
   const cases = [false, true].flatMap((onePassSaves) => (["release", "live"] as const).map((save) => ({ onePassSaves, save })));
   const counted = await added("alasio.node_agent.parents", async () => {
@@ -4735,6 +4771,46 @@ test("the node's cache keeps within its budget, evicting the least recently used
       assert.deepEqual(names(yield* none.evict(sparesNone)), ["fs-old"]);
     }));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the node's cache clears a workspace whatever writes in it meanwhile, as a fetch of its images writes by its paths: that writes in a directory of it made anew, and what an agent that stopped as it cleared one left is removed by the next", async () => {
+  const root = mkdtempSync(join(tmpdir(), "alasio-node-cache-"));
+  // Another process writing in the workspace by its paths, as fast as it can, until told to stop: new files, in a directory it makes again where it is gone.
+  const written = join(root, "main", "fs-abc", LAYERS_DIR, ".fetched");
+  const writer = spawn(process.execPath, ["-e", `
+    const { mkdirSync, writeFileSync } = require("node:fs");
+    const { join } = require("node:path");
+    for (let n = 0; ; n++) {
+      try {
+        mkdirSync(process.argv[1], { recursive: true });
+        writeFileSync(join(process.argv[1], "file-" + n), "x");
+      } catch {}
+    }
+  `, written], { stdio: "ignore" });
+  try {
+    await Effect.runPromise(Effect.gen(function*() {
+      const cache = makeSnapshotCache({ root, budget: 1024 ** 3, graceMs: 0 });
+      for (let round = 0; round < 50; round++) {
+        yield* cacheImage(cache, "fs-abc", D1, 0);
+        yield* cache.clear("main", "fs-abc");
+        // Nothing of it kept but what the writer made since; nothing moved aside left.
+        assert.equal(existsSync(join(root, "main", "fs-abc", LAYERS_DIR, D1)), false);
+        assert.deepEqual(readdirSync(root).filter((name) => name.startsWith(".")), []);
+      }
+      // What an agent that stopped as it cleared a workspace left moved aside goes as the next starts, nothing writing then.
+      writer.kill();
+      yield* Effect.promise(() => new Promise((resolve) => writer.once("exit", resolve)));
+      mkdirSync(join(root, ".removed-0123456789abcdef", "layers"), { recursive: true });
+      yield* cache.clean;
+      assert.deepEqual(readdirSync(root).filter((name) => name.startsWith(".")), []);
+    }));
+  } finally {
+    if (writer.exitCode === null && writer.signalCode === null) {
+      writer.kill();
+      await new Promise((resolve) => writer.once("exit", resolve));
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });
