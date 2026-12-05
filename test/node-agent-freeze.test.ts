@@ -95,7 +95,7 @@ const envelope = (topic: string, id: string, type: string): Buffer =>
  * called; a resume answers after `resumeMs`. Whether the agent's record of the pod was there as each pause was asked is kept
  * (`recordedAtPause`).
  */
-async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeMs = 0, cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeMs?: number; cluster?: FreezesCluster } = {}) {
+async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-freeze-"));
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
@@ -146,8 +146,8 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   });
   await new Promise<void>((resolve, reject) => server.bindAsync(`unix://${socket}`, ServerCredentials.createInsecure(), (error) => (error ? reject(error) : resolve())));
   const scope = Effect.runSync(Scope.make());
-  // A call of the task API bounded far below the agent's own, so one answered late is past it.
-  const tasks = await Effect.runPromise(makeContainerdTasks({ socket, callTimeoutMs: 300 }).pipe(Scope.provide(scope)));
+  // A call of the task API bounded far below the agent's own, so one answered late is past it, unless said.
+  const tasks = await Effect.runPromise(makeContainerdTasks({ socket, callTimeoutMs }).pipe(Scope.provide(scope)));
   /** The agent's freezes on this node, as an agent started anew makes them, its records read back. */
   const agent = (staleMs?: number) => makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }) });
   const freezes = agent();
@@ -217,13 +217,14 @@ test("a freeze pauses each task of the pod's sandbox once, through containerd's 
 });
 
 test("a thaw resumes the tasks of the pod's sandbox all at once, so it takes as long as the slowest resume, not their sum", async () => {
-  const node = await freezingNode({ resumeMs: 250 });
+  const node = await freezingNode({ resumeMs: 1_000, callTimeoutMs: 5_000 });
   await Effect.runPromise(node.freezes.freeze(asked));
   const began = Date.now();
   await Effect.runPromise(node.freezes.thaw(asked));
   const thawedMs = Date.now() - began;
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
-  assert.ok(thawedMs < 450, `the thaw of two tasks, each resumed in 250 ms, took ${thawedMs} ms`);
+  // One after the other, they would take 2 s at least.
+  assert.ok(thawedMs < 1_800, `the thaw of two tasks, each resumed in 1 s, took ${thawedMs} ms`);
 });
 
 test("a sandbox paused as a restore's is until its resume, which the agent froze none of, is neither frozen nor thawed; and a pod with no sandbox here is none to freeze", async () => {
