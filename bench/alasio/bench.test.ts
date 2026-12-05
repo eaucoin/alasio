@@ -48,8 +48,8 @@ import {
   standbyArm, standbyFor,
 } from "./alasio.ts";
 import { mixedLoad } from "./mixed.ts";
-import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, shaping, storeBytes, storeVersion, vacuum } from "./node.ts";
-import { emit, emitSpans, type Phase, type Result, store } from "./results.ts";
+import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, restoreReadPath, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, shaping, storeBytes, storeVersion, unshapeNodes, vacuum } from "./node.ts";
+import { emit, emitSpans, type Phase, type Result, shapingExpected, store } from "./results.ts";
 import { type Client, probeExecMs, type Probed, restore, restoreBefore, restoreOutcome, restoreSpanMetrics } from "./restore.ts";
 import { saveLogged } from "./runsc-log.ts";
 import { shapingBroken } from "./shaping.ts";
@@ -259,7 +259,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     phase = "shaping";
     const shapedAfter = await shaping();
     console.error(`# ${fixture} ${sizeMib} MiB run ${run}, the store's connections, before and after: ${JSON.stringify({ before: shapedBefore, after: shapedAfter })}`);
-    const unshaped = shapingBroken(PROFILE, shapedBefore, shapedAfter);
+    const unshaped = shapingBroken(PROFILE, shapedBefore, shapedAfter, shapingExpected());
     if (unshaped !== null) {
       for (const each of held) each.result = { ...each.result, ok: false, failure: unshaped };
     }
@@ -370,7 +370,8 @@ before(async () => {
     const [node = ""] = (await nodeAgents()).keys();
     store.probed = await probeStore(node);
     store.version = await storeVersion();
-    console.error(`# the store, SeaweedFS ${store.version}, through ${PROFILE}: ${JSON.stringify(store.probed)}`);
+    store.readPath = await restoreReadPath();
+    console.error(`# the store, SeaweedFS ${store.version}, through ${PROFILE}, its restores read ${store.readPath === "presigned" ? "by URLs" : "through the node agents' proxy"}: ${JSON.stringify(store.probed)}`);
   } catch (error) {
     await dumpClusterState();
     throw error;
@@ -379,6 +380,8 @@ before(async () => {
 
 after(async () => {
   await tearDown();
+  // What shaped and counted the store beside alasio, which a host reused would keep otherwise.
+  await unshapeNodes();
 }, { timeout: 30 * 60_000 });
 
 test(`alasio's sessions saved and restored, ${RUNS} runs of ${CASES.length} cases, through ${PROFILE}, ${VARIANT}`, { timeout: 330 * 60_000 }, async () => {

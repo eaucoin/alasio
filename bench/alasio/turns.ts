@@ -25,10 +25,11 @@ import { forward, operator } from "../../test/e2e/operator.ts";
 import { TELEGRAM } from "../../test/e2e/stand-ins.ts";
 import type { RecordedCall } from "../../test/e2e/telegram-stub.ts";
 import { coldCaches, driver, errorText, forgetWorkspace, gone, release } from "./alasio.ts";
-import { dropPageCache } from "./node.ts";
-import { emit, emitSpans, type Result, type Tier } from "./results.ts";
+import { dropPageCache, shaping } from "./node.ts";
+import { emit, emitSpans, type Result, shapingExpected, type Tier } from "./results.ts";
+import { shapingBroken } from "./shaping.ts";
 import { awaitSpans, type Span, turnWait } from "./spans.ts";
-import { COMMON, HOST } from "./settings.ts";
+import { COMMON, HOST, PROFILE } from "./settings.ts";
 
 /** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of. */
 const TIERS: readonly Tier[] = ["T0", "T3", "T4"];
@@ -109,6 +110,8 @@ async function replay(sessionId: string, code: string): Promise<{ readonly trace
  * fails is written as failed, and the run goes on to its cleanup.
  */
 export async function replayTurns(fixture: string, sizeMib: number, run: number, runId: string): Promise<void> {
+  // How the store was reached, counted before the run, so that a run whose reads the profile did not shape fails.
+  const shapedBefore = await shaping();
   const results: Result[] = [];
   const windows: { readonly result: Result; readonly fromMs: number; readonly toMs: number }[] = [];
   const started = Date.now();
@@ -144,7 +147,10 @@ export async function replayTurns(fixture: string, sizeMib: number, run: number,
     failure = errorText(error);
     console.error(`# ${fixture} ${sizeMib} MiB turn replay ${run} failed: ${failure}`);
   } finally {
-    for (const result of results) emit(result);
+    const shapedAfter = await shaping();
+    console.error(`# ${fixture} ${sizeMib} MiB turn replay ${run}, the store's connections, before and after: ${JSON.stringify({ before: shapedBefore, after: shapedAfter })}`);
+    const unshaped = shapingBroken(PROFILE, shapedBefore, shapedAfter, shapingExpected());
+    for (const result of results) emit(unshaped === null ? result : { ...result, ok: false, failure: unshaped });
     for (const tier of TIERS.slice(results.length)) emit({ fixture, sizeMib, run, phase: "turn-replay", tier, ok: false, failure: `not run: ${failure ?? "the run ended"}`, metrics: {} });
     if (workspace !== "") await forgetWorkspace(workspace);
   }
