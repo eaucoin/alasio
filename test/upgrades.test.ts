@@ -113,6 +113,7 @@ function machine() {
   const masterRevision = join(root, "master-revision");
   const scaleFails = join(root, "scale-fails");
   const sharedGroup = join(root, "shared-group");
+  const members = join(root, "members");
   const unreadable = join(root, "unreadable");
   const active = join(root, "active");
   const shell = join(root, "shell");
@@ -196,12 +197,14 @@ if [ -e '${shellHang}' ] && mkdir '${shellHung}' 2>/dev/null; then
 fi
 printf '%s\\n' "$given" >>'${shell}'
 [ ! -e '${shellFails}' ] || echo "error: the shell fails, as the test asks"
+# Where the test asks, much said after the error: more than a pipe holds, as a shell may say of each volume.
+[ ! -s '${shellFails}' ] || awk 'BEGIN { for (i = 0; i < 4000; i++) printf "volume %d: compacted nothing, as it holds nothing deleted\\n", i }'
 `, { mode: 0o755 });
   // The accounts and groups of the machine: the configuration's owner's own group, of no other account unless `sharedGroup` is there.
   const [uid, gid, user] = [process.getuid?.() ?? 0, process.getgid?.() ?? 0, userInfo().username];
   writeFileSync(join(bin, "getent"), `#!/bin/sh
 case "$1" in
-  group) echo "${user}:x:${gid}:" ;;
+  group) echo "${user}:x:${gid}:$(cat '${members}' 2>/dev/null)" ;;
   passwd) echo "${user}:x:${uid}:${gid}::/home/${user}:/bin/sh"; [ ! -e '${sharedGroup}' ] || echo "other:x:${uid + 1}:${gid}::/home/other:/bin/sh" ;;
 esac
 `, { mode: 0o755 });
@@ -342,6 +345,8 @@ esac
     scaleFails: (part?: string) => (part === undefined ? rmSync(scaleFails, { force: true }) : writeFileSync(scaleFails, `${part}\n`)),
     /** Makes the owner's group another account's too. */
     sharedGroup: () => writeFileSync(sharedGroup, ""),
+    /** Makes the owner's group list the accounts `accounts` as its members besides. */
+    members: (accounts: readonly string[]) => writeFileSync(members, accounts.join(",")),
     shellFile: shell,
     /** What kubectl was asked to change of the store's and Neon's StatefulSets, the CronJobs and their Jobs, in order, since the last time it was asked. */
     changes: since(changes),
@@ -356,7 +361,8 @@ esac
     named: (path?: string) => (path === undefined ? rmSync(named, { force: true }) : writeFileSync(named, path)),
     /** What the store's shell was given, since the last time it was asked, a line each. */
     shell: since(shell),
-    shellFails: (fails: boolean) => (fails ? writeFileSync(shellFails, "") : rmSync(shellFails, { force: true })),
+    /** Has the store's shell say an error while `fails`, then, where `long`, more than a pipe holds. */
+    shellFails: (fails: boolean, long = false) => (fails ? writeFileSync(shellFails, long ? "long" : "") : rmSync(shellFails, { force: true })),
     /** Has the store's shell fail while this file is there. */
     shellFailsFile: shellFails,
     /** The images pulled onto the machine, since the last time it was asked. */
@@ -1542,6 +1548,36 @@ test("the cut-over whose container runtime cannot say the pod of a container on 
     assert.deepEqual(at.deleted(), []);
   } finally {
     node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the store's shell that says an error, then more than a pipe holds, fails", () => {
+  const at = machine();
+  try {
+    at.store();
+    assert.equal(at.cutOver().code, 0);
+    at.configMaps();
+    at.shellFails(true, true);
+    const unanswered = at.pause();
+    assert.notEqual(unanswered.code, 0, unanswered.said);
+    assert.match(unanswered.said, /FAILED: the object store's compaction could not be paused: run this again once the store answers\n$/u);
+    assert.deepEqual(at.configMaps(), []);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over keeps the snapshot root's alone where another account is a member of the owner's group, however many are", () => {
+  const at = machine();
+  try {
+    at.store();
+    // More members than a pipe holds the names of.
+    at.members(Array.from({ length: 8000 }, (_, index) => `member${index}`));
+    const run = at.cutOver();
+    assert.equal(run.code, 0, run.said);
+    assert.match(run.said, /the group of \S+'s owner is another account's too, so the snapshot is root's alone: alasio status cannot read what of the disk it holds\n/u);
+  } finally {
     at.remove();
   }
 });

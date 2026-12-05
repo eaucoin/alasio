@@ -15,7 +15,7 @@ rm -f "$probe"
 # "1073741824 bytes (1.1 GB, 1.0 GiB) copied, 2.1 s, 511 MB/s"
 seconds=$(sed -E 's/.* copied, ([0-9.]+) s.*/\1/' <<<"$said")
 jq --null-input \
-  --arg cpu "$(lscpu | sed -n 's/^Model name: *//p' | head -n 1)" \
+  --arg cpu "$(lscpu | awk '/^Model name:/ && !said++ { sub(/^Model name: */, ""); print }')" \
   --arg kernel "$(uname -r)" \
   --argjson cores "$(nproc)" \
   --argjson memory "$(($(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo) * 1024))" \

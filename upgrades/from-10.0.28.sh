@@ -218,13 +218,15 @@ gone() {
 }
 # The filesystem the path '$1' is on, by where it is mounted.
 mounted_at() { df --output=target "$1" | tail -n 1; }
+# How the gateway's buckets container reaches the store's masters and filers, as its command says, the first time it does.
+STORE_REACH='-master=[^ ]* -filer=[^ ;]*'
 # Runs the store's shell commands '$1', locked, in a gateway's buckets container, as its own shell reaches the masters and the
 # filers; fails where it cannot, the shell says an error, or it does not answer within STORE_SHELL_SECONDS, which it says.
 store_shell() {
   local made reach said status
   made=$(kubectl -n "$NS" get deployment "$GATEWAYS" -o jsonpath='{.spec.template.spec.containers[?(@.name=="buckets")].command[2]}') || return 1
-  reach=$(printf '%s\n' "$made" | grep -o -- '-master=[^ ]* -filer=[^ ;]*' | head -n 1)
-  [ -n "$reach" ] || return 1
+  [[ $made =~ $STORE_REACH ]] || return 1
+  reach=${BASH_REMATCH[0]}
   # Bounded in the gateway's container itself, so that a shell given up there runs none of its commands later, once its lock
   # is let go, after another's; and here, a little longer, should kubectl not come back from it.
   said=$(printf 'lock\n%s\nunlock\n' "$1" | timeout "$((STORE_SHELL_SECONDS + 15))" kubectl -n "$NS" exec -i "deployment/$GATEWAYS" -c buckets -- sh -c "timeout $STORE_SHELL_SECONDS weed shell $reach" 2>&1) || {
@@ -235,7 +237,8 @@ store_shell() {
     esac
     return 1
   }
-  ! printf '%s\n' "$said" | grep -qi 'error'
+  # Read from a string, not a pipe, as grep -q ends at its first match, which would end what writes the pipe as it writes on.
+  ! grep -qi 'error' <<<"$said"
 }
 # Each claim of the store's parts that keep a volume, and the directory of this machine it is, '<claim>\t<directory>' a line:
 # the claim of each pod of their StatefulSets, data-<StatefulSet>-<ordinal>; none where the store is not bundled.
@@ -365,7 +368,7 @@ store_owner_group() {
   owner=$(stat -c %U "$CONFIG") || return 1
   gid=$(id -g "$owner") || return 1
   members=$(getent group "$gid" | cut -d: -f4) || return 1
-  if printf '%s\n' "$members" | tr ',' '\n' | grep -v -x -e '' -e "$owner" | grep -q . ||
+  if awk -v owner="$owner" 'BEGIN { RS = "," } { sub(/\n$/, "") } $0 != "" && $0 != owner { found = 1 } END { exit !found }' <<<"$members" ||
     getent passwd | awk -F: -v gid="$gid" -v owner="$owner" '$4 == gid && $1 != owner { found = 1 } END { exit !found }'; then
     return 0
   fi
@@ -512,7 +515,7 @@ store_snapshot_scripts() {
       printf '#!/usr/bin/env bash\n'
       printf '# %s\n' "Written by the cut-over from 10.0.28 (upgrades/from-10.0.28.sh), which says what it does: run as root on the host, kubectl reaching the cluster."
       printf 'set -euo pipefail\n'
-      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP STORE_IMAGE RELEASE_BEFORE GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS STORE_SHELL_SECONDS
+      declare -p NS STORE_PARTS STORE_COMPONENTS STORE_KEEP_SECONDS STORE_SNAPSHOT_CONFIGMAP STORE_IMAGE RELEASE_BEFORE GATEWAYS NEON_WRITERS DUMP_WRITERS POLL_SECONDS STOP_WAIT_SECONDS STORE_SHELL_SECONDS STORE_REACH
       declare -f say refuse seaweedfs_of store_restore_ended store_shell store_vacuum_pause store_vacuum_paused_again store_stopped_parts store_ready store_restore store_snapshot_delete
       printf '%s "$(dirname "$(readlink -f "$0")")" "$@"\n' "$run"
     } >"$STORE_SNAPSHOT/$name.sh"
