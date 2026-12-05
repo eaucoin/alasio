@@ -97,13 +97,14 @@
  * it: what they read and write there, an image staged or the parent a delta is saved from,
  * stays until they end.
  */
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isIP, isIPv6 } from "node:net";
+import { setPriority } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { Worker } from "node:worker_threads";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import type { BatchObservableResult } from "@opentelemetry/api";
@@ -128,6 +129,7 @@ import {
   LOADING_SAVE_FLOOR_SECONDS,
   LOADING_SAVE_LATEST_SECONDS,
   LOADING_STALL_SECONDS,
+  RELEASE_YIELD_SECONDS,
   RESTORE_RUNNING_WAIT_MS,
   restoresByUrl,
   restoresFromBucket,
@@ -882,6 +884,11 @@ export interface NodeAgentOptions {
    */
   readonly deltaAfterColdRestore?: boolean;
   /**
+   * How long, from as its upload begins, a release's upload may yield to the restores on its node that read their images,
+   * in ms: RELEASE_YIELD_SECONDS unless told.
+   */
+  readonly releaseYieldMs?: number;
+  /**
    * Records, beside the workspace's files, the compaction of its snapshot `from` this agent
    * committed, `manifest` (./workspaces.ts setCompacted): what a restore of a workspace released
    * into `from` restores instead. One that fails leaves that restore to the snapshot compacted
@@ -1144,20 +1151,22 @@ async function imageFiles(directory: string, ready?: () => Promise<void>): Promi
 }
 
 /**
- * What hashAhead runs in a thread of its own, one for the agent (hasher): each file it is asked of, `{ id, path }`, read
- * once from its start into a buffer of HASH_CHUNK_BYTES of its own, used again for each read, so a hash holds that buffer and
- * no more however large its file; its SHA-256 updated as it is; how far it has read posted every `progressBytes`, and at
+ * What hashAhead runs in a process of its own, one for the agent at a time (hasher): each file it is asked of, `{ id, path }`,
+ * read once from its start into a buffer of HASH_CHUNK_BYTES of its own, used again for each read, so a hash holds that buffer
+ * and no more however large its file; its SHA-256 updated as it is; how far it has read sent every `progressBytes`, and at
  * its end the SHA-256, in hex; or why it failed. The files it is asked of at once are read at once, each in turn of reads.
+ * It ends as the agent lets go of it.
  */
-const HASH_WORKER = `
-const { parentPort, workerData } = require("node:worker_threads");
+const HASH_PROCESS = `
 const { createHash } = require("node:crypto");
 const { open } = require("node:fs/promises");
-parentPort.on("message", async ({ id, path }) => {
+const { progressBytes, chunkBytes } = JSON.parse(process.argv[1]);
+process.on("disconnect", () => process.exit(0));
+process.on("message", async ({ id, path }) => {
   let handle = null;
   try {
     handle = await open(path, "r");
-    const buffer = Buffer.allocUnsafeSlow(workerData.chunkBytes);
+    const buffer = Buffer.allocUnsafeSlow(chunkBytes);
     const hash = createHash("sha256");
     let read = 0;
     let told = 0;
@@ -1166,14 +1175,14 @@ parentPort.on("message", async ({ id, path }) => {
       if (bytesRead === 0) break;
       hash.update(buffer.subarray(0, bytesRead));
       read += bytesRead;
-      if (read - told >= workerData.progressBytes) {
+      if (read - told >= progressBytes) {
         told = read;
-        parentPort.postMessage({ id, read });
+        process.send({ id, read });
       }
     }
-    parentPort.postMessage({ id, read, sha256: hash.digest("hex") });
+    process.send({ id, read, sha256: hash.digest("hex") });
   } catch (error) {
-    parentPort.postMessage({ id, error: error.message });
+    process.send({ id, error: error.message });
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -1184,51 +1193,91 @@ parentPort.on("message", async ({ id, path }) => {
 const HASH_PROGRESS_BYTES = 8 * 1024 ** 2;
 /** What a hash ahead reads at a time, into one buffer it keeps: 1 MiB. */
 const HASH_CHUNK_BYTES = 1024 ** 2;
+/**
+ * The niceness the agent's process of hashes runs at: the lowest priority, so that within the agent's cgroup the CPU goes to
+ * what the agent does for the node's restores (prepare, resume) before it goes to a save's hashes, which run ahead of the
+ * save's upload, the slower of the two, and so stay off its path unless starved past a third of a core (measured beside a
+ * restore under a release: the agent's restore path waited on the CPU 33 % of the time, against 6 % unloaded).
+ */
+const HASH_NICENESS = 19;
+/** How long the process of hashes is kept with nothing to hash, for the next save's files: 30 s; then it ends, its memory freed. */
+const HASH_IDLE_MS = 30_000;
+/** The heap the process of hashes may grow to: 32 MiB, as it holds a buffer and the messages it sends. */
+const HASH_HEAP_MIB = 32;
 
-/** A file hashed by the hasher's thread: what it is told as the thread reads it. */
+/** A file hashed by the process of hashes: what it is told as the process reads it. */
 interface HashJob {
   readonly said: (said: { readonly read: number; readonly sha256?: string; readonly error?: string }) => void;
 }
 
 /**
- * The agent's one thread of hashes (HASH_WORKER), made as the first is asked, kept for those after: one V8 isolate for every
- * file hashed, not one each. It holds the process open while it hashes, and no longer. One that fails, or ends, fails each
- * hash it was reading, and the next is read by a thread made anew.
+ * The agent's process of hashes (HASH_PROCESS), at HASH_NICENESS, made as the first hash is asked and kept for those after it
+ * until it has been idle HASH_IDLE_MS: one process for a save's files, not one each. It holds the agent open while it hashes,
+ * and no longer. One that fails, or ends, as one killed does, fails each hash it was reading, and the next is read by a
+ * process made anew.
  */
 const hasher = (() => {
-  let worker: Worker | null = null;
+  let child: ChildProcess | null = null;
+  let idle: ReturnType<typeof setTimeout> | undefined;
   let next = 0;
   const jobs = new Map<number, HashJob>();
   const failAll = (cause: string) => {
+    child = null;
     for (const [id, job] of jobs) {
       jobs.delete(id);
       job.said({ read: 0, error: cause });
     }
-    worker = null;
   };
-  const started = (): Worker => {
-    if (worker !== null) return worker;
-    const made = new Worker(HASH_WORKER, { eval: true, workerData: { progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES } });
+  // Idle, it ends; one ended so is not a failure, as no hash is under way.
+  const restIdle = () => {
+    clearTimeout(idle);
+    if (jobs.size > 0) return;
+    idle = setTimeout(() => {
+      const ending = child;
+      child = null;
+      ending?.kill();
+    }, HASH_IDLE_MS);
+    idle.unref();
+  };
+  const started = (): ChildProcess => {
+    clearTimeout(idle);
+    if (child !== null) return child;
+    const made = spawn(process.execPath, [`--max-old-space-size=${HASH_HEAP_MIB}`, "-e", HASH_PROCESS, JSON.stringify({ progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES })], {
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    // Where the niceness cannot be set, as of a process gone at once, which fails its hashes as it ends, it hashes at the agent's own.
+    if (made.pid !== undefined) {
+      try {
+        setPriority(made.pid, HASH_NICENESS);
+      } catch {}
+    }
     made.on("message", (said: { readonly id: number; readonly read: number; readonly sha256?: string; readonly error?: string }) => {
       const job = jobs.get(said.id);
       if (job === undefined) return;
       if (said.sha256 !== undefined || said.error !== undefined) jobs.delete(said.id);
-      // Its last hash done, it holds the process open no more: unref'd after its listener of messages, which refs it.
-      if (jobs.size === 0) made.unref();
+      // Its last hash done, it holds the agent open no more.
+      if (jobs.size === 0) {
+        made.unref();
+        made.channel?.unref();
+      }
       job.said(said);
+      restIdle();
     });
-    made.on("error", (error) => (worker === made ? failAll(error.message) : undefined));
-    made.on("exit", (code) => (worker === made ? failAll(`the hashes' thread ended with ${code}`) : undefined));
-    worker = made;
+    made.on("error", (error) => (child === made ? failAll(`the hashes' process failed: ${error.message}`) : undefined));
+    made.on("exit", (code, signal) => (child === made ? failAll(`the hashes' process ended with ${signal ?? code}`) : undefined));
+    child = made;
     return made;
   };
   return {
     hash: (path: string, said: HashJob["said"]) => {
       const id = next++;
       jobs.set(id, { said });
-      const thread = started();
-      thread.ref();
-      thread.postMessage({ id, path });
+      const to = started();
+      // It holds the agent open while it hashes, its channel with it.
+      to.ref();
+      to.channel?.ref();
+      // One whose channel is gone already, as it fails, fails its hashes as it ends.
+      if (to.connected) to.send({ id, path });
     },
   };
 })();
@@ -1238,8 +1287,8 @@ const hasher = (() => {
  * resolves once that read has passed the byte `end`, or fails as it does: what each part of an
  * upload of the file waits for (hashedAndPut), so that the file is read from the disk once, by
  * the hash, its upload reading the same bytes after it, from the page cache, as runsc writes an
- * image past it (`--direct`). Read and hashed in the agent's thread of hashes (hasher), as a hash in
- * the agent's own would hold the thread its uploads send from, into a buffer it keeps. Its failure
+ * image past it (`--direct`). Read and hashed in the agent's process of hashes (hasher), at the lowest priority, as a
+ * hash in the agent's own would hold the thread its uploads send from, into a buffer it keeps. Its failure
  * is told by both, and by neither left unhandled.
  */
 export function hashAhead(path: string): { readonly sha256: Promise<string>; readonly through: (end: number) => Promise<void> } {
@@ -1373,7 +1422,7 @@ interface ParentImage {
 }
 
 /** The node agent of `options`, whose operations on a workspace run one at a time while the scope lasts. */
-export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
+export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
   /** How many calls of the cache's may have changed what it holds: what holdingsAfter waits on, and what holdings reads its listing as of. */
   const cacheChanges = yield* SubscriptionRef.make(0);
   const cache = telling(given, SubscriptionRef.update(cacheChanges, (count) => count + 1));
@@ -1430,13 +1479,14 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       () => Effect.sync(() => ((releasesWaiting.get(prefix) ?? 1) > 1 ? releasesWaiting.set(prefix, (releasesWaiting.get(prefix) ?? 1) - 1) : releasesWaiting.delete(prefix))),
     );
   /**
-   * What each part of a live save's upload of the workspace `prefix` waits for, yielding: until no restore on the
-   * node reads its image, until `deadline`, its budget's end, by the agent's clock, or until a release of the workspace
-   * waits for the lock the save holds, whichever comes first; at once past its budget or while a release waits.
+   * What each part of a save's upload of the workspace `prefix` waits for, yielding: until no restore on the node reads
+   * its image, until `deadline`, its budget's end, by the agent's clock, or, of a live save, until a release of the
+   * workspace waits for the lock the save holds, whichever comes first; at once past its budget, or, of a live save, while
+   * a release waits. A release's own (`released`) waits on no release.
    */
-  const yieldingUntil = (prefix: string, deadline: number) => async (): Promise<void> => {
+  const yieldingUntil = (prefix: string, deadline: number, released = false) => async (): Promise<void> => {
     const left = deadline - Date.now();
-    if (releasesWaiting.has(prefix) || left <= 0) return;
+    if ((!released && releasesWaiting.has(prefix)) || left <= 0) return;
     const waiters = yielding.get(prefix) ?? new Set<() => void>();
     yielding.set(prefix, waiters);
     let wake = (): void => {};
@@ -1911,8 +1961,11 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       yield* cache.commit(environment, workspace, snapshot, image.digest).pipe(step("alasio.node_agent.checkpoint.cache", request));
       const directory = cache.image(environment, workspace, image.digest);
       const put = "alasio.node_agent.checkpoint.upload.put";
-      // A live save's reads and uploads yield to the node's restores within its budget, as long as no release waits for it.
-      const yieldFor = live?.yieldForMs === undefined ? undefined : yieldingUntil(prefixOf(request), takenAt + live.yieldForMs);
+      // A live save's reads and uploads yield to the node's restores within its budget, as long as no release waits for it;
+      // a release's, for releaseYieldMs from now, as its upload begins.
+      const yieldFor = live === undefined
+        ? releaseYieldMs > 0 ? yieldingUntil(prefixOf(request), Date.now() + releaseYieldMs, true) : undefined
+        : live.yieldForMs === undefined ? undefined : yieldingUntil(prefixOf(request), takenAt + live.yieldForMs);
       // In one pass: each of its files hashed as it is uploaded, all at once, and what it refers to taken to be in the bucket
       // as its parent's manifest says, looked at once it is committed (checkLater). Or its files' SHA-256 first, then each
       // uploaded in turn, then its own image and those it refers to looked at together, as the prepare of a restore looks at
