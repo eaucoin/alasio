@@ -43,6 +43,7 @@
  * than RESERVE_BYTES free: room is made first, workspaces evicted as they would be over the
  * budget, and what it cannot be made for is refused.
  */
+import { randomBytes } from "node:crypto";
 import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
@@ -67,6 +68,12 @@ export const LAYERS_DIR = "layers";
 
 /** The directory, under the cache's root and of no workspace, of the copies of options runsc inspects a snapshot in the bucket by (remoteCopy), and of the chains it verifies as the cache stages them (chainCopy): its name begins with ".", as no workspace's environment does. */
 const INSPECT_DIR = ".inspect";
+
+/**
+ * How the name begins of where a workspace's directory is moved, under the cache's root, as it is removed (removeWhole):
+ * with ".", as no workspace's environment's does.
+ */
+const REMOVED_PREFIX = ".removed-";
 
 /** The directory of the pages metadata the cache keeps of images it does not hold whole, each in one named by its image's digest. */
 export const PARENTS_DIR = "parents";
@@ -284,7 +291,7 @@ export interface SnapshotCache {
    * starts; removed as the scope ends. The workspace is not used by it.
    */
   readonly chainCopy: (environment: string, workspace: string, digests: readonly string[]) => Effect.Effect<string, CacheError, Scope.Scope>;
-  /** Removes everything of the workspace. */
+  /** Removes everything of the workspace, whatever writes in it meanwhile, which writes in a directory of it made anew. */
   readonly clear: (environment: string, workspace: string) => Effect.Effect<void, CacheError>;
   /**
    * Removes the workspace's images but `keep`, the pages metadata it keeps of others (keepParent),
@@ -301,7 +308,7 @@ export interface SnapshotCache {
    * workspaces as `evict` does: those evicted. Fails, saying so, where it cannot.
    */
   readonly room: (bytes: number, spared: Spared) => Effect.Effect<readonly CachedWorkspace[], CacheError>;
-  /** Removes what was left half written, the pages files staged for restores (stagePages), the copies left (remoteCopy, chainCopy), and pages metadata kept of an image held whole. */
+  /** Removes what was left half written or half removed, the pages files staged for restores (stagePages), the copies left (remoteCopy, chainCopy), and pages metadata kept of an image held whole. */
   readonly clean: Effect.Effect<void, CacheError>;
 }
 
@@ -456,9 +463,21 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
     await rm(`${linked}${MARKS_SUFFIX}`, { force: true });
   };
 
+  /**
+   * Removes the directory of the workspace whole: moved aside at once, under the cache's root, then removed there. What
+   * writes in the workspace by its paths meanwhile, as a fetch of its images writes as it downloads them, writes in a
+   * directory made anew, and none in the one being removed, whose removal it would fail as a directory found not empty.
+   */
+  const removeWhole = (environment: string, workspace: string): Effect.Effect<void, CacheError> =>
+    attempt(async () => {
+      const aside = join(root, `${REMOVED_PREFIX}${randomBytes(8).toString("hex")}`);
+      if ((await unlessGone(rename(workspaceDir(environment, workspace), aside))) === null) return;
+      // A write that found the directory by its path as it was moved may still land in it: removed again then, as it is gone from its path.
+      await rm(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+    });
+
   /** Removes `cached` whole. */
-  const remove = (cached: CachedWorkspace): Effect.Effect<void, CacheError> =>
-    attempt(() => rm(workspaceDir(cached.environment, cached.workspace), { recursive: true, force: true }));
+  const remove = (cached: CachedWorkspace): Effect.Effect<void, CacheError> => removeWhole(cached.environment, cached.workspace);
 
   return {
     workspace: workspaceDir,
@@ -662,7 +681,7 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
       });
     },
 
-    clear: (environment, workspace) => attempt(() => rm(workspaceDir(environment, workspace), { recursive: true, force: true })),
+    clear: removeWhole,
 
     discard: (environment, workspace, keep) =>
       Effect.gen(function*() {
@@ -728,6 +747,8 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk }: 
 
     clean: attempt(async () => {
       await rm(join(root, INSPECT_DIR), { recursive: true, force: true });
+      // What an agent that stopped as it removed a workspace left moved aside.
+      for (const name of (await readdir(root).catch(() => [] as string[])).filter((each) => each.startsWith(REMOVED_PREFIX))) await rm(join(root, name), { recursive: true, force: true });
       for (const environment of (await directories(root)).filter((name) => NAME.test(name))) {
         for (const workspace of (await directories(join(root, environment))).filter((name) => NAME.test(name))) {
           for (const under of [LAYERS_DIR, PARENTS_DIR, STAMPS_DIR]) {
