@@ -53,7 +53,7 @@ mkdir -p "$OUT"
 # what a run again reads, and what it says of each step. An OUT that names no cut-over yet holds any of these is another's.
 RECORDS="cut-over point-of-no-return upgrade upgrade.log upgrade-check.log upgraded object-store object-store-snapshotted
 object-store-unsnapshotted object-store-replicas object-store-replicas.read remount.log manager-before layers-before
-layers-before.part containers-before containers-before.part remounted"
+layers-before.part containers-before containers-before.part unmounted remounted"
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$OUT/events.log" >&2; }
 fail() {
   log "FAILED: $*"
@@ -689,10 +689,14 @@ store_said() {
 # what a drain's take, their pods' grace at the most. Where the daemon's configuration sets no
 # passthrough, as the target's imagePassthrough may set it off, or no daemon of alasio's runs on
 # this machine, as on a cluster in Docker, whose nodes the upgrade makes anew where it changes
-# their configuration, none is mounted anew. Run again, it goes on from where it stopped.
+# their configuration, none is mounted anew; nor where the daemon serves no layer lazily, as where
+# every image it holds was pulled whole, its daemon then not stopped at all. Run again, it goes
+# on from where it stopped.
 STARGZ_ROOT=/var/lib/containerd-stargz-grpc
 # Where the daemon mounts its snapshots' layers, each in a directory of its own.
 STARGZ_SNAPSHOTS=$STARGZ_ROOT/snapshotter/snapshots/
+# The type of each of those mounts, as go-fuse names a filesystem that names none: its raw bridge's.
+STARGZ_FSTYPE=fuse.rawBridge
 FUSE_MANAGER=/usr/local/bin/stargz-fuse-manager
 # The machine's root, but for tests.
 node_root=${NODE_ROOT:-}
@@ -709,14 +713,30 @@ fuse_managers() {
 started_at() { sed 's/^.*) //' "$node_root/proc/$1/stat" 2>/dev/null | cut -d ' ' -f 20; }
 # The seconds since MS, milliseconds since the epoch.
 seconds_since() { awk -v from="$1" -v to="$(date +%s%3N)" 'BEGIN { printf "%.1f", (to - from) / 1000 }'; }
-# The mount points of what is mounted of TYPE, a prefix of it, as /proc/self/mountinfo lists them.
-mounted() { awk -v type="$1" '{ for (i = 7; i <= NF; i++) if ($i == "-") { if (index($(i + 1), type) == 1) print $5; next } }' "$node_root/proc/self/mountinfo"; }
+# The mount points of what is mounted of the type '$1', that type alone (fuse is not fusectl, nor fuse.rawBridge), as
+# /proc/self/mountinfo lists them.
+mounted() { awk -v type="$1" '{ for (i = 7; i <= NF; i++) if ($i == "-") { if ($(i + 1) == type) print $5; next } }' "$node_root/proc/self/mountinfo"; }
+# The lines of the standard input that are lines of the file '$1' too, in their order: none where it holds none. Read whole, as
+# no early end may leave what writes them stopped by a closed pipe, which pipefail would take for its failure.
+among() { awk 'FILENAME == ARGV[1] { listed[$0] = 1; next } $0 in listed' "$1" -; }
+# The layers stargz-snapshotter's daemon serves lazily, through its FUSE manager: its mounts, each of the type go-fuse gives it,
+# in its snapshots' directory; none where it serves none, as where every image was pulled whole.
+served_layers() { mounted "$STARGZ_FSTYPE" | awk -v snapshots="$STARGZ_SNAPSHOTS" 'index($0, snapshots) == 1'; }
+# The FUSE managers that started since those of OUT/manager-before, by their PIDs: not one of those, nor a process given its PID since.
+managers_since() {
+  local pid
+  for pid in $(fuse_managers); do
+    grep -qxF -- "$pid $(started_at "$pid")" "$OUT/manager-before" || printf '%s\n' "$pid"
+  done
+}
+# The FUSE managers of OUT/manager-before, by their PIDs, said as a list.
+managers_before() { awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 }' "$OUT/manager-before"; }
 # The containers whose roots are overlays of a layer before (OUT/layers-before), by their ids: each overlay's lowerdirs read as
 # containerd writes them, absolute, or, where they would not fit a page of options, relative to the snapshots directory of its
 # snapshotter, its upperdir's; each layer told by the stargz-snapshotter snapshot it is (STARGZ_SNAPSHOTS<id>/fs), not its path.
 containers_on_layers_before() {
   awk -v snapshots="$STARGZ_SNAPSHOTS" '
-    FNR == NR { if (index($0, snapshots) == 1) { id = substr($0, length(snapshots) + 1); sub(/\/fs$/, "", id); before[id] = 1 } next }
+    FILENAME == ARGV[1] { if (index($0, snapshots) == 1) { id = substr($0, length(snapshots) + 1); sub(/\/fs$/, "", id); before[id] = 1 } next }
     {
       for (f = 7; f <= NF && $f != "-"; f++) {}
       if ($(f + 1) != "overlay") next
@@ -735,11 +755,13 @@ containers_on_layers_before() {
         sub(/\/fs$/, "", id)
         if (id in before) { print $5; next }
       }
-    }' "$OUT/layers-before" "$node_root/proc/self/mountinfo" | sed -n 's|/rootfs$||p' | xargs -r -n 1 basename
+    }' "$OUT/layers-before" "$node_root/proc/self/mountinfo" | container_ids
 }
+# The ids of the containers whose roots' mount points are the lines of the standard input, each the directory its root is in.
+container_ids() { sed -n 's|^.*/\([^/]*\)/rootfs$|\1|p'; }
 # The containers of the layers before (OUT/containers-before) whose roots are still mounted, by their ids: those that run, and
 # those made and not started, as a standby's are, until each ends and is removed.
-mounted_before() { mounted overlay | sed -n 's|/rootfs$||p' | xargs -r -n 1 basename | { grep -F -x -f "$OUT/containers-before" || true; }; }
+mounted_before() { mounted overlay | container_ids | among "$OUT/containers-before"; }
 layers_mounted_anew() {
   if [ -e "$OUT/remounted" ]; then
     log "the session image's layers mounted anew at $(cat "$OUT/remounted")"
@@ -750,30 +772,50 @@ layers_mounted_anew() {
     date -u +%FT%TZ >"$OUT/remounted"
     return 0
   fi
-  local began managers before started now on pods pod container waited
+  local began managers served still pass layer pid before started now on pods pod container waited
   began=$(date +%s%3N)
-  if [ ! -e "$OUT/manager-before" ]; then
-    managers=$(fuse_managers)
-    [ -n "$managers" ] && [ "$(printf '%s\n' "$managers" | wc -l)" -eq 1 ] ||
-      fail "stargz-snapshotter's daemon has not one FUSE manager but ${managers:-none}, so what serves its layers cannot be told: the cut-over run again goes on with it"
-    log "stopping stargz-snapshotter's daemon, its FUSE manager $managers serving its layers on (remount.log)"
-    systemctl stop stargz-snapshotter >>"$OUT/remount.log" 2>&1 || fail "stargz-snapshotter's daemon could not be stopped (remount.log): the cut-over run again goes on with it"
-    # The layers its manager serves, as they were before any was unmounted.
-    if [ ! -e "$OUT/layers-before" ]; then
-      mounted fuse | { grep "^$STARGZ_SNAPSHOTS" || true; } >"$OUT/layers-before.part"
-      mv "$OUT/layers-before.part" "$OUT/layers-before"
+  if [ ! -e "$OUT/unmounted" ]; then
+    served=$(served_layers) || fail "the layers stargz-snapshotter's daemon serves could not be read from $node_root/proc/self/mountinfo"
+    if [ ! -e "$OUT/manager-before" ]; then
+      # A daemon that serves no layer lazily, as where each image it holds was pulled whole, has none to mount anew: left running.
+      if [ -z "$served" ]; then
+        log "stargz-snapshotter's daemon serves no layer lazily on this machine: no layer to mount anew, the daemon left running as it is"
+        date -u +%FT%TZ >"$OUT/remounted"
+        return 0
+      fi
+      managers=$(fuse_managers)
+      [ -n "$managers" ] && [ "$(wc -l <<<"$managers")" -eq 1 ] ||
+        fail "stargz-snapshotter's daemon has not one FUSE manager but ${managers:-none}, so what serves its layers cannot be told: the cut-over run again goes on with it"
+      printf '%s %s\n' "$managers" "$(started_at "$managers")" >"$OUT/manager-before"
+    else
+      # A run before stopped the daemon and failed before its layers were all unmounted, the daemon started again as it failed:
+      # the FUSE manager that start made serves what the cut-over mounts anew too, a manager before as well.
+      for pid in $(managers_since); do printf '%s %s\n' "$pid" "$(started_at "$pid")" >>"$OUT/manager-before"; done
     fi
+    log "stopping stargz-snapshotter's daemon, its FUSE manager $(managers_before) serving its layers on (remount.log)"
+    systemctl stop stargz-snapshotter >>"$OUT/remount.log" 2>&1 || fail "stargz-snapshotter's daemon could not be stopped (remount.log): the cut-over run again goes on with it"
+    # The layers the managers before serve, as they were before any was unmounted: those of a run before too, and any mounted since.
+    served=$(served_layers) || fail "the layers stargz-snapshotter's daemon serves could not be read from $node_root/proc/self/mountinfo"
+    { [ ! -e "$OUT/layers-before" ] || cat "$OUT/layers-before"; [ -z "$served" ] || printf '%s\n' "$served"; } | LC_ALL=C sort -u >"$OUT/layers-before.part"
+    mv "$OUT/layers-before.part" "$OUT/layers-before"
     rm -f "$stargz_run/fuse-manager.sock" "$node_root$STARGZ_ROOT/fusestore.db" "$stargz_run/containerd-stargz-grpc.sock"
-    # Those still mounted, deepest first.
-    mounted fuse | { grep -F -x -f "$OUT/layers-before" || true; } | LC_ALL=C sort -r | xargs -r -n 1 umount -l 2>>"$OUT/remount.log" ||
-      fail "the layers of stargz-snapshotter's FUSE manager could not all be unmounted (remount.log): the cut-over run again goes on with them"
+    # Those still mounted, deepest first; again, as a run before may have left a layer mounted twice, the daemon it started again
+    # mounting it over what the manager before served.
+    for pass in 1 2 3 4; do
+      still=$(served_layers | among "$OUT/layers-before" | LC_ALL=C sort -r) || fail "the layers stargz-snapshotter's daemon serves could not be read from $node_root/proc/self/mountinfo"
+      [ -n "$still" ] || break
+      for layer in $still; do
+        umount -l "$layer" 2>>"$OUT/remount.log" ||
+          fail "the layer $layer of stargz-snapshotter's FUSE manager could not be unmounted (remount.log): the cut-over run again goes on with it"
+      done
+    done
+    [ -z "$still" ] || fail "the layers of stargz-snapshotter's FUSE manager are mounted still, each unmounted $pass times (remount.log): the cut-over run again goes on with them"
     # The containers on them: each whose root is an overlay of them, which holds on to them, unmounted as they are.
-    containers_on_layers_before >"$OUT/containers-before.part"
+    containers_on_layers_before >"$OUT/containers-before.part" || fail "the containers on the layers before could not be read from $node_root/proc/self/mountinfo"
     mv "$OUT/containers-before.part" "$OUT/containers-before"
-    printf '%s %s\n' "$managers" "$(started_at "$managers")" >"$OUT/manager-before"
+    date -u +%FT%TZ >"$OUT/unmounted"
     log "unmounted the $(wc -l <"$OUT/layers-before") layers it served, lazily, which $(wc -l <"$OUT/containers-before") containers read on, the manager serving them still"
   fi
-  read -r before started <"$OUT/manager-before"
   if ! systemctl is-active --quiet stargz-snapshotter; then
     log "starting stargz-snapshotter's daemon, which starts a FUSE manager of its own and mounts each layer again through it, under FUSE passthrough"
     systemctl start stargz-snapshotter >>"$OUT/remount.log" 2>&1 || fail "stargz-snapshotter's daemon could not be started (remount.log): the cut-over run again goes on with it"
@@ -785,8 +827,8 @@ layers_mounted_anew() {
     waited=$((waited + 1))
   done
   [ -S "$stargz_run/containerd-stargz-grpc.sock" ] || fail "stargz-snapshotter's daemon did not serve again within 5 minutes (remount.log): the cut-over run again goes on with it"
-  now=$(fuse_managers | { grep -v -x "$before" || true; })
-  [ -n "$now" ] && [ "$(printf '%s\n' "$now" | wc -l)" -eq 1 ] ||
+  now=$(managers_since)
+  [ -n "$now" ] && [ "$(wc -l <<<"$now")" -eq 1 ] ||
     fail "stargz-snapshotter's daemon started not one FUSE manager of its own but ${now:-none}: the cut-over run again goes on with it"
   log "stargz-snapshotter's daemon serves again, $(seconds_since "$began") s after this run of the step began, each layer mounted anew through its FUSE manager $now"
   on=$(mounted_before)
@@ -800,12 +842,12 @@ layers_mounted_anew() {
       if pod=$($CRICTL inspect --output go-template --template '{{index .status.labels "io.kubernetes.pod.namespace"}} {{index .status.labels "io.kubernetes.pod.name"}}' "$container" 2>>"$OUT/remount.log") &&
         [[ $pod =~ ^[a-z0-9.-]+\ [a-z0-9.-]+$ ]]; then
         pods+="$pod"$'\n'
-      elif mounted_before | grep -qx "$container"; then
+      elif ! still=$(mounted_before) || grep -qxF -- "$container" <<<"$still"; then
         fail "the pod of the container $container on the layers before could not be read ($CRICTL inspect said '${pod:-nothing}', remount.log): the cut-over run again goes on with it"
       fi
     done
     pods=$(printf '%s' "$pods" | sort -u)
-    log "deleting the $(printf '%s\n' "$pods" | grep -c .) pods of the $(printf '%s\n' "$on" | wc -l) containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again (remount.log)"
+    log "deleting the $(awk 'NF' <<<"$pods" | wc -l) pods of the $(printf '%s\n' "$on" | wc -l) containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again (remount.log)"
     printf '%s\n' "$pods" | while read -r namespace name; do
       [ -z "$name" ] || kubectl -n "$namespace" delete pod "$name" --wait=false --ignore-not-found >>"$OUT/remount.log" 2>&1 || exit 1
     done || fail "the pods on the layers before could not all be deleted (remount.log): the cut-over run again goes on with them"
@@ -817,13 +859,15 @@ layers_mounted_anew() {
     done
     log "the containers on the layers before ended, $waited s after their pods were deleted"
   fi
-  # The manager before, as it started, not another given its PID since; said as it was, ended already or killed.
-  if [ -n "$started" ] && [ "$(started_at "$before")" = "$started" ]; then
-    kill -KILL "$before" 2>/dev/null || true
-    log "killed the FUSE manager before, $before, with the layers it served, which nothing reads"
-  else
-    log "the FUSE manager before, $before, had ended already, with the layers it served, which nothing reads"
-  fi
+  # Each manager before, as it started, not another given its PID since; said as it was, ended already or killed.
+  while read -r before started; do
+    if [ -n "$started" ] && [ "$(started_at "$before")" = "$started" ]; then
+      kill -KILL "$before" 2>/dev/null || true
+      log "killed the FUSE manager before, $before, with the layers it served, which nothing reads"
+    else
+      log "the FUSE manager before, $before, had ended already, with the layers it served, which nothing reads"
+    fi
+  done <"$OUT/manager-before"
   date -u +%FT%TZ >"$OUT/remounted"
   log "the session image's layers mounted anew, under FUSE passthrough, $(seconds_since "$began") s after this run of the step began"
 }

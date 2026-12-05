@@ -47,6 +47,9 @@ const HEAD_BYTES = 8192;
 /** The floor the cut-over keeps free of the snapshot's filesystem unless told otherwise: 60 GiB. */
 const FLOOR_BYTES = 60 * 1024 ** 3;
 
+/** Where a machine's daemon keeps the PIDs of the FUSE managers it started, a line each, in the machine's directory. */
+const MANAGERS = "managers";
+
 /** `length` bytes, from `seed` on: a file's content that no other file has. */
 const bytesOf = (length: number, seed: number) => Buffer.from(Array.from({ length }, (_, at) => (seed + at) % 251));
 
@@ -242,6 +245,7 @@ esac
     return read;
   };
   return {
+    root,
     cutOver,
     /** What UPGRADE and UPGRADE_CHECK ran, in order, since the last time it was asked. */
     ran: since(ran),
@@ -354,7 +358,18 @@ esac
     pullFails: (fails: boolean) => (fails ? writeFileSync(pullFails, "") : rmSync(pullFails, { force: true })),
     bin,
     upgradeFails: (fails: boolean) => (fails ? writeFileSync(upgradeFails, "") : rmSync(upgradeFails, { force: true })),
-    remove: () => rmSync(root, { recursive: true, force: true }),
+    /** Ends the FUSE managers the daemon started, of MANAGERS, and removes the machine. */
+    remove: () => {
+      const managers = join(root, MANAGERS);
+      for (const pid of existsSync(managers) ? readFileSync(managers, "utf8").split("\n").filter(Boolean) : []) {
+        try {
+          process.kill(Number(pid), "SIGKILL");
+        } catch {
+          // Ended already, as the cut-over kills a manager before.
+        }
+      }
+      rmSync(root, { recursive: true, force: true });
+    },
   };
 }
 
@@ -1129,7 +1144,7 @@ const K3S_SNAPSHOTS = "/var/lib/rancher/k3s/agent/containerd/io.containerd.snaps
  * containers' roots, ON_LAYERS on those layers, PULLED_WHOLE on a snapshot of an image pulled
  * whole, and OF_K3S on k3s's own snapshotter; and a systemctl that stops and starts the daemon, which starts a manager of its own as
  * it starts and makes its socket, failing while `startFails` is there; and a umount that says
- * what it is asked. The machine's k3s crictl says each container's pod, by `pods`.
+ * what it is asked and unmounts it. The machine's k3s crictl says each container's pod, by `pods`.
  */
 function stargzNode({ root, bin, node, pods, passthrough }: { root: string; bin: string; node: string; pods: string; passthrough: boolean }) {
   const at = (path: string) => join(node, path);
@@ -1167,6 +1182,7 @@ function stargzNode({ root, bin, node, pods, passthrough }: { root: string; bin:
   const startFails = join(root, "start-fails");
   const state = join(root, "daemon");
   writeFileSync(state, "active");
+  // Each start a manager of its own, a process of the test's, kept in MANAGERS for the test to end, started at its PID's ticks.
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 echo "systemctl $*" >>'${calls}'
 case "$*" in
@@ -1174,13 +1190,24 @@ case "$*" in
   "start stargz-snapshotter")
     [ ! -e '${startFails}' ] || exit 1
     echo active >'${state}'
-    mkdir -p '${at("/proc/4343")}' && ln -sfn /usr/local/bin/stargz-fuse-manager '${at("/proc/4343/exe")}'
+    # Holding none of the cut-over's descriptors, its trace's among them, which would hold the test's pipes open.
+    sleep 600 </dev/null >/dev/null 2>&1 3>&- &
+    pid=$!
+    echo "$pid" >>'${join(root, MANAGERS)}'
+    mkdir -p '${node}'/proc/$pid && ln -sfn /usr/local/bin/stargz-fuse-manager '${node}'/proc/$pid/exe
+    echo "$pid (stargz-fuse-ma) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 $pid 0 0" >'${node}'/proc/$pid/stat
     '${process.execPath}' -e 'require("net").createServer().listen(process.argv[1], () => process.exit(0))' '${at(STARGZ_SOCKET)}' ;;
   "is-active --quiet stargz-snapshotter") [ "$(cat '${state}')" = active ] ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
-  writeFileSync(join(bin, "umount"), `#!/bin/sh\necho "umount $*" >>'${calls}'\n`, { mode: 0o755 });
+  // Unmounts what is mounted last at the mount point it is given.
+  writeFileSync(join(bin, "umount"), `#!/bin/sh
+echo "umount $*" >>'${calls}'
+mountinfo='${at("/proc/self/mountinfo")}'
+awk -v at="$2" '{ line[NR] = $0; if ($5 == at) last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print line[i] }' "$mountinfo" >"$mountinfo.left"
+mv "$mountinfo.left" "$mountinfo"
+`, { mode: 0o755 });
   return {
     manager,
     at,
@@ -1191,6 +1218,8 @@ esac
       return read;
     },
     startFails: (fails: boolean) => (fails ? writeFileSync(startFails, "") : rmSync(startFails, { force: true })),
+    /** Whether the daemon runs, as systemctl says. */
+    active: () => readFileSync(state, "utf8").trim() === "active",
   };
 }
 
@@ -1227,7 +1256,7 @@ test("the cut-over mounts the session image's layers anew under FUSE passthrough
           `stopping stargz-snapshotter's daemon, its FUSE manager ${node.manager.pid} serving its layers on \\(remount\\.log\\)`,
           "unmounted the 2 layers it served, lazily, which 3 containers read on, the manager serving them still",
           "starting stargz-snapshotter's daemon, which starts a FUSE manager of its own and mounts each layer again through it, under FUSE passthrough",
-          "stargz-snapshotter's daemon serves again, [0-9.]+ s after this run of the step began, each layer mounted anew through its FUSE manager 4343",
+          "stargz-snapshotter's daemon serves again, [0-9.]+ s after this run of the step began, each layer mounted anew through its FUSE manager \\d+",
           "deleting the 3 pods of the 3 containers on the layers before, as a drain does: a session's bound pod saved and released, the others made again \\(remount\\.log\\)",
           "the containers on the layers before ended, 0 s after their pods were deleted",
           `killed the FUSE manager before, ${node.manager.pid}, with the layers it served, which nothing reads`,
@@ -1359,6 +1388,97 @@ test("the cut-over whose daemon does not start again goes on with it when run ag
     assert.deepEqual(node.calls(), ["systemctl is-active --quiet stargz-snapshotter", "systemctl start stargz-snapshotter"]);
     assert.deepEqual(at.deleted(), ["alasio-sessions/sandboxes-none-bound", "alasio-sessions/sandboxes-none-free", "alasio-sessions/sandboxes-none-standby"]);
     assert.equal(await endsWithin(node.manager, 5_000), true, "the FUSE manager before still runs");
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+/** The lines of NODE_ROOT's mountinfo `node` mounts, but those `dropped` says. */
+const mountsBut = (node: ReturnType<typeof stargzNode>, dropped: (line: string) => boolean) => {
+  const mountinfo = node.at("/proc/self/mountinfo");
+  return readFileSync(mountinfo, "utf8").split("\n").filter((line) => line !== "" && !dropped(line));
+};
+/** Makes NODE_ROOT's mountinfo `lines`. */
+const mountsOf = (node: ReturnType<typeof stargzNode>, lines: readonly string[]) => writeFileSync(node.at("/proc/self/mountinfo"), [...lines, ""].join("\n"));
+
+test("the cut-over whose daemon serves no layer lazily, under the FUSE passthrough it is configured with, as where every image was pulled whole, mounts none anew, its daemon left running, stopped at no time", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    // As on a machine whose pods all run images pulled whole: fusectl's mount and workspace storage's, no layer of the daemon's.
+    mountsOf(node, [
+      "30 22 0:27 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:12 - fusectl fusectl rw",
+      ...mountsBut(node, (line) => line.includes(" - fuse.rawBridge ") || Object.values(ON_LAYERS).some((id) => line.includes(`/${id}/rootfs `))),
+    ]);
+    const run = await at.cutOverAsync();
+    assert.equal(run.code, 0, run.said);
+    assert.deepEqual([node.calls(), at.deleted(), node.active()], [[], [], true]);
+    assert.match(run.said, /\n[^\n]* stargz-snapshotter's daemon serves no layer lazily on this machine: no layer to mount anew, the daemon left running as it is\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+    assert.equal(await endsWithin(node.manager, 500), false, "the FUSE manager was killed");
+    // Run again, it mounts nothing anew either.
+    const again = at.cutOver();
+    assert.equal(again.code, 0, again.said);
+    assert.deepEqual(node.calls(), []);
+    assert.match(again.said, /^[^\n]* the session image's layers mounted anew at \S+\n/u);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over takes for the daemon's layers its FUSE mounts alone, by their type, not another FUSE filesystem's mounted in its snapshots' directory", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    mountsOf(node, [...mountsBut(node, () => false), `39 25 0:34 / ${layer(5)} rw,relatime shared:4 - fuseblk other rw,user_id=0,group_id=0`]);
+    const run = await at.cutOverAsync();
+    assert.equal(run.code, 0, run.said);
+    assert.deepEqual(node.calls(), ["systemctl stop stargz-snapshotter", `umount -l ${layer(123)}`, `umount -l ${layer(12)}`, "systemctl is-active --quiet stargz-snapshotter", "systemctl start stargz-snapshotter"]);
+    assert.equal(readFileSync(join(at.out, "layers-before"), "utf8"), `${layer(12)}\n${layer(123)}\n`);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over whose layers before hold no container, while others run on snapshots of their own, says so and goes on, deleting no pod", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    // The containers of images pulled whole and of k3s's own snapshotter run on, more than a pipe holds the ids of; none on the
+    // daemon's layers.
+    mountsOf(node, [
+      ...mountsBut(node, (line) => Object.values(ON_LAYERS).some((id) => line.includes(`/${id}/rootfs `))),
+      ...Array.from({ length: 1200 }, (_, index) => (index + 1).toString(16).padStart(64, "0")).map((id, index) =>
+        `${100 + index} 25 0:${100 + index} / /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/${id}/rootfs rw,relatime - overlay overlay rw,lowerdir=${K3S_SNAPSHOTS}/7/fs,upperdir=${K3S_SNAPSHOTS}/8/fs,workdir=${K3S_SNAPSHOTS}/8/work`),
+    ]);
+    const run = await at.cutOverAsync();
+    assert.equal(run.code, 0, run.said);
+    assert.match(run.said, /unmounted the 2 layers it served, lazily, which 0 containers read on[^\n]*\n(?:[^\n]*\n){2}[^\n]* no container runs on the layers before: no pod of theirs to delete\n/u);
+    assert.deepEqual(at.deleted(), []);
+  } finally {
+    node.manager.kill();
+    at.remove();
+  }
+});
+
+test("the cut-over whose container runtime cannot say the pod of a container on the layers before stops there, however many containers run on them", async () => {
+  const at = machine();
+  const node = at.stargz(true);
+  try {
+    // More containers on the layers than a pipe holds the ids of, none of whose pods the runtime says, as one it no longer knows.
+    const many = Array.from({ length: 1200 }, (_, index) => (index + 1).toString(16).padStart(64, "0"));
+    mountsOf(node, [
+      ...mountsBut(node, (line) => line.includes(" - overlay ")),
+      ...many.map((id, index) => `${100 + index} 25 0:${100 + index} / /run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/${id}/rootfs rw,relatime - overlay overlay rw,lowerdir=${layer(12)},upperdir=${layer(90)}/u,workdir=${layer(90)}/w`),
+    ]);
+    const began = Date.now();
+    const failed = await at.cutOverAsync();
+    assert.notEqual(failed.code, 0, failed.said);
+    assert.ok(Date.now() - began < 30_000, `the cut-over took ${Date.now() - began} ms`);
+    assert.match(failed.said, new RegExp(`FAILED: the pod of the container ${many[0]} on the layers before could not be read \\(k3s crictl inspect said 'nothing', remount\\.log\\): the cut-over run again goes on with it\\n$`, "u"));
+    assert.deepEqual(at.deleted(), []);
   } finally {
     node.manager.kill();
     at.remove();
