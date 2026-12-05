@@ -496,12 +496,22 @@ export class Binder extends Context.Service<Binder, {
                       yield* Effect.sleep(BIND_POLL_MS);
                       continue;
                     }
+                    const thawing = yield* Clock.currentTimeMillis;
                     yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                    const thawedAt = yield* Clock.currentTimeMillis;
                     if (!(yield* provide(markTier(taken.lease, "T0")))) continue;
+                    const markedAt = yield* Clock.currentTimeMillis;
                     // Thawed again once its Lease says it runs: another replica's freeze of it, its Lease read before the mark, may
                     // have paused it between the two; one that pauses it after the mark is refused, or thaws it at once, as it
                     // reads the Lease moved. Of a pod that runs, a thaw does nothing.
                     yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                    const done = yield* Clock.currentTimeMillis;
+                    yield* Effect.logInfo(
+                      `thawed ${key}'s pod ${holder} for a bind in ${done - asked} ms: thawed in ${thawedAt - thawing} ms, its Lease marked running in ` +
+                        `${markedAt - thawedAt} ms, thawed again in ${done - markedAt} ms`,
+                    );
+                    // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
+                    if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };
                   }
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }

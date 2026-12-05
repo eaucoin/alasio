@@ -2105,6 +2105,9 @@ function keptAsArtifact(name: string, measured: unknown): void {
   writeFileSync(join(ARTIFACTS, name), `${JSON.stringify(measured, null, 1)}\n`);
 }
 
+/** The value of `values`, of which there is one at least, that `share` of them are at or below: the nearest rank's. */
+const percentileOf = (values: readonly number[], share: number): number => values.toSorted((a, b) => a - b)[Math.max(0, Math.ceil(share * values.length) - 1)] ?? 0;
+
 /** The median of `values`, of which there is one at least. */
 const median = (values: readonly number[]): number => {
   const sorted = values.toSorted((a, b) => a - b);
@@ -3338,8 +3341,25 @@ if (inShard("hold")) {
       const agentThaw = (await kube.logs(NAMESPACE, agentPod, "node-agent")).split("\n").filter((line) => line.includes(`thawed ${SESSIONS}/${name}, frozen `)).at(-1);
       const agentSaid = agentThaw?.slice(Math.max(0, agentThaw.indexOf("thawed "))) ?? "none logged";
       t.diagnostic(`its node's agent: ${agentSaid}`);
+      const gatewayThaw = (await gatewayLogs()).filter((line) => line.includes(`thawed ${key}'s pod ${name} for a bind in `)).at(-1);
+      const gatewaySaid = gatewayThaw?.slice(Math.max(0, gatewayThaw.indexOf("thawed "))) ?? "none logged";
+      t.diagnostic(`the gateway: ${gatewaySaid}`);
       const seen = await repl.read(session, sessionId);
       const read = await inSession(session, digestOf(FILE));
+      // Then THAW_SAMPLES short freezes, each thawed by a request seconds in, as the hour's was: the spread of what a thaw adds.
+      const THAW_SAMPLES = 20;
+      const sampled: number[] = [];
+      for (let n = 0; n < THAW_SAMPLES; n += 1) {
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+        await until(`the gateway's watch to hear ${session} is frozen again`, async () => ((await gatewayCall(await mainToken(session), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+        assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
+        await sleep(3_000);
+        const answered = await gatewayCall(await mainToken(session), "GET", "/status");
+        assert.equal(answered.status, 200, answered.said);
+        sampled.push(answered.ms - runningMs);
+      }
+      const [sampledP50, sampledP99] = [percentileOf(sampled, 0.5), percentileOf(sampled, 0.99)];
+      t.diagnostic(`${THAW_SAMPLES} short freezes' thaws added p50 ${sampledP50} ms, p99 ${sampledP99} ms: ${sampled.join(", ")}`);
       const failed = [...failures.values()];
       const measured = {
         frozenSeconds: Math.round(frozenMs / 1000),
@@ -3351,7 +3371,11 @@ if (inShard("hold")) {
         thawedMs: thawed.ms,
         addedMs,
         agentThaw: agentSaid,
+        gatewayThaw: gatewaySaid,
         addedBudgetMs: THAW_ADDED_BUDGET_MS,
+        sampledAddedMs: sampled,
+        sampledAddedP50Ms: sampledP50,
+        sampledAddedP99Ms: sampledP99,
         replKept: seen.live === value,
         fileKept: read === digest,
       };
@@ -3364,6 +3388,7 @@ if (inShard("hold")) {
       assert.ok(addedMs <= THAW_ADDED_BUDGET_MS, `the request that thawed ${name} took ${addedMs} ms past a running session's, over the thaw's budget of ${THAW_ADDED_BUDGET_MS} ms`);
       assert.equal(seen.live, value, `after the hour frozen, the session's REPL holds ${JSON.stringify(seen.live)}`);
       assert.equal(read, digest, "after the hour frozen, the session's workspace file is not as it was written");
+      assert.ok(sampledP99 <= THAW_ADDED_BUDGET_MS, `the short freezes' thaws added ${sampledP99} ms at p99, over the thaw's budget of ${THAW_ADDED_BUDGET_MS} ms`);
       assert.equal((await boundPodOf(session))?.name, name);
     });
   });

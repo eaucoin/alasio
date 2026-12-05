@@ -3,7 +3,7 @@ import { type AddressInfo, createServer, isIP } from "node:net";
 import { before, test } from "node:test";
 
 import type { V1Pod } from "@kubernetes/client-node";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import { Array as Arr, Deferred, Effect, Fiber, Layer, Logger } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
@@ -234,6 +234,28 @@ test("a key bound to a pod frozen, as its Lease says, Ready as kubelet says it, 
   assert.deepEqual(await bindIn(layer, (each) => each.bind(of, key, thaw)), first);
   assert.equal(thawed.length, 2);
   assert.deepEqual(await bindIn(layer, (each) => each.bound(of, key)), first);
+});
+
+test("a bind that thaws a frozen pod serves it as it read it before the thaw, Ready as a frozen pod stays, reading it no more; and says how long its thaw, its mark and its second thaw took", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const layer = binderOf({ waitMs: 2_000 });
+  const key = "sessionfs:thawed-at-once";
+  const { heldAt: _heldAt, ...first } = await bindIn(layer, (each) => each.bind(of, key));
+  const held = await run(binder(), readLease(of, key));
+  assert.ok(await run(binder(), markTier(held!, "T1")));
+  // Its second thaw done, the pod said unready: a bind that read it again would wait for it, and give up.
+  let thaws = 0;
+  const thaw = (pod: V1Pod) =>
+    Effect.promise(async () => {
+      thaws += 1;
+      if (thaws === 2) await run(binder(), withKube((client) => client.patchPodStatus(of.namespace, pod.metadata?.name ?? "", { status: { conditions: [{ type: "Ready", status: "False" }] } })));
+    });
+  const logged: string[] = [];
+  const { heldAt: _again, ...bound } = await bindIn(layer, (each) => each.bind(of, key, { thaw }).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(Arr.ensure(message).join(" ")))]))));
+  assert.deepEqual(bound, first);
+  assert.equal(thaws, 2);
+  assert.ok(logged.some((line) => new RegExp(`^thawed ${key}'s pod ${first.pod} for a bind in \\d+ ms: thawed in \\d+ ms, its Lease marked running in \\d+ ms, thawed again in \\d+ ms$`, "u").test(line)), logged.join("\n"));
 });
 
 test("a key bound to a pod that ended, as kubelet's eviction ends one frozen, is neither thawed nor waited on to serve: its bind waits for the binding's release, then binds anew", async () => {
