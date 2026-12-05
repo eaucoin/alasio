@@ -333,6 +333,8 @@ export interface WorkspacesOptions {
   readonly holds?: (directory: string, root: string) => Promise<boolean>;
   /** How long an attach waits for a workspace's quota to be held by the node's mount (QUOTA_HELD_WITHIN_MS), but for tests. */
   readonly quotaHeldWithinMs?: number;
+  /** How long a clone may take, from its start (CLONE_WITHIN_MS), but for tests. */
+  readonly cloneWithinMs?: number;
   /** The agent's own mount namespace's mounts (OwnMounts), but for tests. */
   readonly own?: OwnMounts;
   /** How long a directory whose pod is not there is left after it last changed (ORPHAN_GRACE_MS), but for tests. */
@@ -364,6 +366,13 @@ const ORPHAN_GRACE_MS = 2 * 60_000;
  */
 const QUOTA_SETTLE_MS = 2_000;
 const QUOTA_REPAIRS = 5;
+
+/**
+ * How long a clone may take, from its start: within OPERATION_LIMIT_SECONDS, as the gateway waits
+ * for it and the agent's API bounds it (./server.ts CHANGE_BOUNDS), less 15 s for its request's
+ * way to it and its answer's back. Its quota's repairs are given what is left of it.
+ */
+const CLONE_WITHIN_MS = OPERATION_LIMIT_SECONDS * 1000 - 15_000;
 
 /**
  * How long an attach waits for a workspace's quota to be held by the node's mount once it is
@@ -483,7 +492,7 @@ async function writeRecord(file: string, text: string): Promise<void> {
 }
 
 export const makeWorkspaces = Effect.fnUntraced(function*(
-  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
+  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, cloneWithinMs = CLONE_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
 ): Effect.fn.Return<Workspaces, never, Scope.Scope> {
   /** Each pod directory's lock of its detaches, held while one is under way. */
   const detaching = yield* RcMap.make({ lookup: (_directory: string) => Semaphore.make(1) });
@@ -544,8 +553,8 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
    * Why `target`, of the workspace `key` (`<environment>/<workspace>`), is a clone's half, which a
    * clone of it removes and makes again: one left empty; or marked (CLONING_FILE) by this node's
    * agent and cloned by none of this agent's now, as one an agent killed as it cloned leaves; or
-   * by another node's agent longer ago than a clone may take (OPERATION_LIMIT_SECONDS), whose
-   * agent is gone. Null for a workspace, and for a clone another node's agent may run still.
+   * by another node's agent longer ago than a clone may take (WorkspacesOptions cloneWithinMs),
+   * whose agent is gone. Null for a workspace, and for a clone another node's agent may run still.
    */
   const halfMadeClone = (target: string, key: string): Effect.Effect<string | null> =>
     Effect.promise(async () => {
@@ -556,7 +565,7 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
       const marked: { readonly node?: unknown; readonly atMs?: unknown } = await readFile(join(target, CLONING_FILE), "utf8").then((text) => JSON.parse(text) as object, () => ({}));
       const atMs = typeof marked.atMs === "number" ? marked.atMs : 0;
       if (marked.node === node) return cloning.has(key) ? null : "begun by this node's agent before it stopped";
-      return Date.now() - atMs > OPERATION_LIMIT_SECONDS * 1000 ? `begun by ${String(marked.node)} ${Math.round((Date.now() - atMs) / 60_000)} min ago` : null;
+      return Date.now() - atMs > cloneWithinMs ? `begun by ${String(marked.node)} ${Math.round((Date.now() - atMs) / 60_000)} min ago` : null;
     });
   /** Workspace storage mounted at the workspaces' root, as the module says; refused, saying `what` cannot be done, where it is not. */
   const storage = (what: string) =>
@@ -693,6 +702,7 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
 
     clone: (from, to, quotaBytes) =>
       Effect.gen(function*() {
+        const begunAtMs = yield* Clock.currentTimeMillis;
         const source = yield* filesOf(from);
         const destination = yield* filesOf(to);
         const target = join(destination, "..");
@@ -732,8 +742,16 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
           Effect.ensuring(Effect.sync(() => cloning.delete(key))),
         );
         // The usage the quota is set with, counted as the clone's tree was attached, may be off what the tree holds: counted
-        // anew, a failure to say so leaving the clone, whole, for the daily quota check to count.
+        // anew, a failure to say so leaving the clone, whole, for the daily quota check to count. Its repairs, which may
+        // take QUOTA_REPAIRS times two of JuiceFS's commands' bound, are given what is left of the clone's own bound, what
+        // came before them taking a few of those commands' at most, so that the clone ends within it, as the agent's API
+        // waits for it (./server.ts CHANGE_BOUNDS).
+        const leftMs = begunAtMs + cloneWithinMs - (yield* Clock.currentTimeMillis);
         yield* repairQuota(command, to).pipe(
+          Effect.timeoutOrElse({
+            duration: Math.max(0, leftMs),
+            orElse: () => Effect.logWarning(`${key}'s quota was still being counted anew as its clone's ${cloneWithinMs / 1000} s ran out; the daily quota check counts it`),
+          }),
           Effect.catch((error) => Effect.logWarning(`${key}'s quota could not be counted anew after its clone, which the daily quota check counts: ${error.message}`)),
         );
       }),
