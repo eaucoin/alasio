@@ -32,6 +32,12 @@ export const matching = (pattern: RegExp, message: string) => Schema.String.chec
 
 const NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/u;
 
+/**
+ * How a restore from the bucket reads it unless the config says (sessions.snapshots.restoreReads):
+ * straight from the store by URLs, as a test of two nodes has shown a restore read it across them.
+ */
+export const RESTORE_READS_DEFAULT = "presigned";
+
 const Namespace = matching(NAME, "must be a namespace name");
 
 /**
@@ -382,13 +388,12 @@ const Snapshots = Schema.Struct({
    * store's S3 port, as every node is, by its addresses (src/node-agent/store-urls.ts,
    * src/gateway/store-admission.ts), sparing the agent the work of the proxy. Chosen here, at install time,
    * and said by the agent's metric alasio.node_agent.restore_read_path; a restore never falls
-   * back from one to the other. `proxy` unless said. A node's addresses are taken to be those of
-   * k3s's CNI, flannel, whose host-side interfaces a node reaches the store's pods from: under
-   * another, its restores by URLs reach the store on no node but the store's own. So `presigned`
-   * is not to be made the default before a test of two nodes, on a release that reads by URLs,
-   * has shown a restore read the store across them.
+   * back from one to the other. RESTORE_READS_DEFAULT, `presigned`, unless said. A node's
+   * addresses are taken to be those of k3s's CNI, flannel, whose host-side interfaces a node
+   * reaches the store's pods from: under another, its restores by URLs reach the store on no node
+   * but the store's own, so an installation on one reads through the agents, `proxy`.
    */
-  restoreReads: defaulted(Schema.Literals(["proxy", "presigned"]), "proxy"),
+  restoreReads: defaulted(Schema.Literals(["proxy", "presigned"]), RESTORE_READS_DEFAULT),
   /**
    * The node agent, which takes snapshots on its node and prepares them there. Its memory
    * request is its own, as measured (NODE_AGENT_OWN_BYTES, src/node-agent/names.ts); its
