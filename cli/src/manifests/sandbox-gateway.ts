@@ -45,7 +45,7 @@ import type {
 } from "@kubernetes/client-node";
 import { Schema } from "effect";
 
-import { freeLabels, GATEWAY_READINESS, type Pool, STOP_GRACE_SECONDS } from "../../../src/binder/names.ts";
+import { freeLabels, GATEWAY_READINESS, type Pool, SERVING_CONDITION, STOP_GRACE_SECONDS } from "../../../src/binder/names.ts";
 import { EVENTS_BROKERS_VARIABLE, EVENTS_PASSWORD_FILE_VARIABLE, EVENTS_USERNAME_VARIABLE } from "../../../src/events/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../../src/branch/names.ts";
 import {
@@ -91,7 +91,7 @@ import {
   sha256,
   TINI_SUBREAPER,
 } from "./common.ts";
-import { resumedConditionPolicy, sandboxPodPolicy } from "./admission.ts";
+import { readinessConditionsPolicy, sandboxPodPolicy } from "./admission.ts";
 import { durationSeconds, type InstallConfig, type Scale } from "./config.ts";
 import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { nodesAdmittedToStore, STORE_FROM_NODES_POLICY } from "./node-agent.ts";
@@ -210,6 +210,13 @@ function unhashedPoolTemplate(config: InstallConfig, pool: Pool, mode: keyof typ
       securityContext: restrictedPod(1000, 1000),
       automountServiceAccountToken: false,
       enableServiceLinks: false,
+      // Ready once its bind finds bayma accepting on its port (src/binder/binder.ts), by its gate's condition, and never
+      // probed by kubelet: a frozen session's sandbox, paused, cannot pass a probe for long. gVisor's netstack runs on while it
+      // is paused and completes each tcpSocket probe's handshake into bayma's listen queue, which bayma, paused, never
+      // accepts from; at its backlog of 511, a probe every 2 s fills it in 17 minutes, past which each probe is refused or
+      // times out, the pod goes NotReady, and a bind that thaws it waits for kubelet's next probe to pass. Its container
+      // running, as kubelet says it, the pod is Ready while its gate's condition holds, frozen or not.
+      readinessGates: [{ conditionType: SERVING_CONDITION }],
       // Names resolved as its internet says, as a session's are: by none but itself without one.
       dnsPolicy: "None",
       dnsConfig: { nameservers: mode === "full" ? [...sessions.fullModeNameservers] : ["127.0.0.1"] },
@@ -259,7 +266,6 @@ function unhashedPoolTemplate(config: InstallConfig, pool: Pool, mode: keyof typ
           { name: "BAYMA_PAYLOAD_DIR", value: "/opt/bayma/payload" },
         ],
         ports: [{ name: "mcp", containerPort: POOL_POD_PORT }],
-        readinessProbe: { tcpSocket: { port: "mcp" }, periodSeconds: 2 },
         securityContext: restrictedContainer(),
         resources: sessions.resources,
         volumeMounts: [
@@ -927,7 +933,7 @@ export function sandboxPoolObjects(config: InstallConfig, environment: Environme
     ...accountRole(GATEWAY, GATEWAY_COMPONENT, namespace, [
       // Its pools' pods, claimed by an update of the version read, and deleted as they are released; and a restore's, made, which the sandbox pods' policy holds to its pool's template.
       { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch", "create", "update", "delete"] },
-      // A restore's pod made ready once its sandbox is resumed, by its readiness gate's condition.
+      // A pool's pod made ready by its readiness gates' conditions: once its bind finds it accepting, and a restore's once its sandbox is resumed.
       { apiGroups: [""], resources: ["pods/status"], verbs: ["patch"] },
       // The network policies that select a restore's pod, which its node's agent waits for in force before it resumes it.
       { apiGroups: ["networking.k8s.io"], resources: ["networkpolicies"], verbs: ["list"] },
@@ -968,8 +974,8 @@ export function sandboxServiceObjects(config: InstallConfig, carried: Carried): 
         }
         : null,
     }),
-    // Where main's sessions are snapshotted, what the gateway may set of a restore's pod's status.
-    ...(poolsSnapshotted(carried.cpuBaseline) ? resumedConditionPolicy(componentName("resumed-condition"), GATEWAY_USER, pools.none.namespace) : []),
+    // Where main's sessions are snapshotted, what the gateway may set of its pools' pods' status: their readiness gates' conditions.
+    ...(poolsSnapshotted(carried.cpuBaseline) ? readinessConditionsPolicy(componentName("readiness-conditions"), GATEWAY_USER, pools.none.namespace) : []),
     ...receiverObjects(config),
     ...sandboxPoolObjects(config, MAIN_ENVIRONMENT, carried.cpuBaseline),
     mount,

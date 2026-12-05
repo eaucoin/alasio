@@ -5,7 +5,7 @@
  * binding's labels and annotations alone; no pod gets an ephemeral container; and no pod but a
  * pool's is made in a namespace of sessions; a restore's pod, or a standby, is made by the gateway
  * alone, and a standby claimed as a free pod is. And the gateway's restores' readiness (the
- * resumed-condition policy): it sets a restore's pod's resumed condition true, and nothing else
+ * readiness-conditions policy): it sets a pool's pod's serving condition true, a restore's resumed one true, and nothing else
  * of any pod's status.
  */
 import assert from "node:assert/strict";
@@ -98,7 +98,7 @@ before(async () => {
       // The kept releases', which restores run under.
       for (const release of gvisorReleases(NODE_PINS)) yield* kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: gvisorRuntimeClass(release) }, handler: gvisorRuntimeClass(release) });
       yield* kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: SESSIONS } });
-      for (const object of objects.filter(({ metadata }) => metadata?.name === "alasio-sandbox-pods" || metadata?.name === "alasio-resumed-condition")) yield* kube.create(object);
+      for (const object of objects.filter(({ metadata }) => metadata?.name === "alasio-sandbox-pods" || metadata?.name === "alasio-readiness-conditions")) yield* kube.create(object);
       // What the gateway may do in main's sessions, as alasio up gives it; and another, which may make pods there too.
       for (const object of objects.filter(({ kind, metadata }) => (kind === "Role" || kind === "RoleBinding") && metadata?.name === "alasio-sandbox-gateway" && metadata.namespace === SESSIONS)) yield* kube.create(object);
       yield* kube.create({ apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name: "pod-maker", namespace: SESSIONS }, rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["create"] }] } as never);
@@ -124,7 +124,7 @@ before(async () => {
   // An address of its own each time: one patched before the policy was in force is the pod's
   // after, and the same again changes nothing, which the policy rightly lets through.
   let tries = 0;
-  await inForce("alasio-resumed-condition", () => statusPatchedAs(GATEWAY_USER, probe.name, { status: { podIP: `10.0.0.${(tries++ % 250) + 1}` } }), async () => {});
+  await inForce("alasio-readiness-conditions", () => statusPatchedAs(GATEWAY_USER, probe.name, { status: { podIP: `10.0.0.${(tries++ % 250) + 1}` } }), async () => {});
   await withKube((kube) => kube.remove("v1", "Pod", SESSIONS, probe.name));
 });
 
@@ -266,7 +266,7 @@ function restorePod(workspace = "fs-abc123", change: (pod: { metadata: Record<st
       ...own,
       restartPolicy: "Never",
       runtimeClassName: gvisorRuntimeClass(release ?? ""),
-      readinessGates: [{ conditionType: "alasio.dev/resumed" }],
+      readinessGates: [...(template?.spec?.readinessGates ?? []), { conditionType: "alasio.dev/resumed" }],
       affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: ["node-a"] }] }] } } },
     },
   });
@@ -307,23 +307,27 @@ test("a restore's pod of a pool's template is made by the sandbox gateway alone,
   assert.ok("refused" in other && /sandbox-pods/u.test(other.refused), JSON.stringify(other));
 });
 
-test("the sandbox gateway sets a restore's pod's resumed condition true, and nothing else of any pod's status", async () => {
+test("the sandbox gateway sets a pool's pod's serving condition true, a restore's resumed one true, and nothing else of any pod's status", async () => {
   const restore = await madeAs(GATEWAY_USER, restorePod("fs-resumed1"));
   assert.ok("name" in restore, JSON.stringify(restore));
   const free = await made(poolPod());
   assert.ok("name" in free, JSON.stringify(free));
-  const resumed = { status: { conditions: [{ type: "alasio.dev/resumed", status: "True", lastTransitionTime: new Date().toISOString() }] } };
-  const refused = (answer: { readonly name: string } | { readonly refused: string }) => "refused" in answer && /resumed-condition/u.test(answer.refused);
-  assert.ok("name" in (await statusPatchedAs(GATEWAY_USER, restore.name, resumed)));
+  const condition = (type: string, status = "True") => ({ status: { conditions: [{ type, status, lastTransitionTime: new Date().toISOString() }] } });
+  const refused = (answer: { readonly name: string } | { readonly refused: string }) => "refused" in answer && /readiness-conditions/u.test(answer.refused);
+  assert.ok("name" in (await statusPatchedAs(GATEWAY_USER, restore.name, condition("alasio.dev/resumed"))));
+  assert.ok("name" in (await statusPatchedAs(GATEWAY_USER, restore.name, condition("alasio.dev/serving"))));
+  assert.ok("name" in (await statusPatchedAs(GATEWAY_USER, free.name, condition("alasio.dev/serving"))));
   const changes: Record<string, unknown> = {
     "its address": { status: { podIP: "10.0.0.9", podIPs: [{ ip: "10.0.0.9" }] } },
     "its phase": { status: { phase: "Failed" } },
-    "another condition": { status: { conditions: [{ type: "Ready", status: "True" }] } },
-    "its condition false": { status: { conditions: [{ type: "alasio.dev/resumed", status: "False" }] } },
+    "another condition": condition("Ready"),
+    "its resumed condition false": condition("alasio.dev/resumed", "False"),
+    "its serving condition false": condition("alasio.dev/serving", "False"),
   };
   for (const [what, patch] of Object.entries(changes)) assert.ok(refused(await statusPatchedAs(GATEWAY_USER, restore.name, patch)), what);
-  // Of a free pod, gated on nothing, not even its condition.
-  assert.ok(refused(await statusPatchedAs(GATEWAY_USER, free.name, resumed)), "a free pod");
+  // Of a free pod, gated on serving alone, not the resumed condition, nor its serving one false.
+  assert.ok(refused(await statusPatchedAs(GATEWAY_USER, free.name, condition("alasio.dev/resumed"))), "a free pod resumed");
+  assert.ok(refused(await statusPatchedAs(GATEWAY_USER, free.name, condition("alasio.dev/serving", "False"))), "a free pod not serving");
 });
 
 /** A standby of the pool's, as the gateway makes it of its template, on `node`, changed as `change` says. */
@@ -346,7 +350,7 @@ function standbyPod(node = "node-a", change: (pod: { metadata: Record<string, un
       volumes: own.volumes?.map((volume) => (volume.name === "attach" ? { ...volume, hostPath: { ...volume.hostPath!, type: "DirectoryOrCreate" } } : volume)),
       restartPolicy: "Never",
       runtimeClassName: gvisorRuntimeClass(release ?? ""),
-      readinessGates: [{ conditionType: "alasio.dev/resumed" }],
+      readinessGates: [...(template?.spec?.readinessGates ?? []), { conditionType: "alasio.dev/resumed" }],
       affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] }] } } },
     },
   });

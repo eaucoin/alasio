@@ -71,7 +71,8 @@ export const restarted = (pod: V1Pod): boolean =>
  * it; or, of a pod of readiness gates, once every condition they name is true, whatever kubelet
  * said of its containers before the last of them was set: what sets them checks the pod serves
  * before it does, as a restore's pod's resumed one is set once its node's agent found it accepting
- * on its port, as kubelet's probe would (src/gateway/snapshots.ts). kubelet takes a condition set
+ * on its port, as kubelet's probe would (src/gateway/snapshots.ts), and a pool's pod's serving one
+ * once its bind found it so (./binder.ts). kubelet takes a condition set
  * through the API server a second or more after it is set, and runs its readiness probe of a
  * container started before the pod could serve only every probe period, either of which a bind
  * would otherwise wait on. Its containers unready since, as of the same second or later, as the

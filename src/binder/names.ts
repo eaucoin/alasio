@@ -15,6 +15,13 @@ export const FREE_LABEL = "alasio.dev/free";
 export const BINDING_LABEL = "alasio.dev/binding";
 /** The annotation of a bound pod, and of its Lease: its key. */
 export const KEY_ANNOTATION = "alasio.dev/binding-key";
+/**
+ * The condition of the readiness gate of a pool's pod whose readiness its binder owns, in place of a readiness probe of
+ * kubelet's: set true by the bind that waits for the pod to serve, once it accepts on its port, as kubelet's tcpSocket
+ * probe would find it (./binder.ts), and never set false. So the pod stays Ready while its sandbox is paused, which no
+ * probe of kubelet's survives (cli/src/manifests/sandbox-gateway.ts).
+ */
+export const SERVING_CONDITION = "alasio.dev/serving";
 
 /** The header of a request that binds nothing: passed on where its key is bound, and otherwise answered as unbound (./server.ts). */
 export const NO_BIND_HEADER = "x-alasio-bind";

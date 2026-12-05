@@ -3823,19 +3823,19 @@ describe("admission", () => {
     one<Policy>(objects, "ValidatingAdmissionPolicy", policy).spec.variables?.find((variable) => variable.name === name)?.expression ?? "";
   const binding = (objects: readonly KubernetesObject[], name: string) => one<KubernetesObject & { spec: object }>(objects, "ValidatingAdmissionPolicyBinding", name).spec;
 
-  test("lets the sandbox gateway set of a pod's status a restore's resumed condition alone, true, where main's sessions are snapshotted", () => {
+  test("lets the sandbox gateway set of a pod's status its readiness gates' conditions alone, resumed and serving, true, where main's sessions are snapshotted", () => {
     const objects = install();
-    const resumed = one<Policy>(objects, "ValidatingAdmissionPolicy", "alasio-resumed-condition");
+    const resumed = one<Policy>(objects, "ValidatingAdmissionPolicy", "alasio-readiness-conditions");
     assert.deepEqual(resumed.spec.matchConstraints, { resourceRules: [{ apiGroups: [""], resources: ["pods/status"], operations: ["UPDATE"], apiVersions: ["*"] }] });
     assert.deepEqual(resumed.spec.matchConditions.map(({ expression }) => expression), ['request.userInfo.username == "system:serviceaccount:alasio:alasio-sandbox-gateway"']);
     const [which, conditions, rest] = resumed.spec.validations.map(({ expression }) => expression);
     assert.ok(which?.startsWith('request.namespace == "alasio-sessions" && "alasio.dev/pool" in object.metadata.?labels.orValue({}) && '));
-    assert.ok(which?.endsWith('object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == "alasio.dev/resumed")'));
-    assert.ok(conditions?.includes('object.status.?conditions.orValue([]).all(condition, condition.type != "alasio.dev/resumed" || condition.status == "True")'));
+    assert.ok(which?.endsWith('object.status.?conditions.orValue([]).all(condition, !(condition.type in ["alasio.dev/resumed", "alasio.dev/serving"]) || object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))'));
+    assert.ok(conditions?.includes('object.status.?conditions.orValue([]).all(condition, !(condition.type in ["alasio.dev/resumed", "alasio.dev/serving"]) || condition.status == "True")'));
     for (const field of ["podIP", "podIPs", "hostIP", "phase", "containerStatuses"]) assert.ok(rest?.includes(`object.status.${field} == oldObject.status.${field}`), field);
-    assert.deepEqual(binding(objects, "alasio-resumed-condition"), { policyName: "alasio-resumed-condition", validationActions: ["Deny"] });
+    assert.deepEqual(binding(objects, "alasio-readiness-conditions"), { policyName: "alasio-readiness-conditions", validationActions: ["Deny"] });
     // None where no session is snapshotted, the nodes' CPU baseline not yet recorded, as the gateway restores none then.
-    assert.ok(!all(install({}, null), "ValidatingAdmissionPolicy").some(({ metadata }) => metadata?.name === "alasio-resumed-condition"));
+    assert.ok(!all(install({}, null), "ValidatingAdmissionPolicy").some(({ metadata }) => metadata?.name === "alasio-readiness-conditions"));
   });
 
   test("lets no one make a pod in the folder namespace but the sandbox gateway, of the folder template alone, nor a Secret there but an instance's token, and alasio make neither", () => {
@@ -3881,6 +3881,14 @@ describe("the sandbox service", () => {
     assert.deepEqual(pools.flatMap(({ env }) => (env ?? []).map(({ name }) => name).filter((name) => name.startsWith("ALASIO_WARM"))), []);
     // Nor is the installation's sessions' a setting of the nodes' image passthrough any more, which the target's alone says.
     assert.throws(() => install({ sessions: { imagePassthrough: true } }), /imagePassthrough/u);
+  });
+
+  test("has a pool's pods ready by the binder's serving gate alone, probed by no kubelet, so a frozen session's paused pod stays ready", () => {
+    for (const name of ["sandboxes-none", "sandboxes-full"]) {
+      const spec = one<V1Deployment>(install(), "Deployment", name).spec?.template.spec;
+      assert.deepEqual(spec?.readinessGates, [{ conditionType: "alasio.dev/serving" }], name);
+      assert.deepEqual(spec?.containers.map(({ readinessProbe, livenessProbe, startupProbe }) => [readinessProbe, livenessProbe, startupProbe]), [[undefined, undefined, undefined]], name);
+    }
   });
 
   test("makes folder conversations' instances of the host profile, which the gateway alone makes and reaches, each on its conversation's state directory, released after an hour idle", () => {
