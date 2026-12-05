@@ -283,6 +283,8 @@ export interface FakeReleases {
    * given `pid`, name that process of its sandbox, -1 as runsc names none.
    */
   readonly held: (containerId: string, status: string, pid?: number) => void;
+  /** The status runsc's state says of the container, read with no process of runsc's; undefined where it holds none. */
+  readonly statusOf: (containerId: string) => string | undefined;
   /** Makes containerd's annotations say the container is its pod's own, its sandbox's root container, as a pod's pause container is. */
   readonly rooted: (containerId: string) => void;
   /**
@@ -346,6 +348,7 @@ export function fakeReleases(root: string, releases: readonly string[]): FakeRel
     kept[containerId] = { ...kept[containerId], status, ...(pid === undefined ? {} : { pid }) };
     writeFileSync(containers, JSON.stringify(kept));
   };
+  const statusOf = (containerId: string) => (JSON.parse(readFileSync(containers, "utf8")) as Record<string, { readonly status?: string }>)[containerId]?.status;
   const rooted = (containerId: string) => {
     const kept = JSON.parse(readFileSync(containers, "utf8")) as Record<string, { annotations: Record<string, string> }>;
     const of = kept[containerId];
@@ -413,6 +416,7 @@ export function fakeReleases(root: string, releases: readonly string[]): FakeRel
     procRoot,
     runs,
     held,
+    statusOf,
     rooted,
     annotate,
     died,
