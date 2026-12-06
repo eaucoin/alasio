@@ -3789,7 +3789,7 @@ describe("admission", () => {
     assert.deepEqual(resumed.spec.matchConstraints, { resourceRules: [{ apiGroups: [""], resources: ["pods/status"], operations: ["UPDATE"], apiVersions: ["*"] }] });
     assert.deepEqual(resumed.spec.matchConditions.map(({ expression }) => expression), ['request.userInfo.username == "system:serviceaccount:alasio:alasio-sandbox-gateway"']);
     const [which, conditions, rest] = resumed.spec.validations.map(({ expression }) => expression);
-    assert.ok(which?.startsWith('request.namespace == "alasio-sessions" && "alasio.dev/pool" in object.metadata.?labels.orValue({}) && '));
+    assert.ok(which?.startsWith('"alasio.dev/pool" in object.metadata.?labels.orValue({}) && '));
     assert.ok(which?.endsWith('object.status.?conditions.orValue([]).all(condition, !(condition.type in ["alasio.dev/resumed", "alasio.dev/serving"]) || object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))'));
     assert.ok(conditions?.includes('object.status.?conditions.orValue([]).all(condition, !(condition.type in ["alasio.dev/resumed", "alasio.dev/serving"]) || condition.status == "True")'));
     for (const field of ["podIP", "podIPs", "hostIP", "phase", "containerStatuses"]) assert.ok(rest?.includes(`object.status.${field} == oldObject.status.${field}`), field);

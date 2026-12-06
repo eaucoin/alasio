@@ -933,8 +933,9 @@ export function sandboxServiceObjects(config: InstallConfig, carried: Carried): 
         }
         : null,
     }),
-    // Where main's sessions are snapshotted, what the gateway may set of its pools' pods' status: their readiness gates' conditions.
-    ...(poolsSnapshotted(carried.cpuBaseline) ? readinessConditionsPolicy(componentName("readiness-conditions"), GATEWAY_USER, pools.none.namespace) : []),
+    // Where main's sessions are snapshotted, what the gateway may set of its pools' pods' status, main's and each branch's alike:
+    // their readiness gates' conditions.
+    ...(poolsSnapshotted(carried.cpuBaseline) ? readinessConditionsPolicy(componentName("readiness-conditions"), GATEWAY_USER) : []),
     ...receiverObjects(config),
     ...sandboxPoolObjects(config, MAIN_ENVIRONMENT, carried.cpuBaseline),
     mount,
