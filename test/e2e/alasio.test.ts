@@ -3130,18 +3130,27 @@ if (inShard("tiers")) {
       // runsc's own resume, with no containerd and no shim before it: frozen by the agent, then resumed by the node's runsc as
       // its shim runs it, each container timed; then thawed by a request, whose resumes containerd refuses, runsc holding them
       // running already.
-      const release = gvisorReleases(NODE_PINS).find((pinned) => gvisorRuntimeClass(pinned) === pod.spec?.runtimeClassName);
-      assert.ok(release, `${name} runs under ${pod.spec?.runtimeClassName}, of no release kept`);
-      const flags = runscFlags(await onNode(node, `cat ${CONTAINERD}/${gvisorHandler(release)}.toml`)).join(" ");
-      const ids = (await onNode(node, `k3s crictl ps --pod $(k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet) --quiet`)).trim().split("\n").filter(Boolean);
-      const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet`)).trim();
+      // The release its RuntimeClass runs, as its annotation says: `gvisor`, the current one's, among them.
       const runscMs: number[][] = [];
-      for (let n = 0; n < 5; n += 1) {
-        await freeze();
-        await sleep(1_000);
-        const said = await onNode(node, [sandbox, ...ids].map((id) => `s=$(date +%s%N); ${GVISOR_RELEASES}/${release}/runsc --root=${RUNSC_ROOT} ${flags} resume ${id} >/dev/null 2>&1; echo "$? $(( ($(date +%s%N) - s) / 1000000 ))"`).join("; "));
-        runscMs.push(said.trim().split("\n").map((line) => Number(line.split(" ")[1])));
-        await status();
+      // runsc's exit status of each resume, the sandbox's first: what it said where it could not be asked at all.
+      const runscSaid: string[] = [];
+      try {
+        const release = (await kube.get<V1RuntimeClass>(ref("RuntimeClass", pod.spec?.runtimeClassName ?? "")))?.metadata?.annotations?.[GVISOR_RELEASE_ANNOTATION];
+        assert.ok(release, `${name} runs under ${pod.spec?.runtimeClassName}, whose release no annotation says`);
+        const flags = runscFlags(await onNode(node, `cat ${CONTAINERD}/${gvisorHandler(release)}.toml`)).join(" ");
+        const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet`)).trim();
+        const ids = (await onNode(node, `k3s crictl ps --pod ${sandbox} --quiet`)).trim().split("\n").filter(Boolean);
+        for (let n = 0; n < 5; n += 1) {
+          await freeze();
+          await sleep(1_000);
+          const said = await onNode(node, [sandbox, ...ids].map((id) => `s=$(date +%s%N); ${GVISOR_RELEASES}/${release}/runsc --root=${RUNSC_ROOT} ${flags} resume ${id} >/dev/null 2>&1; echo "$? $(( ($(date +%s%N) - s) / 1000000 ))"`).join("; "));
+          const lines = said.trim().split("\n");
+          runscSaid.push(lines.join(", "));
+          runscMs.push(lines.map((line) => Number(line.split(" ")[1])));
+          await status();
+        }
+      } catch (error) {
+        runscSaid.push(`runsc not asked: ${error instanceof Error ? error.message : String(error)}`);
       }
       const medianOf = (values: readonly number[]) => median(values.filter((value) => Number.isFinite(value)));
       const breakdown = {
@@ -3164,6 +3173,7 @@ if (inShard("tiers")) {
         binds: binds.map((line) => line.slice(line.indexOf(" for a bind in ") + 1)),
         thaws: real.map((line) => line.slice(line.indexOf("thawed "))),
         runscMs,
+        runscSaid,
       };
       keptAsArtifact("thaw-breakdown.json", breakdown);
       t.diagnostic(JSON.stringify(breakdown));
