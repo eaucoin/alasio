@@ -345,10 +345,12 @@ export interface RoomOptions {
 export type RoomRound = ReadonlyMap<string, { readonly freed: readonly string[] } | { readonly waits: string }>;
 
 /**
- * The room keeper, as the module says: each round lists the nodes and pods, and, for each of
- * the platform's pods the scheduler found no room for on the node its claims hold it to, one
- * pod a node, plans the room (planRoom), deletes what it frees, each as of the version it read,
- * and says so, or says why it waits, as the reason changes and every WAIT_EVENT_EVERY_MS.
+ * The room keeper, as the module says: each round of the replica that leads lists alasio's
+ * namespace's Pending pods, and, where one of the platform's waits, the nodes and pods; and,
+ * for each of the platform's pods the scheduler found no room for on the node its claims hold
+ * it to, one pod a node, plans the room (planRoom), deletes what it frees, each as of the
+ * version it read, and says so, or says why it waits, as the reason changes and every
+ * WAIT_EVENT_EVERY_MS.
  */
 export const makeRoomKeeper = (options: RoomOptions) => {
   const frozen = options.frozen ?? NO_FROZEN_SESSIONS;
@@ -402,11 +404,18 @@ export const makeRoomKeeper = (options: RoomOptions) => {
       said.clear();
       return new Map();
     }
+    // The platform's pods that wait, of alasio's namespace's Pending pods alone: the cluster's nodes and pods are listed only
+    // where one does, as a list of every pod each round would cost the API server, and the gateway, for nothing.
+    const pending = (yield* kube.list("v1", "Pod", options.namespace, "", "status.phase=Pending")) as V1Pod[];
+    const waiting = pending.filter((pod) => waitingPlatformPod(pod, options.namespace, options.platformClass)).toSorted((a, b) => madeAt(a) - madeAt(b) || nameOf(a).localeCompare(nameOf(b)));
+    if (waiting.length === 0) {
+      said.clear();
+      return new Map();
+    }
     const nodes = (yield* kube.list("v1", "Node", "", "")) as V1Node[];
     const pods = (yield* kube.list("v1", "Pod", "", "", "status.phase!=Succeeded,status.phase!=Failed")) as V1Pod[];
     const pools = new Set((yield* options.pools).map(({ namespace, name }) => `${namespace}/${name}`));
     const view: RoomView = { nodes, pods, pools, namespace: options.namespace, floorClass: options.floorClass, own: options.own };
-    const waiting = pods.filter((pod) => waitingPlatformPod(pod, options.namespace, options.platformClass)).toSorted((a, b) => madeAt(a) - madeAt(b) || nameOf(a).localeCompare(nameOf(b)));
     const done = new Map<string, { readonly freed: readonly string[] } | { readonly waits: string }>();
     const planned = new Set<string>();
     const looked = new Set<string>();

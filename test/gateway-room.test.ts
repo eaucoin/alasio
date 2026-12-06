@@ -457,3 +457,20 @@ test("of two replicas, the one that holds the room's Lease alone makes room; the
   assert.ok(state.listed.length > before, "B, the leader now, looked");
   assert.equal(holder(), "gateway-b");
 });
+
+test("a round where none of the platform's pods waits lists alasio's namespace's Pending pods alone, never the cluster's nodes or every pod", async () => {
+  const node = nodeOf("node-1", 2000);
+  // A Pending pod of another class, and one of the platform's scheduled: neither waits for room.
+  const turn = { ...waiting("turn", 500), spec: { ...waiting("turn", 500).spec, priorityClassName: TURN } } as V1Pod;
+  const pods = [podOf("base", { node: "node-1", cpu: 1000, priorityClassName: TURN }), freePod("free", "node-1", 500), turn, podOf("safekeeper", { node: "node-1", cpu: 500, priorityClassName: PLATFORM })];
+  const { state, layer } = fakeKube([node], pods, []);
+  const logged: string[] = [];
+  const room = keeper();
+  for (let round = 0; round < 3; round++) assert.equal((await runRound(room.round, layer, logged)).size, 0);
+  assert.deepEqual(state.listed, Array(3).fill("Pod of alasio where status.phase=Pending"));
+  assert.deepEqual(state.removed, []);
+  // One waits: then the nodes and pods are listed, as its room is planned.
+  state.pods = [...state.pods, waiting("pageserver", 500)];
+  await runRound(room.round, layer, logged);
+  assert.deepEqual(state.listed.slice(3), ["Pod of alasio where status.phase=Pending", "Node of every namespace", "Pod of every namespace where status.phase!=Succeeded,status.phase!=Failed"]);
+});
