@@ -21,7 +21,7 @@
     "emulated": { "type": "boolean" },
     "run": { "type": "integer", "minimum": 1 },
     "phase": { "enum": ["exec-running", "save-live", "save-stop", "restore-warm", "restore-cold", "save-after-cold", "turn-replay"] },
-    "tier": { "enum": ["T0", "T1", "T3", "T4", null] },
+    "tier": { "enum": ["T0", "T0-control", "T1", "T3", "T4", null] },
     "ok": { "type": "boolean" },
     "failure": { "type": ["string", "null"] },
     "metrics": {

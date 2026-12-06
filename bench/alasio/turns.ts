@@ -5,7 +5,8 @@
  *
  * The operator's conversation is given a session workspace of its own, as /workspace gives one, and
  * the fixture is set up in a session of its bayma. Then, for each tier, the session is put in it
- * (T0: running; T1: frozen, its Lease marked so and its sandbox paused by its node's agent, as the
+ * (T0: running; T0-control: running again, a control of the measure, whose added latency is its
+ * spread alone; T1: frozen, its Lease marked so and its sandbox paused by its node's agent, as the
  * gateway freezes an idle one; T3: released, its image on the node, the node's page cache dropped;
  * T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
  * conversation, through the Telegram stand-in and alasio's webhook, as an operator says one. Its
@@ -33,12 +34,12 @@ import { emit, emitSpans, type Result, type Tier } from "./results.ts";
 import { awaitSpans, type Span, turnWait } from "./spans.ts";
 import { COMMON, HOST } from "./settings.ts";
 
-/** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of (BENCH_TIERS, as T0,T1, where the job says others). */
+/** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of (BENCH_TIERS, as T0,T1 or T0,T0-control, where the job says others). */
 const TIERS: readonly Tier[] = tiersOf(process.env["BENCH_TIERS"] ?? "T0,T3,T4");
 
 function tiersOf(said: string): readonly Tier[] {
   const tiers = said.split(/[\s,]+/u).filter(Boolean);
-  const known: readonly string[] = ["T0", "T1", "T3", "T4"];
+  const known: readonly string[] = ["T0", "T0-control", "T1", "T3", "T4"];
   const unknown = tiers.filter((tier) => !known.includes(tier));
   if (unknown.length > 0 || tiers[0] !== "T0") throw new Error(`BENCH_TIERS says ${said}: T0 first, then any of ${known.slice(1).join(", ")}`);
   return tiers as Tier[];
@@ -99,7 +100,7 @@ async function frozen(workspace: string, pod: { readonly name: string; readonly 
 /** Puts the session of `workspace` in `tier`: running, bound; or released, and its caches then dropped or removed as the tier keeps them. */
 async function intoTier(workspace: string, tier: Tier): Promise<Record<string, unknown>> {
   const bound = await boundPodOf(workspace);
-  if (tier === "T0") {
+  if (tier === "T0" || tier === "T0-control") {
     if (!bound) await bindSession(workspace);
     return { bound: (await boundPodOf(workspace))?.name ?? null };
   }
