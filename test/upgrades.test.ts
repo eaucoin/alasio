@@ -1,5 +1,5 @@
 /**
- * The cut-over of an installation of the release before (upgrades/from-10.0.29.sh), in how it
+ * The cut-over of an installation of the release before (upgrades/from-10.0.30.sh), in how it
  * runs, without a cluster: its checks and refusals, its point of no return, and how a run
  * again goes on from where one before stopped. The end-to-end run's upgrade shard runs it on
  * an installation of that release (test/e2e/alasio.test.ts).
@@ -12,7 +12,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.29.sh", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.30.sh", import.meta.url));
 
 /** The PATH the cut-over runs with: `bin`'s, and the system's. */
 const pathOf = (bin: string) => [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -82,7 +82,7 @@ test("the cut-over checks, upgrades past its point of no return, and says it is 
     assert.equal(run.code, 0, run.said);
     assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
     assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
-    assert.match(run.said, /cutting over from 10\.0\.29[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
+    assert.match(run.said, /cutting over from 10\.0\.30[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
   } finally {
     at.remove();
   }
@@ -93,7 +93,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
     // An earlier cut-over's, whose script named none: every step of it marked done.
     [{ "point-of-no-return": "2026-11-28T10:00:00Z\n", upgraded: "2026-11-28T10:05:00Z\n", remounted: "2026-11-28T10:06:00Z\n" }, /FAILED: \S+\/out holds the record of another cut-over, which says not whose \(point-of-no-return there\): give this one an OUT of its own\n$/u],
     // The cut-over before's, which names itself.
-    [{ "cut-over": "the cut-over from 10.0.28\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.28, not of the cut-over from 10\.0\.29: give this one an OUT of its own\n$/u],
+    [{ "cut-over": "the cut-over from 10.0.29\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.29, not of the cut-over from 10\.0\.30: give this one an OUT of its own\n$/u],
   ] as const) {
     const at = machine();
     try {
@@ -112,7 +112,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
   const at = machine();
   try {
     assert.equal(at.cutOver("after-the-upgrade").code, 1);
-    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.29\n");
+    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.30\n");
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
@@ -193,7 +193,7 @@ test("the cut-over refuses a branch environment before it changes anything, nami
     at.namespaces("alasio-branch-one\tone\nalasio-branch-two\ttwo\nalasio-sessions\tone\nother\t\n");
     const refused = at.cutOver();
     assert.notEqual(refused.code, 0);
-    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.29 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
+    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.30 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
     assert.deepEqual([at.ran(), at.marks()], [[], []]);
     // A namespace labelled for a branch that is not that branch's own is no branch environment.
     at.namespaces("alasio-sessions\tone\n");
@@ -258,7 +258,7 @@ test("the cut-over failing once its upgrade is through goes on with what follows
   }
 });
 
-test("the cut-over deletes the folders' memory peaks the release before's gateway kept once the upgrade is through; failing to, it fails, and a run again deletes them, upgrading nothing again", () => {
+test("the cut-over deletes again, once the upgrade is through, the folders' memory peaks 10.0.29's gateway may have written as the cut-over before ran; failing to, it fails, and a run again deletes them, upgrading nothing again", () => {
   const at = machine();
   try {
     at.peaksFail(true);

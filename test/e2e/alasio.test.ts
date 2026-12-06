@@ -773,7 +773,7 @@ if (inShard("upgrade")) {
         },
       },
       {
-        seeds: "a folder's memory peaks, in a Lease of the folder namespace, as the release before's sandbox gateway kept them",
+        seeds: "a folder's memory peaks, in a Lease of the folder namespace, as 10.0.29's sandbox gateway kept them and may have written one again as the cut-over to 10.0.30 ran",
         seed: async (t) => {
           if (!HOST_PROFILE) return t.skip("folder workspaces are for a single node");
           await kube.apply({
