@@ -30,7 +30,8 @@ import { HARNESS_POOLS } from "../../cli/src/manifests/harness-pools.ts";
 import { pageserverName, REPLICA_NAME } from "../../cli/src/manifests/neon.ts";
 import { GATEWAY, GATEWAY_COMPONENT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { FREE_LABEL, POOL_LABEL } from "../../src/binder/names.ts";
-import { FREED_ROOM_REASON } from "../../src/gateway/names.ts";
+import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "../../src/gateway/names.ts";
+import { takes } from "../../src/gateway/room.ts";
 import { NeonRolloutStore } from "../../src/codex/rollouts/store.ts";
 import { NeonSessionStore } from "../../src/harness/claude/session-store.ts";
 import { AGENTS, alasioOk, type Forward, inContainer, kube, lakeQuery, nodeAgents, paths, reachability, ref, runCronJob } from "../../test/e2e/harness.ts";
@@ -1037,12 +1038,20 @@ export function neonStack(): void {
         await query("insert into after_loss values (2)");
       });
 
-      test("a safekeeper made again comes back on its node, whose room was taken, as the sandbox gateway deletes a pool's free pod there, enough and no more, and none of the platform's pods preempts", async () => {
+      test("a safekeeper made again comes back on its node, whose room was taken, as the sandbox gateway deletes a pool's free pod there, enough and no more, or waits, saying why, where no pool's pod may run there, and none of the platform's pods preempts", async () => {
         const set = ref("StatefulSet", neonName("safekeeper"), NAMESPACE);
         const name = `${neonName("safekeeper")}-2`;
         const pod = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
         const node = pod?.spec?.nodeName;
         assert.ok(pod && node);
+        // Whether a pod of Claude's harness pool may run on its node, as the gateway reads it: on one node, it may; with two
+        // agents, the run puts Neon on the server and the sessions, their pools' pods with them, on agent-0, so it may not, and
+        // there is no free pool pod there to delete: the gateway then frees nothing, and says why the safekeeper waits.
+        const pool = ref("Deployment", HARNESS_POOLS.claude, NAMESPACE);
+        const target = await kube.get<V1Node>(ref("Node", node));
+        assert.ok(target);
+        const poolThere = takes(target, { spec: (await kube.get<V1Deployment>(pool))?.spec?.template.spec ?? { containers: [] } });
+        assert.equal(poolThere, AGENTS < 2, `a pod of ${HARNESS_POOLS.claude} ${poolThere ? "may" : "may not"} run on ${node}, of ${AGENTS} agents`);
         const since = Date.now();
         // Two of three keep the quorum while it is away.
         await kube.patch(set, { spec: { replicas: 2 } });
@@ -1053,7 +1062,6 @@ export function neonStack(): void {
         const others = (await kube.list<V1Node>("Node")).map(({ metadata }) => metadata?.name ?? "").filter((other) => other !== node);
         const cordoned = (unschedulable: boolean) => Promise.all(others.map((other) => kube.patch(ref("Node", other), { spec: { unschedulable } })));
         // A free pod of Claude's harness pool on its node, the pool one up, its scaler paused there, the other nodes cordoned as it is placed.
-        const pool = ref("Deployment", HARNESS_POOLS.claude, NAMESPACE);
         const scaler = ref("ScaledObject", HARNESS_POOLS.claude, NAMESPACE);
         const scaled = await kube.get<KubernetesObject>(scaler);
         const replicas = (await kube.get<V1Deployment>(pool))?.spec?.replicas ?? 0;
@@ -1067,14 +1075,18 @@ export function neonStack(): void {
             await awaitReplaced(updaters);
           }
           await cordoned(true);
-          if (scaled) await kube.patch(scaler, { metadata: { annotations: { "autoscaling.keda.sh/paused-replicas": String(replicas + 1) } } });
-          else await kube.patch(pool, { spec: { replicas: replicas + 1 } });
-          for (const deadline = Date.now() + 180_000; ; await sleep(2000)) {
-            const placed = (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: free })).some(({ metadata, spec, status }) => !before.has(metadata?.uid) && spec?.nodeName === node && status?.phase === "Running");
-            if (placed) break;
-            assert.ok(Date.now() < deadline, `no free pod of ${HARNESS_POOLS.claude} ran on ${node}`);
+          if (poolThere) {
+            if (scaled) await kube.patch(scaler, { metadata: { annotations: { "autoscaling.keda.sh/paused-replicas": String(replicas + 1) } } });
+            else await kube.patch(pool, { spec: { replicas: replicas + 1 } });
+            for (const deadline = Date.now() + 180_000; ; await sleep(2000)) {
+              const placed = (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: free })).some(({ metadata, spec, status }) => !before.has(metadata?.uid) && spec?.nodeName === node && status?.phase === "Running");
+              if (placed) break;
+              assert.ok(Date.now() < deadline, `no free pod of ${HARNESS_POOLS.claude} ran on ${node}`);
+            }
+            await cordoned(false);
           }
-          await cordoned(false);
+          // Where no pool's pod may run on its node, the other nodes stay cordoned until the safekeeper has waited, so no
+          // component of the floor can move out to free its room either, and the gateway has nothing to free.
           // The rest of its node's room taken but for a millicore less than the safekeeper asks, by a pod held to the node, of
           // the platform's class, which takes no pod's place and whose place none takes, and which nothing frees: the room of
           // what ends there on its own taken too, a Job's pod's or one ending, so the filler runs once they have ended, and
@@ -1086,6 +1098,8 @@ export function neonStack(): void {
             .filter(({ metadata }) => !metadata?.deletionTimestamp && !(metadata?.ownerReferences ?? []).some(({ kind }) => kind === "Job"));
           const left = cpuMillis(allocatable?.status?.allocatable?.["cpu"] ?? "0") - pods.reduce((sum, { spec }) => sum + (spec ? cpuRequested(spec) : 0), 0);
           const fill = left - (asks - 1);
+          // Where nothing is freed, the filler alone ends the wait, as it is deleted.
+          assert.ok(poolThere || fill > 0, `${node} has ${left}m of CPU left, too little to fill`);
           if (fill > 0) {
             const safekeepers = await kube.get<V1StatefulSet>(set);
             const held: V1Pod = {
@@ -1107,14 +1121,39 @@ export function neonStack(): void {
             }
           }
           await kube.patch(set, { spec: { replicas: 3 } });
-          await awaitPodReady(name, 180_000);
-          const back = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
-          assert.equal(back?.spec?.nodeName, node);
-          // Freed by the gateway, as it told the safekeeper's pod: one free pod of a pool's, which is enough, and nothing of the floor.
-          const told = (await kube.list<CoreV1Event>("Event", { namespace: NAMESPACE, fieldSelector: `reason=${FREED_ROOM_REASON}` })).find(({ involvedObject }) => involvedObject.uid === back?.metadata?.uid);
-          assert.ok(told?.message, `the gateway told ${name} of no room it made: ${await eventsOf(name, 10)}\n${await roomSaid()}`);
-          assert.equal(told.message.match(/deleted the free pool pod /gu)?.length, 1, told.message);
-          assert.doesNotMatch(told.message, /of the floor/u);
+          /** What the gateway told the safekeeper's pod `uid` of `reason`, if it did. */
+          const toldOf = async (reason: string, uid: string | undefined) =>
+            (await kube.list<CoreV1Event>("Event", { namespace: NAMESPACE, fieldSelector: `reason=${reason}` })).find(({ involvedObject }) => involvedObject.uid === uid);
+          if (!poolThere) {
+            // It waits, unscheduled, as the gateway tells it why: no free pool pod, no frozen session, no component that can move.
+            let waiting: V1Pod | null = null;
+            let told: CoreV1Event | undefined;
+            for (const deadline = Date.now() + 120_000; !told; await sleep(2000)) {
+              assert.ok(Date.now() < deadline, `the gateway told ${name} of no wait: ${await eventsOf(name, 10)}\n${await roomSaid()}`);
+              waiting = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
+              told = await toldOf(WAITS_FOR_ROOM_REASON, waiting?.metadata?.uid);
+            }
+            assert.match(told.message ?? "", new RegExp(`waits for room on ${node}, lacking [^:]+: no free pool pod, no frozen session, no component that can move$`, "u"));
+            assert.equal((await kube.get<V1Pod>(ref("Pod", name, NAMESPACE)))?.spec?.nodeName, undefined, `${name} was scheduled as it waited`);
+            // The filler gone, and the other nodes uncordoned, it comes back on its node by the scheduler alone, the gateway having freed nothing.
+            await kube.remove(ref("Pod", filler, NAMESPACE));
+            await cordoned(false);
+            await awaitPodReady(name, 180_000);
+            const back = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
+            assert.equal(back?.metadata?.uid, waiting?.metadata?.uid);
+            assert.equal(back?.spec?.nodeName, node);
+            const freed = await toldOf(FREED_ROOM_REASON, back?.metadata?.uid);
+            assert.equal(freed, undefined, `the gateway freed room for ${name}, which nothing could free: ${freed?.message}`);
+          } else {
+            await awaitPodReady(name, 180_000);
+            const back = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
+            assert.equal(back?.spec?.nodeName, node);
+            // Freed by the gateway, as it told the safekeeper's pod: one free pod of a pool's, which is enough, and nothing of the floor.
+            const told = await toldOf(FREED_ROOM_REASON, back?.metadata?.uid);
+            assert.ok(told?.message, `the gateway told ${name} of no room it made: ${await eventsOf(name, 10)}\n${await roomSaid()}`);
+            assert.equal(told.message.match(/deleted the free pool pod /gu)?.length, 1, told.message);
+            assert.doesNotMatch(told.message, /of the floor/u);
+          }
           // Nothing preempted while it came back by it, nor by any of the platform's pods, the filler among them, as the scheduler
           // names each preemptor by its uid. The pool's pod made again in the free pod's place, of the turns' class, may take a
           // component's place below it, as a pool's pod made may.

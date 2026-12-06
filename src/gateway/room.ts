@@ -110,7 +110,7 @@ const tolerated = (tolerations: readonly V1Toleration[], taint: V1Taint): boolea
   );
 
 /** Whether `pod` may be scheduled onto `node` as the node is: Ready, not cordoned, of its node selector, its required node affinity, and its taints. */
-function takes(node: V1Node, pod: V1Pod): boolean {
+export function takes(node: V1Node, pod: V1Pod): boolean {
   if (node.spec?.unschedulable === true) return false;
   if (node.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return false;
   const labels = node.metadata?.labels ?? {};
