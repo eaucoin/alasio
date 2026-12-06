@@ -2174,28 +2174,29 @@ const STORE_ADDRESS = [
 ].join("\n");
 
 /**
- * The node of the agent `pod` reading its store slowly from now (storeSlowed), as one far away,
- * its agent and its restores' gofers alike: what cuts them off it then, as a store goes away
- * (storeRefused), what undoes both, whether they were cut or not, and what each network's rules
- * have dropped or refused so far, as iptables counts it, which a test says.
+ * The node of the agent `pod` reading its store slowly from now (storeSlowed), as one far away, in `networks`, its agent's
+ * and its restores' gofers' unless told: what cuts them off it then, as a store goes away (storeRefused), what undoes both,
+ * whether they were cut or not, through the agent `by` of the node, `pod` unless told, as one that comes back after `pod`
+ * is gone, the node's own network's rules outliving it, and what each network's rules have dropped or refused so far, as
+ * iptables counts it, which a test says.
  */
-async function storeThrottled(pod: string): Promise<{ readonly cut: () => Promise<void>; readonly undone: () => Promise<void>; readonly counted: () => Promise<string> }> {
-  const inAgent = (script: string, args: readonly string[] = []) => kube.execOk(NAMESPACE, pod, ["sh", "-c", script, "sh", ...args], { container: "node-agent" });
+async function storeThrottled(pod: string, networks: readonly (typeof STORE_READERS)[number][] = STORE_READERS): Promise<{ readonly cut: () => Promise<void>; readonly undone: (by?: string) => Promise<void>; readonly counted: () => Promise<string> }> {
+  const inAgent = (script: string, args: readonly string[] = [], by = pod) => kube.execOk(NAMESPACE, by, ["sh", "-c", script, "sh", ...args], { container: "node-agent" });
   const [address = "", port = ""] = (await inAgent(STORE_ADDRESS)).trim().split(" ");
   assert.match(`${address} ${port}`, /^\d+\.\d+\.\d+\.\d+ \d+$/u, `${pod}'s store is at no address and port`);
   const store = ['address=$1 port=$2'];
-  await inAgent([...store, ...STORE_READERS.map((network) => storeSlowed(network, "-I"))].join("\n"), [address, port]);
+  await inAgent([...store, ...networks.map((network) => storeSlowed(network, "-I"))].join("\n"), [address, port]);
   let cut = false;
   return {
     cut: async () => {
-      await inAgent([...store, ...STORE_READERS.map((network) => storeRefused(network, "-I"))].join("\n"), [address, port]);
+      await inAgent([...store, ...networks.map((network) => storeRefused(network, "-I"))].join("\n"), [address, port]);
       cut = true;
     },
-    undone: async () => {
-      await inAgent([...store, ...STORE_READERS.flatMap((network) => [...(cut ? [storeRefused(network, "-D")] : []), storeSlowed(network, "-D")])].join("\n"), [address, port]);
+    undone: async (by = pod) => {
+      await inAgent([...store, ...networks.flatMap((network) => [...(cut ? [storeRefused(network, "-D")] : []), storeSlowed(network, "-D")])].join("\n"), [address, port], by);
     },
     counted: async () => {
-      const listed = await Promise.all(STORE_READERS.map(async (network) =>
+      const listed = await Promise.all(networks.map(async (network) =>
         `${network}: ${(await inAgent(`${nodeIptables(network, `-t ${storeTable(network)} -L INPUT -v -x -n`)}; ${nodeIptables(network, `-t ${storeTable(network)} -L OUTPUT -v -x -n`)}`)).split("\n").filter((line) => line.includes(address)).map((line) => line.trim().replace(/\s+/gu, " ")).join(" | ")}`
       ));
       return listed.join("; ");
@@ -2711,15 +2712,19 @@ if (inShard("snapshots")) {
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
       const agents = await nodeAgents();
       for (const pod of agents.values()) await kube.execOk(NAMESPACE, pod, ["rm", "-rf", `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${big}`], { container: "node-agent" });
-      // By URLs, each node reading its store slowly until the agent stopped is gone, as one far away, so that the agent is
-      // stopped while it follows the restore's reads, never after it has seen them read every page: as through the proxy,
-      // whose restore the agent that comes back serves the rest of.
-      const throttled = RESTORE_READS === "presigned" ? await Promise.all([...agents].map(async ([node, pod]) => ({ node, pod, store: await storeThrottled(pod) }))) : [];
+      // By URLs, each node's own network reading its store slowly, as one far away, until the agent stopped is gone and
+      // another has come back in its place, so that the agent is stopped while it follows the restore's reads, never after
+      // it has seen them read every page: as through the proxy, whose restore the agent that comes back serves the rest of.
+      // Undone through the agent that came back, as the rules outlive the one that made them.
+      const throttled = RESTORE_READS === "presigned" ? await Promise.all([...agents].map(async ([node, pod]) => ({ node, store: await storeThrottled(pod, ["node"]) }))) : [];
       let slowed = throttled.length > 0;
       const unslowed = async () => {
         if (!slowed) return;
         slowed = false;
-        await undoThrottles(throttled);
+        for (const { node, store } of throttled) {
+          const by = await until(`a node agent ready on ${node}`, async () => (await nodeAgents()).get(node), 300_000);
+          await store.undone(by).catch((error: unknown) => console.error(`# could not undo the throttle of the store of ${node}: ${error instanceof Error ? error.message : String(error)}`));
+        }
       };
       // Every node agent's log followed from its start, for the one that resumes the sandbox.
       const resuming = [...agents.entries()].map(([node, pod]) => ({ node, pod, log: following(NAMESPACE, pod, "node-agent", new RegExp(`resumed the sandbox of ${SESSIONS}/${big} in `, "u")) }));
