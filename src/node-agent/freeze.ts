@@ -65,6 +65,9 @@ export const SWEEP_MS = 10_000;
  * asked where it moved, and past a pause containerd answered late.
  */
 export const STALE_MS = 30_000;
+/** How many times a thaw tries to resume a sandbox's other containers, after its own, before it ends the sandbox; and how long it waits between tries. */
+export const RESUME_TRIES = 3;
+const RESUME_RETRY_MS = 200;
 
 /** The binding's Lease a freeze is of: its name, and the version its gateway marked it frozen at. */
 const FreezeLease = Schema.Struct({ name: Schema.NonEmptyString, version: Schema.NonEmptyString });
@@ -96,9 +99,17 @@ const freezes = meter.createCounter(FREEZES, {
 /** The pod a container is of, as its spec's annotations name it. */
 const POD_NAMESPACE = "io.kubernetes.cri.sandbox-namespace";
 const POD_NAME = "io.kubernetes.cri.sandbox-name";
+/** The annotation containerd gives a container of a pod, `sandbox` of the pod's own, its pause container. */
+const CONTAINER_TYPE = "io.kubernetes.cri.container-type";
 
 /** What a freeze recorded of a pod: the containers it pauses, whether it is under way or through, and since when. */
-const Frozen = Schema.Struct({ containers: Schema.Array(Schema.NonEmptyString), state: Schema.Literals(["freezing", "frozen"]), at: Schema.Number });
+const Frozen = Schema.Struct({
+  containers: Schema.Array(Schema.NonEmptyString),
+  state: Schema.Literals(["freezing", "frozen"]),
+  at: Schema.Number,
+  /** The sandbox's own container, its pause container, which a thaw resumes first: gVisor resumes the whole sandbox with it. */
+  root: Schema.optional(Schema.NonEmptyString),
+});
 type Frozen = typeof Frozen.Type;
 const decodeFrozen = Schema.decodeUnknownOption(Schema.fromJsonString(Frozen));
 
@@ -181,20 +192,46 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
   readonly staleMs?: number;
 }): Freezes => {
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; holding: number }>();
+  /** The lock of the pod `key`, counted held until `let go`. */
+  const lockOf = (key: string) => {
+    let entry = locks.get(key);
+    if (entry === undefined) {
+      entry = { lock: Semaphore.makeUnsafe(1), holding: 0 };
+      locks.set(key, entry);
+    }
+    entry.holding += 1;
+    const held = entry;
+    return {
+      lock: held.lock,
+      letGo: Effect.sync(() => {
+        held.holding -= 1;
+        if (held.holding === 0 && locks.get(key) === held) locks.delete(key);
+      }),
+    };
+  };
   /** `effect` run while no other freeze or thaw of the pod `key` is. */
   const locked = <A, E>(key: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
     Effect.suspend(() => {
-      let entry = locks.get(key);
-      if (entry === undefined) {
-        entry = { lock: Semaphore.makeUnsafe(1), holding: 0 };
-        locks.set(key, entry);
-      }
-      const held = entry;
-      held.holding += 1;
-      return Semaphore.withPermit(held.lock)(effect).pipe(Effect.ensuring(Effect.sync(() => {
-        held.holding -= 1;
-        if (held.holding === 0 && locks.get(key) === held) locks.delete(key);
-      })));
+      const { lock, letGo } = lockOf(key);
+      return Semaphore.withPermit(lock)(effect).pipe(Effect.ensuring(letGo));
+    });
+  /**
+   * `effect` run while no other freeze or thaw of the pod `key` is; and what it leaves to run after it, where it leaves any,
+   * run in the background, the lock held still until it is through, so nothing else of the pod runs before it is.
+   */
+  const lockedThen = <E>(key: string, effect: Effect.Effect<Effect.Effect<void> | null, E>): Effect.Effect<void, E> =>
+    Effect.suspend(() => {
+      const { lock, letGo } = lockOf(key);
+      const freed = Effect.andThen(Semaphore.release(lock, 1), letGo);
+      return Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function*() {
+          yield* restore(Semaphore.take(lock, 1)).pipe(Effect.onInterrupt(() => letGo));
+          const done = yield* Effect.exit(restore(effect));
+          if (done._tag === "Success" && done.value !== null) yield* Effect.forkDetach(Effect.ensuring(done.value, freed));
+          else yield* freed;
+          return yield* Effect.asVoid(done);
+        })
+      );
     });
   const record = (namespace: string, pod: string, recorded: Frozen | null) =>
     Effect.promise(async () => {
@@ -237,47 +274,91 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
     );
 
   /**
+   * Resumes each of `ids` of the pod `pod` of `namespace`, all at once, as gVisor's tasks of one sandbox resume as one, each
+   * through a process of runsc's of its own: those containerd resumed, and how long it took to answer each, in ms.
+   */
+  const resumedAll = (namespace: string, pod: string, ids: readonly string[]) =>
+    Effect.gen(function*() {
+      const resumed: string[] = [];
+      const tookMs: number[] = [];
+      yield* Effect.forEach(ids, (id) =>
+        Effect.gen(function*() {
+          const asked = yield* Clock.currentTimeMillis;
+          if (yield* resumedOf(namespace, pod, id)) resumed.push(id);
+          tookMs.push((yield* Clock.currentTimeMillis) - asked);
+        }), { concurrency: "unbounded", discard: true });
+      return { resumed, tookMs };
+    });
+
+  /**
    * Thaws the pod `pod` of `namespace` whose record is `recorded`, under its lock: each container it froze resumed, then its
    * record removed, and the thaw logged with how long its resumes took. Each is resumed straight away, runsc asked of none
    * unless containerd refuses one (resumedOf): listing runsc's containers takes a process of runsc's, tens of ms a thaw
-   * would otherwise wait on before its first resume.
+   * would otherwise wait on before its first resume. Where `rest` is `after` and the record names its sandbox's own
+   * container (root), that alone is resumed before the thaw is through, as gVisor resumes the whole sandbox with it: the
+   * others are left to the effect it returns, which its caller runs after it, its lock still held (lockedThen). That
+   * resumes them, RESUME_TRIES times at most; where they are not resumed even so, the sandbox is ended outright, as its
+   * containers are not to be left some paused and some running, and its gateway releases its binding as one whose pod ended.
+   * Its record is removed only once every container is resumed, or its sandbox ended.
    */
-  const thawRecorded = (namespace: string, pod: string, recorded: Frozen) =>
+  const thawRecorded = (namespace: string, pod: string, recorded: Frozen, rest: "now" | "after" = "now"): Effect.Effect<Effect.Effect<void> | null, ContainerdError | RunscError> =>
     Effect.gen(function*() {
       const began = yield* Clock.currentTimeMillis;
       // Its resumes' events heard in the background, for the count and the log alone: the thaw is through as containerd
       // answers each resume, which it does once the shim has resumed the task, so a request waiting on it waits on no event.
       const listening = yield* Scope.make();
       const events = yield* tasks.events([RESUMED_TOPIC]).pipe(Scope.provide(listening));
+      const closing = Scope.close(listening, Exit.void);
       const subscribed = yield* Clock.currentTimeMillis;
-      const resumed: string[] = [];
-      /** How long containerd took to answer each resume, through its shim and runsc, in ms. */
-      const tookMs: number[] = [];
-      // All at once: gVisor's tasks of one sandbox resume as one, each through a process of runsc's of its own.
-      yield* Effect.forEach(
-        recorded.containers.toReversed(),
-        (id) =>
-          Effect.gen(function*() {
-            const asked = yield* Clock.currentTimeMillis;
-            if (yield* resumedOf(namespace, pod, id)) resumed.push(id);
-            tookMs.push((yield* Clock.currentTimeMillis) - asked);
-          }),
-        { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
+      const root = recorded.root !== undefined && recorded.containers.includes(recorded.root) ? recorded.root : undefined;
+      const [first, later] = rest === "after" && root !== undefined
+        ? [[root], recorded.containers.filter((id) => id !== root).toReversed()]
+        : [recorded.containers.toReversed(), []];
+      const done = yield* resumedAll(namespace, pod, first).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : closing)));
       const resumedAt = yield* Clock.currentTimeMillis;
-      yield* record(namespace, pod, null).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
+      /** Its resumes' events counted, as they come, of `resumed`. */
+      const heard = (resumed: readonly string[]) =>
+        Effect.forkDetach(
+          Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" }).pipe(
+            Effect.flatMap((seen) => counted("thaw", namespace, pod, seen, false)),
+            Effect.ensuring(closing),
+          ),
+        );
+      const said = `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${done.resumed.length} task(s) resumed in ${resumedAt - subscribed} ms ` +
+        `(${done.tookMs.join(" and ")} ms each)`;
+      if (later.length === 0) {
+        yield* record(namespace, pod, null).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : closing)));
+        const thawMs = (yield* Clock.currentTimeMillis) - began;
+        yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": thawMs, "alasio.node_agent.thaw.resume_ms": resumedAt - subscribed, "alasio.node_agent.freeze.tasks": done.resumed.length });
+        yield* Effect.logInfo(`${said}, ${thawMs} ms in all, its events subscribed to in ${subscribed - began} ms`);
+        yield* heard(done.resumed);
+        return null;
+      }
       const thawMs = (yield* Clock.currentTimeMillis) - began;
-      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": thawMs, "alasio.node_agent.thaw.resume_ms": resumedAt - subscribed, "alasio.node_agent.freeze.tasks": resumed.length });
-      yield* Effect.logInfo(
-        `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${resumed.length} task(s) resumed in ${resumedAt - subscribed} ms (${tookMs.join(" and ")} ms each), ` +
-          `${thawMs} ms in all, its events subscribed to in ${subscribed - began} ms`,
-      );
-      yield* Effect.forkDetach(
-        Effect.forEach(resumed, (id) => events.seen(RESUMED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" }).pipe(
-          Effect.flatMap((seen) => counted("thaw", namespace, pod, seen, false)),
-          Effect.ensuring(Scope.close(listening, Exit.void)),
-        ),
-      );
+      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": thawMs, "alasio.node_agent.thaw.resume_ms": resumedAt - subscribed, "alasio.node_agent.freeze.tasks": done.resumed.length });
+      yield* Effect.logInfo(`${said}, its sandbox's own first, ${thawMs} ms in all, its events subscribed to in ${subscribed - began} ms; its other ${later.length} after`);
+      // Its others, after the thaw is through: resumed, tried again, or its sandbox ended, never left half paused.
+      return Effect.gen(function*() {
+        let tried = 0;
+        for (;;) {
+          tried += 1;
+          const after = yield* Effect.result(resumedAll(namespace, pod, later));
+          if (after._tag === "Success") {
+            yield* record(namespace, pod, null);
+            yield* heard([...done.resumed, ...after.success.resumed]);
+            return;
+          }
+          if (tried >= RESUME_TRIES) {
+            yield* Effect.logWarning(`${namespace}/${pod}'s other containers could not be resumed after its sandbox's own, ${tried} times: ${after.failure.message}`);
+            if (!cluster) return yield* closing;
+            yield* Effect.logWarning(`ending ${namespace}/${pod}'s sandbox, its containers not all resumed: its gateway releases its binding as one whose pod ended`);
+            yield* cluster.end(namespace, pod).pipe(Effect.catch((error) => Effect.logWarning(`ending ${namespace}/${pod}'s sandbox failed: ${error.message}`)));
+            yield* record(namespace, pod, null);
+            return yield* closing;
+          }
+          yield* Effect.sleep(RESUME_RETRY_MS);
+        }
+      });
     });
 
   const freeze = ({ namespace, pod, lease }: FreezeRequest) =>
@@ -299,13 +380,14 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       }
       const events = yield* tasks.events([PAUSED_TOPIC]);
       const ids = containers.map(({ id }) => id);
+      const root = containers.find(({ annotations }) => annotations[CONTAINER_TYPE] === "sandbox")?.id;
       const at = yield* Clock.currentTimeMillis;
       // Recorded before any is paused, so none is ever paused by it with no record of it.
-      yield* record(namespace, pod, { containers: ids, state: "freezing", at });
+      yield* record(namespace, pod, { containers: ids, state: "freezing", at, ...(root === undefined ? {} : { root }) });
       yield* Effect.gen(function*() {
         for (const id of ids) yield* tasks.pause(id);
         const seen = yield* Effect.forEach(ids, (id) => events.seen(PAUSED_TOPIC, id, eventWaitMs), { concurrency: "unbounded" });
-        yield* record(namespace, pod, { containers: ids, state: "frozen", at });
+        yield* record(namespace, pod, { containers: ids, state: "frozen", at, ...(root === undefined ? {} : { root }) });
         yield* counted("freeze", namespace, pod, seen);
       }).pipe(
         // However it ends but frozen, every container it was to pause resumed: failed, timed out, or interrupted as its caller gave up.
@@ -314,9 +396,9 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
     }).pipe(Effect.scoped, withAlasioSpan("alasio.node_agent.freeze", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
 
   const thaw = ({ namespace, pod }: FreezeRequest) =>
-    locked(`${namespace}/${pod}`, Effect.gen(function*() {
+    lockedThen(`${namespace}/${pod}`, Effect.gen(function*() {
       const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
-      if (recorded) yield* thawRecorded(namespace, pod, recorded);
+      return recorded ? yield* thawRecorded(namespace, pod, recorded, "after") : null;
     }).pipe(withAlasioSpan("alasio.node_agent.thaw", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
 
   /** What the sweep does of the pod `pod` of `namespace`, recorded as `recorded` at `now`, as the module says: why it thaws it, ends it, or removes its record; null where none. */
