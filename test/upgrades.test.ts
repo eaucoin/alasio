@@ -143,11 +143,18 @@ test("the cut-over's list of what it keeps in OUT names everything it writes the
 
 /**
  * The lines of the shell script `script`, but its comments, that end a pipe in what may exit before it has read all it is
- * given, head, a grep that ends at a match (-q, -m), or read a grep -f's list, which with no line exits without reading: under
- * pipefail, what writes to it dies of SIGPIPE, the pipe's failure, set -e's and a condition's false.
+ * given, or read a grep -f's list, which with no line exits without reading: head; a grep that ends at a match or at a file
+ * that has one (-q, -m, -l), of any of its options; a sed that quits (q, Q); an awk that exits. Under pipefail, what writes
+ * to it dies of SIGPIPE, the pipe's failure, set -e's and a condition's false.
  */
+const EARLY_EXITS = [
+  /\|\s*head\b/u,
+  /\|\s*grep\b[^|]*\s(?:-[A-Za-z]*[qml]\S*|--quiet|--silent|--max-count\S*|--files-with(?:out)?-match(?:es)?)(?=\s|$)/u,
+  /\|\s*sed\b[^|]*(?:^|[\s;'"{}/0-9$])[qQ](?:[0-9]*)(?=[\s;'"}]|$)/u,
+  /\|\s*awk\b[^|]*\bexit\b/u,
+];
 const earlyExits = (script: string) =>
-  script.split("\n").filter((line) => !/^\s*#/u.test(line) && (/\|\s*head\b/u.test(line) || /\|\s*grep\s+(?:-\S*[qm]|--quiet|--max-count)/u.test(line) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
+  script.split("\n").filter((line) => !/^\s*#/u.test(line) && (EARLY_EXITS.some((exits) => exits.test(line)) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
 
 test("the cut-over ends no pipe in what may exit before it has read all it is given, nor greps a list that may be empty", () => {
   // As the cut-over from 10.0.28's remount step did, on a machine that served no layer lazily.
@@ -159,7 +166,25 @@ test("the cut-over ends no pipe in what may exit before it has read all it is gi
     `grep -qx 'passthrough = true' "$config"`,
     `printf '%s\\n' "$said" | grep -c .`,
   ].join("\n")).length, 3);
-  assert.deepEqual(earlyExits(readFileSync(SCRIPT, "utf8")), []);
+  // A sed that quits, an awk that exits, a grep that ends at a file with a match, and one that ends early by an option not its first.
+  const early = [
+    `printf '%s\\n' "$said" | sed -n '/ready/{p;q}'`,
+    `printf '%s\\n' "$said" | sed 5q`,
+    `printf '%s\\n' "$said" | sed '/ready/Q'`,
+    `kubectl get pods | awk '/Running/ { print; exit }'`,
+    `printf '%s\\n' "$said" | grep -l x`,
+    `printf '%s\\n' "$said" | grep -E -q 'error'`,
+    `printf '%s\\n' "$said" | grep -F --max-count=1 x`,
+  ];
+  // And what reads all it is given.
+  const whole = [
+    `printf '%s\\n' "$said" | sed 's/quiet/q/'`,
+    `printf '%s\\n' "$said" | sed -n '/ready/p'`,
+    `kubectl get pods | awk '{ print $1 }'`,
+    `printf '%s\\n' "$said" | awk 'FILENAME == ARGV[1] { seen[$0] = 1; next }' "$OUT/before" -`,
+    `printf '%s\\n' "$said" | grep -v -E 'lq|exit'`,
+  ];
+  assert.deepEqual(earlyExits([...early, ...whole].join("\n")), early);
 });
 
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
