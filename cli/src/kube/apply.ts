@@ -38,7 +38,7 @@ import {
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
 import { awaitPlatformRoom, type NoRoomForPlatform, withTemplateHash } from "./room.ts";
-import { awaitGone, awaitReady, awaitRolled, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
+import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
 const INSTALLATION_LABEL = "alasio.dev/installation";
@@ -495,20 +495,23 @@ const applyPhases = Effect.fnUntraced(function*(
 
 /**
  * Applies the installation `objects` are, deletes what it no longer has, and waits until its
- * workloads run; `beforeWorkloads` run before any workload is applied (applyPhases).
+ * workloads run, `beforeWorkloads` run before any workload is applied (applyPhases): nothing,
+ * or, where those it still waits for wait for room alone, none of the platform's, why each waits,
+ * as it then ends degraded rather than failing (./rollout.ts awaitRunning), once they have for
+ * `roomWaitSettlesMs` (ROOM_WAIT_SETTLES_MS but for tests).
  */
 export const applyInstallation = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   options: WaitOptions,
-  { beforeWorkloads }: { readonly beforeWorkloads?: Effect.Effect<void, never, KubeApi> } = {},
-): Effect.fn.Return<void, ApplyError, KubeApi> {
+  { beforeWorkloads, roomWaitSettlesMs }: { readonly beforeWorkloads?: Effect.Effect<void, never, KubeApi>; readonly roomWaitSettlesMs?: number } = {},
+): Effect.fn.Return<readonly string[], ApplyError, KubeApi> {
   const desired = objects.map(labelled);
   // A scaler no longer wanted goes before the workloads are applied, as it would set the
   // replicas they are given back to its own.
   yield* removeFinalized(yield* staleOf(desired, FINALIZED_KINDS), options);
   const spent = yield* applyPhases(desired, options, beforeWorkloads);
   yield* prune(desired, options);
-  yield* awaitReady(workloadsOf(desired), yield* sharedAfter(options, spent));
+  return yield* awaitRunning(workloadsOf(desired), yield* sharedAfter(options, spent), roomWaitSettlesMs);
 });
 
 /**

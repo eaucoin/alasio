@@ -83,14 +83,17 @@ export const installConfig = Effect.fnUntraced(function*(config: OperatorConfig)
 
 /**
  * What an installation came to: its bot, whether Claude Code has a token, where sessions are
- * snapshotted their CPU baseline, and whether what is to reach the API server alone reaches
- * any address, as where the API server is could not be read.
+ * snapshotted their CPU baseline, whether what is to reach the API server alone reaches any
+ * address, as where the API server is could not be read, and, where it runs degraded, the
+ * workloads that wait for room alone, none of the platform's, why each waits (./kube/rollout.ts
+ * awaitRunning).
  */
 export interface Installed {
   readonly bot: TelegramBot;
   readonly claude: boolean;
   readonly cpuBaseline: BaselineDecision | null;
   readonly apiServerUnconfined: boolean;
+  readonly waitsForRoom: readonly string[];
 }
 
 /** Whether the installation `settings` confines what reaches its API server to it, by NetworkPolicies, but could not, as `apiServer` was not read. */
@@ -212,13 +215,13 @@ export const install = Effect.fnUntraced(function*(
   const route = yield* ensureRoute("main", bot.allowedUserIds);
   // The folder instances let go, saved, before the workloads are applied where their template changes, so none holds the
   // memory the old one requests while the workloads roll beside it (./folders.ts releaseFolders).
-  yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders } : {});
+  const waits = yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders } : {});
   yield* registerBot(settings, "main", bot, route, options);
   const installed = { bot, claude: settings.alasio.claude.existingSecret !== "", apiServerUnconfined: apiServerUnconfined(settings, apiServer) };
   const decision = decideCpuBaseline(yield* surveyCpu, recorded);
   // Carried from the installation before this one, as the first apply carried it.
-  if (!sameBaseline(decision.baseline, recorded)) {
-    yield* applyInstallation(installationObjects(settings, carriedFrom(settings, { cpuBaseline: decision.baseline, gvisorReleases, botChecksum: checksum, apiServer, mountServices }, liveGateway)), options);
-  }
-  return { ...installed, cpuBaseline: decision };
+  const again = sameBaseline(decision.baseline, recorded)
+    ? null
+    : yield* applyInstallation(installationObjects(settings, carriedFrom(settings, { cpuBaseline: decision.baseline, gvisorReleases, botChecksum: checksum, apiServer, mountServices }, liveGateway)), options);
+  return { ...installed, cpuBaseline: decision, waitsForRoom: again ?? waits };
 });

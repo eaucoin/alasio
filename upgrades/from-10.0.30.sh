@@ -48,6 +48,10 @@
 # that reads all of its input (FILENAME == ARGV[1]), a match in a string by a here-string or
 # [[ =~ ]], and a mount by its type whole (fuse is neither fusectl nor fuse.rawBridge).
 #
+# Where what the upgrade waits for, none of the platform's, waits for room alone, it ends
+# degraded rather than failing, and the cut-over is through, saying so and why ("through,
+# degraded: <what waits for room on which node, short of how much>").
+#
 # The upgrade takes an installation of 10.0.30 to this release, letting the folder instances
 # go, saved, before it applies the workloads where their template changes; rolling the
 # platform's Deployments only once the nodes have room for their surge pods too, and each
@@ -136,4 +140,11 @@ kubectl delete lease --all-namespaces -l alasio.dev/folder-sizing=true --ignore-
   fail "the folders' memory peaks could not be deleted: the cut-over run again deletes them"
 # END the folders' memory peaks left over
 
-log "through"
+# What the upgrade said waits for room alone, none of the platform's, as alasio then runs degraded rather than failing the
+# upgrade (its "degraded: " lines, cli/src/commands/up.ts): said as the cut-over ends, through all the same, with why each waits.
+degraded=$(awk '/^degraded: / { sub(/^degraded: /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }' "$OUT/upgrade.log" 2>/dev/null || true)
+if [ -n "$degraded" ]; then
+  log "through, degraded: $degraded"
+else
+  log "through"
+fi

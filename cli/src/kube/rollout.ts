@@ -10,7 +10,9 @@
  * it, holds the wait past its timeout until it is gone, and the timeout after: the wait says
  * so, with what the pod last logged. A DaemonSet is ready once it has rolled on the Ready nodes it
  * runs a pod on, those not Ready left be (readyApartFromNotReady); and one a workload is held for is
- * waited for to have rolled so for a while, and gone on from where it has not (awaitRolled).
+ * waited for to have rolled so for a while, and gone on from where it has not (awaitRolled). An
+ * apply's last wait, for its workloads to run, ends degraded rather than failed where those still
+ * waited for, none of the platform's, wait for room alone (awaitRunning), saying why each does.
  */
 import type {
   CoreV1Event,
@@ -30,6 +32,8 @@ import type {
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect";
 
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
+import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
+import { priorityClassName } from "../manifests/priorities.ts";
 import { describeRef, kind, KubeApi, type KubeApiError, type ObjectRef } from "./api.ts";
 
 /**
@@ -267,20 +271,36 @@ export const diagnose = Effect.fnUntraced(function*(ref: ObjectRef): Effect.fn.R
 });
 
 /**
+ * What ends a wait short of its refs' being ready, as degraded rather than failed: `verdict`, of
+ * those still waiting, says why each waits where that is no failure of theirs, null where it is
+ * one, or is not yet known; once it has said so for `afterMs` together, or as the time runs out,
+ * the wait ends, with what it said.
+ */
+interface Settles {
+  readonly afterMs: number;
+  readonly verdict: (waiting: readonly ObjectRef[]) => Effect.Effect<readonly string[] | null, KubeApiError, KubeApi>;
+}
+
+/**
  * Looks at every ref by `look` until each is ready, every `poll` for `timeout`, saying
  * what it still waits for whenever that changes; fails with why when one fails, or when
  * time runs out. A ref one of whose pods is stopping within its grace holds the wait until
- * it is gone, and for `timeout` after the last look that found one.
+ * it is gone, and for `timeout` after the last look that found one. Where `settles` says
+ * why those still waiting wait, as no failure of theirs, it ends as that says instead: what it
+ * said, nothing where every ref is ready.
  */
 const awaitAll = Effect.fnUntraced(function*(
   refs: readonly ObjectRef[],
   look: (ref: ObjectRef) => Effect.Effect<Readiness, KubeApiError, KubeApi>,
   why: (ref: ObjectRef) => Effect.Effect<string[], KubeApiError, KubeApi>,
   { timeout, poll, since }: WaitOptions,
-): Effect.fn.Return<void, KubeApiError | NotReadyInTime | RolloutFailed, KubeApi> {
+  settles?: Settles,
+): Effect.fn.Return<readonly string[], KubeApiError | NotReadyInTime | RolloutFailed, KubeApi> {
   // What the last look found still waiting, and what was last said of it.
   let pending: ReadonlyArray<readonly [ObjectRef, string]> = [];
   let said = "";
+  // What settles last said of those waiting, and since when it has said so.
+  let settled: { readonly since: number; readonly verdict: readonly string[] } | null = null;
   const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
   const startedAt = since ?? (yield* Clock.currentTimeMillis);
   let deadline = startedAt + timeoutMs;
@@ -290,7 +310,7 @@ const awaitAll = Effect.fnUntraced(function*(
       if (state._tag === "Failed") return yield* new RolloutFailed({ failed: { object: describeRef(ref), status: state.reason, why: yield* why(ref) } });
     }
     pending = states.flatMap(([ref, state]) => (state._tag === "Waiting" ? [[ref, state.status] as const] : []));
-    if (pending.length === 0) return true;
+    if (pending.length === 0) return [] as readonly string[];
     const now = yield* Clock.currentTimeMillis;
     if (states.some(([, state]) => state._tag === "Waiting" && (state.stoppingUntil ?? 0) > now)) deadline = Math.max(deadline, now + timeoutMs);
     const saying = pending.map(([ref, status]) => `${ref.name} (${status})`).join(", ");
@@ -298,12 +318,18 @@ const awaitAll = Effect.fnUntraced(function*(
       said = saying;
       yield* Effect.logInfo(`waiting for ${saying}`);
     }
+    if (settles) {
+      const verdict = yield* settles.verdict(pending.map(([ref]) => ref));
+      settled = verdict === null ? null : { since: settled?.since ?? now, verdict };
+      if (settled !== null && (now - settled.since >= settles.afterMs || now >= deadline)) return settled.verdict;
+    }
     if (now >= deadline) return yield* new TimedOut();
-    return false;
+    return null;
   });
-  yield* once.pipe(
+  return yield* once.pipe(
     Effect.retry({ while: (error) => error._tag === "KubeApiError" && Date.now() < deadline, schedule: Schedule.spaced(poll) }),
-    Effect.repeat({ schedule: Schedule.spaced(poll), until: (done) => done }),
+    Effect.repeat({ schedule: Schedule.spaced(poll), until: (done) => done !== null }),
+    Effect.map((done) => done ?? []),
     Effect.catchTag("TimedOut", () =>
       Effect.forEach(pending, ([ref, status]) => Effect.map(why(ref), (lines) => ({ object: describeRef(ref), status, why: lines }))).pipe(
         Effect.flatMap((notReady) => Effect.fail(new NotReadyInTime({ within: (deadline - startedAt) / 1000, waiting: notReady }))),
@@ -359,6 +385,84 @@ const workloadReadiness = (object: KubernetesObject & { spec?: { selector?: { ma
 /** Waits until every ref is ready (readiness), a workload one of whose pods is stopping within its grace for as long as it may. */
 export const awaitReady = (refs: readonly ObjectRef[], options: WaitOptions): Effect.Effect<void, KubeApiError | NotReadyInTime | RolloutFailed, KubeApi> =>
   awaitAll(refs, (ref) => Effect.flatMap(current(ref), (object) => (object ? workloadReadiness(object) : Effect.succeed(waiting("not found")))), diagnose, options);
+
+/** The memory and CPU `spec`'s containers request: bytes, and millicores. */
+const requestsOf = (spec: V1PodSpec | undefined): { readonly memory: number; readonly cpu: number } =>
+  (spec?.containers ?? []).reduce(({ memory, cpu }, { resources }) => ({
+    memory: memory + memoryBytes(resources?.requests?.["memory"] ?? "0"),
+    cpu: cpu + cpuMillis(resources?.requests?.["cpu"] ?? "0"),
+  }), { memory: 0, cpu: 0 });
+
+/** Whether `pod` is not scheduled as no node has room for what it requests: the scheduler's Insufficient memory or CPU. */
+const unschedulableForRoom = (pod: V1Pod): boolean => {
+  const unscheduled = pod.status?.conditions?.find(({ type, status }) => type === "PodScheduled" && status === "False");
+  return !pod.spec?.nodeName && unscheduled?.reason === "Unschedulable" && /\bInsufficient (?:memory|cpu)\b/u.test(unscheduled.message ?? "");
+};
+
+/**
+ * Why `pod` waits for room, where that is all it waits for: not scheduled, as no node has the
+ * memory or CPU it requests unrequested (the scheduler's Insufficient), said of the Ready node
+ * that takes pods it is least short on, and of what it is short there beside `pods`, the
+ * cluster's; null for any other pod. Pure, for tests.
+ */
+export function waitsForRoom(pod: V1Pod, nodes: readonly V1Node[], pods: readonly V1Pod[]): string | null {
+  if (!unschedulableForRoom(pod)) return null;
+  const asks = requestsOf(pod.spec);
+  const short = nodes.filter((node) => isReady(node) && node.spec?.unschedulable !== true && node.status?.allocatable?.["memory"] !== undefined).map((node) => {
+    const held = pods.filter(({ spec, status }) => spec?.nodeName === node.metadata?.name && status?.phase !== "Succeeded" && status?.phase !== "Failed")
+      .map(({ spec }) => requestsOf(spec)).reduce((sum, each) => ({ memory: sum.memory + each.memory, cpu: sum.cpu + each.cpu }), { memory: 0, cpu: 0 });
+    const memory = memoryBytes(node.status?.allocatable?.["memory"] ?? "0");
+    // A node that says nothing of its CPU is short of none.
+    const cpu = node.status?.allocatable?.["cpu"];
+    return {
+      node: node.metadata?.name ?? "",
+      memory: Math.max(0, asks.memory - (memory - held.memory)),
+      cpu: cpu === undefined ? 0 : Math.max(0, asks.cpu - (cpuMillis(cpu) - held.cpu)),
+    };
+  }).toSorted((a, b) => a.memory - b.memory || a.cpu - b.cpu || a.node.localeCompare(b.node))[0];
+  if (!short) return `${pod.metadata?.name} waits for room on a node, and no Ready node takes pods`;
+  const lacking = [...(short.memory > 0 ? [`${memoryText(short.memory)} of memory`] : []), ...(short.cpu > 0 ? [cpuText(short.cpu)] : [])];
+  return `${pod.metadata?.name} waits for room on ${short.node}: ${lacking.length > 0 ? `${lacking.join(" and ")} short` : "short of what pods ending there free"}`;
+}
+
+/** How long every workload still waited for waits for room alone before an apply ends degraded (awaitRunning): two minutes, as the scheduler places a pod once room frees. */
+export const ROOM_WAIT_SETTLES_MS = 2 * 60_000;
+
+/**
+ * Why each of `refs`, workloads not ready, waits, where it is only for room: each a Deployment,
+ * StatefulSet or DaemonSet not of the platform's class, each of whose pods not ready, not ending,
+ * waits for room (waitsForRoom), said with its workload; null where any waits for anything else.
+ */
+const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] | null, KubeApiError, KubeApi> =>
+  Effect.gen(function*() {
+    const kube = yield* KubeApi;
+    const waiting: { readonly ref: ObjectRef; readonly pods: readonly V1Pod[] }[] = [];
+    for (const ref of refs) {
+      const object = yield* kube.get<V1Deployment | V1StatefulSet | V1DaemonSet>(ref);
+      if (!object || object.spec?.template.spec?.priorityClassName === priorityClassName("platform")) return null;
+      const pods = yield* kube.list<V1Pod>(POD, { namespace: ref.namespace, labelSelector: podSelectorOf(object.spec?.selector.matchLabels ?? {}) });
+      const notReady = pods.filter((pod) => pod.metadata?.deletionTimestamp === undefined && podProblems(pod).length > 0);
+      if (notReady.length === 0 || notReady.some((pod) => !unschedulableForRoom(pod))) return null;
+      waiting.push({ ref, pods: notReady });
+    }
+    const [nodes, pods] = yield* Effect.all([kube.list<V1Node>(NODE), kube.list<V1Pod>(POD)], { concurrency: 2 });
+    const said = waiting.flatMap(({ ref, pods: notReady }) => notReady.map((pod) => [ref, waitsForRoom(pod, nodes, pods)] as const));
+    return said.every(([, why]) => why !== null) ? said.map(([ref, why]) => `${ref.name}: ${why}`) : null;
+  });
+
+
+/**
+ * Waits until every ref is ready, as awaitReady does; but where every workload still waited for
+ * waits for room alone, none of the platform's (roomWaits), for `settlesMs` together, or
+ * as the timeout runs out, ends degraded rather than failed: why each waits, nothing where each is
+ * ready. A pod of the platform's that waits is the sandbox gateway's to make room for, on the node
+ * its claims hold it to (src/gateway/room.ts), and fails the wait as any other not ready.
+ */
+export const awaitRunning = (refs: readonly ObjectRef[], options: WaitOptions, settlesMs = ROOM_WAIT_SETTLES_MS): Effect.Effect<readonly string[], KubeApiError | NotReadyInTime | RolloutFailed, KubeApi> =>
+  awaitAll(refs, (ref) => Effect.flatMap(current(ref), (object) => (object ? workloadReadiness(object) : Effect.succeed(waiting("not found")))), diagnose, options, {
+    afterMs: settlesMs,
+    verdict: roomWaits,
+  });
 
 /**
  * Waits until every StatefulSet ref has made a pod for each of its replicas and each is

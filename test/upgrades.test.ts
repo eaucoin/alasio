@@ -29,6 +29,7 @@ function machine() {
   const namespaces = join(root, "namespaces");
   const upgradeFails = join(root, "upgrade-fails");
   const peaksFail = join(root, "peaks-fail");
+  const upgradeSays = join(root, "upgrade-says");
   const config = join(root, "config.json");
   mkdirSync(bin);
   writeFileSync(namespaces, "");
@@ -50,7 +51,7 @@ esac
         PATH: pathOf(bin),
         OUT: out,
         CONFIG: config,
-        UPGRADE: `echo upgrade >>'${ran}' && [ ! -e '${upgradeFails}' ]`,
+        UPGRADE: `echo upgrade >>'${ran}' && { [ ! -e '${upgradeSays}' ] || cat '${upgradeSays}'; } && [ ! -e '${upgradeFails}' ]`,
         UPGRADE_CHECK: `echo check >>'${ran}'`,
         ...(failAt === undefined ? {} : { FAIL_AT: failAt }),
       },
@@ -70,6 +71,8 @@ esac
     namespaces: (listed: string) => writeFileSync(namespaces, listed),
     upgradeFails: (fails: boolean) => (fails ? writeFileSync(upgradeFails, "") : rmSync(upgradeFails, { force: true })),
     peaksFail: (fails: boolean) => (fails ? writeFileSync(peaksFail, "") : rmSync(peaksFail, { force: true })),
+    /** What UPGRADE says as it runs. */
+    upgradeSays: (said: string) => writeFileSync(upgradeSays, said),
     out,
     remove: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -270,6 +273,30 @@ test("the cut-over deletes again, once the upgrade is through, the folders' memo
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(at.ran(), ["peaks"]);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over whose upgrade ends degraded, a workload waiting for room alone, is through, saying it is degraded and why", () => {
+  const at = machine();
+  try {
+    at.upgradeSays([
+      "alasio 10.0.31 runs in k3s on this machine, degraded.",
+      "degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short",
+      "degraded: alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short",
+      "",
+    ].join("\n"));
+    const run = at.cutOver();
+    assert.equal(run.code, 0, run.said);
+    assert.match(run.said, /\n[^\n]* through, degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short; alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short\n$/u);
+    // Not degraded: through, as such.
+    const clean = machine();
+    try {
+      assert.match(clean.cutOver().said, /\n[^\n]* through\n$/u);
+    } finally {
+      clean.remove();
+    }
   } finally {
     at.remove();
   }

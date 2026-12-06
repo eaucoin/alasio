@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1Deployment, type V1Node, type V1PodTemplateSpec } from "@kubernetes/client-node";
+import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1Deployment, type V1Node, type V1Pod, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
@@ -23,7 +23,7 @@ import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
 import { platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
-import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf } from "../src/kube/rollout.ts";
+import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
 import { type FakeKube, serveFakeKube } from "./support/fake-kube.ts";
@@ -711,6 +711,64 @@ test("an upgrade lets the folder instances go before the workloads where the gat
   // No folder instance runs where the gateway has none, nor where no gateway runs yet.
   assert.equal(folderTemplateChanged(JSON.stringify({ ...config, folders: null }), objects), false);
   assert.equal(folderTemplateChanged(undefined, objects), false);
+});
+
+test("a pod waits for room where the scheduler finds no node with the memory or CPU it requests, said of the node it is least short on, and of what it lacks there", () => {
+  const MIB = 2 ** 20;
+  const node = (name: string, memory: number) => ({ ...machineOf(memory * MIB), metadata: { name } }) as V1Node;
+  const holding = (name: string, on: string, memory: number) => ({ metadata: { name }, spec: { nodeName: on, containers: [{ name: "main", resources: { requests: { memory: `${memory}Mi` } } }] }, status: { phase: "Running" } }) as V1Pod;
+  const pending = (message: string): V1Pod => ({
+    metadata: { name: "alasio-lake-intake-0" },
+    spec: { containers: [{ name: "intake", resources: { requests: { memory: "700Mi", cpu: "100m" } } }] },
+    status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message }] },
+  }) as V1Pod;
+  const nodes = [node("node1", 13_400), node("node2", 2_000)];
+  const pods = [holding("folder", "node1", 13_300), holding("grafana", "node2", 1_900)];
+  assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 Insufficient memory."), nodes, pods), "alasio-lake-intake-0 waits for room on node1: 600 MiB of memory short");
+  // Of CPU too, where the nodes say what they have of it.
+  const cpu = [{ ...nodes[0]!, status: { ...nodes[0]!.status, allocatable: { memory: `${13_400 * MIB}`, cpu: "50m" } } }];
+  assert.equal(waitsForRoom(pending("0/1 nodes are available: 1 Insufficient cpu, 1 Insufficient memory."), cpu, pods.slice(0, 1)), "alasio-lake-intake-0 waits for room on node1: 600 MiB of memory and 50m CPU short");
+  // Not for room: a taint, a claim's node, or scheduled.
+  assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu}."), nodes, pods), null);
+  assert.equal(waitsForRoom({ ...pending("1 Insufficient memory"), spec: { ...pending("").spec!, nodeName: "node1" } }, nodes, pods), null);
+});
+
+test("an apply whose workloads still waited for, none of the platform's, wait for room alone ends degraded, saying why each waits, once they have for a while or as its timeout runs out; one of the platform's that waits fails it", async (t) => {
+  const objects = objectsOf();
+  const MIB = 2 ** 20;
+  const asks = platformAsks(objects);
+  /** Once `workload`'s pod is made, it waits for room: unscheduled, asking 700 MiB, the platform's pods holding all but 100 MiB of the node. */
+  const roomless = (kube: FakeKube, workload: string, namespace = "alasio") => {
+    kube.put("nodes", machineOf(asks + 100 * MIB));
+    kube.stuck.add(workload);
+    const path = `/api/v1/namespaces/${namespace}/pods/${workload}-0`;
+    const waiting = setInterval(() => {
+      const made = kube.get(path);
+      if (!made || made.status?.["phase"] === "Pending" && (made.status["conditions"] as { reason?: string }[] | undefined)?.[0]?.reason === "Unschedulable") return;
+      kube.put("pods", {
+        ...made,
+        spec: { containers: [{ name: "main", image: "main", resources: { requests: { memory: "700Mi" } } }] },
+        status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: "0/1 nodes are available: 1 Insufficient memory." }] },
+      });
+      kube.put("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: "platform", namespace: "alasio" }, spec: { nodeName: "machine", containers: [{ name: "main", image: "main", resources: { requests: { memory: `${asks}` } } }] }, status: { phase: "Running" } });
+    }, 10);
+    t.after(() => clearInterval(waiting));
+  };
+  const why = "alasio-lake-intake: alasio-lake-intake-0 waits for room on machine: 600 MiB of memory short";
+  // Waiting for room alone as the timeout runs out: degraded, not failed.
+  const late = await rig(t);
+  roomless(late.kube, "alasio-lake-intake");
+  assert.deepEqual(await late.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), [why]);
+  // Waiting so for a while, well within the timeout: degraded then.
+  const settled = await rig(t);
+  roomless(settled.kube, "alasio-lake-intake");
+  const began = Date.now();
+  assert.deepEqual(await settled.run(applyInstallation(objects, { timeout: "60 seconds", poll: "10 millis" }, { roomWaitSettlesMs: 1_000 })), [why]);
+  assert.ok(Date.now() - began < 30_000);
+  // One of the platform's waiting so fails the apply, as the sandbox gateway makes its room.
+  const platform = await rig(t);
+  roomless(platform.kube, "alasio-keda-operator");
+  await assert.rejects(platform.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), (error: Error) => error.message.startsWith("not ready within"));
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {

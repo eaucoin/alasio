@@ -74,11 +74,16 @@ export const API_SERVER_UNCONFINED =
   "Warning: the cluster's API server could not be found (the default namespace's kubernetes Service has no EndpointSlice alasio can read), " +
   "so the sandbox gateway and the session telemetry receiver may reach any address, not that alone beside their own peers. alasio up confines them once it can read it.";
 
-/** Where alasio runs, and what the operator does next. */
-export const announce = (target: ResolvedTarget, { bot, claude, cpuBaseline, apiServerUnconfined }: Installed): Effect.Effect<void> =>
+/** What begins each line up says of a workload that waits for room alone, as it runs degraded: what a cut-over reads to say so. */
+export const DEGRADED_PREFIX = "degraded: ";
+
+/** Where alasio runs, degraded where a workload waits for room alone, and what the operator does next. */
+export const announce = (target: ResolvedTarget, { bot, claude, cpuBaseline, apiServerUnconfined, waitsForRoom }: Installed): Effect.Effect<void> =>
   Console.log(
     [
-      `alasio ${VERSION} runs in ${describeTarget(target)}.`,
+      `alasio ${VERSION} runs in ${describeTarget(target)}${waitsForRoom.length > 0 ? ", degraded" : ""}.`,
+      // What waits for room alone, none of the platform's, each a line the upgrade's cut-over reads (DEGRADED_PREFIX).
+      ...waitsForRoom.map((why) => `${DEGRADED_PREFIX}${why}`),
       // What keeps sessions from being snapshotted, or restored on a node, if anything.
       ...(cpuBaseline ? baselineShortfalls(cpuBaseline) : []),
       ...(apiServerUnconfined ? [API_SERVER_UNCONFINED] : []),
