@@ -21,6 +21,7 @@ import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, removeInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
+import { platformRoom } from "../src/kube/room.ts";
 import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
@@ -582,6 +583,23 @@ test("rolls the platform's pods only once the nodes have room for what they ask 
   await roomy.run(applyInstallation(objects, WAIT));
   assert.equal(rolled(roomy.kube), true);
   assert.ok(!roomy.progress.some((line) => line.includes("waiting for room")));
+});
+
+test("the room for the platform's pods counts a folder instance as it is, by its own pod's request, and no pod that has ended", () => {
+  const MIB = 2 ** 20;
+  const node = { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${13_438 * MIB}` }, conditions: [{ type: "Ready", status: "True" }] } };
+  const pod = (name: string, namespace: string, memory: string, phase: string) => ({
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name, namespace },
+    spec: { nodeName: "machine", containers: [{ name: "bayma", image: "bayma", resources: { requests: { memory } } }] },
+    status: { phase },
+  });
+  // The folder instance as the gateway made it, requesting its 4Gi, beside one that ended.
+  const folder = pod("folder-bayma-1", "alasio-host", "4Gi", "Running");
+  const ended = pod("folder-bayma-0", "alasio-host", "4Gi", "Succeeded");
+  assert.deepEqual(platformRoom([], [node], [folder, ended]), { added: 0, room: (13_438 - 4096) * MIB });
+  assert.deepEqual(platformRoom([], [node], [{ ...folder, spec: { ...folder.spec, containers: [{ ...folder.spec.containers[0]!, resources: { requests: { memory: "2240Mi" } } }] } }]), { added: 0, room: (13_438 - 2240) * MIB });
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {

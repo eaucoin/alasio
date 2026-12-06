@@ -64,11 +64,6 @@ const matching = (pattern: string) => new Check((expression) => `type(${expressi
 const sameAs = (value: string) => new Check((expression) => `${expression} == ${value}`);
 /** A quantity, as the API server writes one, of the amount `value` is. */
 const quantityOf = (value: string) => new Check((expression) => `isQuantity(${expression}) && quantity(${expression}).compareTo(quantity(${JSON.stringify(value)})) == 0`);
-/** A quantity, as the API server writes one, of at least `least`'s amount, and at most `most`'s where given. */
-const quantityWithin = (least: string, most: string | undefined) =>
-  new Check((expression) =>
-    [`isQuantity(${expression})`, `quantity(${expression}).compareTo(quantity(${JSON.stringify(least)})) >= 0`, ...(most ? [`quantity(${expression}).compareTo(quantity(${JSON.stringify(most)})) <= 0`] : [])].join(" && ")
-  );
 /** Any of `alternatives`. */
 const oneOf = (...alternatives: Pinned[]) => new Check((expression, depth) => `(${alternatives.map((each) => pinned(expression, each, depth)).join(" || ")})`);
 /** Of a map's key: that it may be absent; where present, `value`. */
@@ -766,18 +761,12 @@ function folderPodPinned(spec: V1PodSpec): Pinned {
   return defaulted(map, defaults);
 }
 
-/**
- * A folder instance's container's `resources`, its template's: its limits theirs, its CPU
- * request its, and its memory request, where it has one, the gateway's, as it sizes each pod
- * of its folder's instances' use (src/gateway/folders.ts SIZING), between its template's and
- * its limit.
- */
+/** A folder instance's container's `resources`, its template's, each quantity as the API server may write it. */
 function folderResources(resources: V1ResourceRequirements | undefined): Pinned {
   const quantities = (of: Readonly<Record<string, string>> | undefined) => Object.fromEntries(Object.entries(of ?? {}).map(([name, value]) => [name, quantityOf(value)]));
-  const memory = resources?.requests?.["memory"];
   return {
     ...(resources?.limits ? { limits: quantities(resources.limits) } : {}),
-    ...(resources?.requests ? { requests: { ...quantities(resources.requests), ...(memory ? { memory: quantityWithin(memory, resources.limits?.["memory"]) } : {}) } } : {}),
+    ...(resources?.requests ? { requests: quantities(resources.requests) } : {}),
   };
 }
 
@@ -822,8 +811,7 @@ function standingFor(value: Pinned, stands: Readonly<Record<string, Check>>): Pi
  * - A pod made is made by `maker`, the gateway, alone, and is the template's, as the API server
  *   stores it (poolPodSpec), with what folderPodSpec adds, alone: its token's Secret, named for
  *   it, and its state directory under `stateRoot`, of a harness's and a conversation's names;
- *   its bayma's memory request the gateway's, between its template's and its limit
- *   (folderResources); bound from the first, to a folder instance's key, its node kept; and
+ *   its bayma's resources the template's (folderResources); bound from the first, to a folder instance's key, its node kept; and
  *   named as one.
  * - A pod changed keeps its spec, its labels, and its owners, and of its annotations changes
  *   those that keep its node alone.

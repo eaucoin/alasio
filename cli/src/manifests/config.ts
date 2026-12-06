@@ -575,8 +575,11 @@ const Host = Schema.Struct({
   /** Whether alasio's home is the operator's rather than its volume. */
   alasioHome: defaulted(Schema.Boolean, true),
   env: Env,
-  /** A folder instance's, the operator's workbench in its folder: room for a typecheck and two test processes beside its REPLs. */
-  resources: Resources({ requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "4Gi" } }),
+  /**
+   * A folder instance's, the operator's workbench in its folder: its request what a box's instance was seen to use at its
+   * peak, 1.9 GiB, with 15 % more, in 16Mi steps; its limit room for a typecheck and two test processes beside its REPLs.
+   */
+  resources: Resources({ requests: { cpu: "100m", memory: "2240Mi" }, limits: { memory: "4Gi" } }),
 });
 
 /** A service of Neon's with a volume. */
