@@ -2144,11 +2144,21 @@ const nodeIptables = (network: "agent" | "node", rule: string) => `PATH='${NODE_
  * it, so its connections are matched by the address they were made to.
  */
 const toTheStore = '-p tcp -m conntrack --ctorigdst "$address" --ctorigdstport "$port"';
+/**
+ * The table a rule of `network`'s that slows or cuts its store is in: the agent's own, where nothing else writes; in the
+ * node's, the mangle table, as k3s's network policy controller keeps rules of its own first in the filter table, which may
+ * accept a packet before a rule after them sees it, and writes that table whole.
+ */
+const storeTable = (network: "agent" | "node") => (network === "agent" ? "filter" : "mangle");
 /** What drops the packets a node agent's store, at $address, port $port, sends to `network` past STORE_THROTTLE_KIB_PER_SECOND, as `-I` or `-D` adds or deletes it. */
 const storeSlowed = (network: "agent" | "node", action: "-I" | "-D") =>
-  nodeIptables(network, `${action} INPUT ${toTheStore} -m hashlimit --hashlimit-name storeslow${network} --hashlimit-mode srcip --hashlimit-above ${STORE_THROTTLE_KIB_PER_SECOND}kb/s -j DROP`);
-/** What refuses every packet `network` sends a node agent's store, at $address, port $port, as `-I` or `-D` adds or deletes it. */
-const storeRefused = (network: "agent" | "node", action: "-I" | "-D") => nodeIptables(network, `${action} OUTPUT ${toTheStore} -j REJECT --reject-with tcp-reset`);
+  nodeIptables(network, `-t ${storeTable(network)} ${action} INPUT ${toTheStore} -m hashlimit --hashlimit-name storeslow${network} --hashlimit-mode srcip --hashlimit-above ${STORE_THROTTLE_KIB_PER_SECOND}kb/s -j DROP`);
+/**
+ * What cuts `network` off a node agent's store, at $address, port $port, every packet it sends it refused, or, in the
+ * mangle table, where nothing is refused, dropped; as `-I` or `-D` adds or deletes it.
+ */
+const storeRefused = (network: "agent" | "node", action: "-I" | "-D") =>
+  nodeIptables(network, `-t ${storeTable(network)} ${action} OUTPUT ${toTheStore} ${network === "agent" ? "-j REJECT --reject-with tcp-reset" : "-j DROP"}`);
 /** The networks of a node that read its store: its agent's, and the node's own, where its restores' gofers read it by URLs. */
 const STORE_READERS = ["agent", "node"] as const;
 
@@ -2166,9 +2176,10 @@ const STORE_ADDRESS = [
 /**
  * The node of the agent `pod` reading its store slowly from now (storeSlowed), as one far away,
  * its agent and its restores' gofers alike: what cuts them off it then, as a store goes away
- * (storeRefused), and what undoes both, whether they were cut or not.
+ * (storeRefused), what undoes both, whether they were cut or not, and what each network's rules
+ * have dropped or refused so far, as iptables counts it, which a test says.
  */
-async function storeThrottled(pod: string): Promise<{ readonly cut: () => Promise<void>; readonly undone: () => Promise<void> }> {
+async function storeThrottled(pod: string): Promise<{ readonly cut: () => Promise<void>; readonly undone: () => Promise<void>; readonly counted: () => Promise<string> }> {
   const inAgent = (script: string, args: readonly string[] = []) => kube.execOk(NAMESPACE, pod, ["sh", "-c", script, "sh", ...args], { container: "node-agent" });
   const [address = "", port = ""] = (await inAgent(STORE_ADDRESS)).trim().split(" ");
   assert.match(`${address} ${port}`, /^\d+\.\d+\.\d+\.\d+ \d+$/u, `${pod}'s store is at no address and port`);
@@ -2182,6 +2193,12 @@ async function storeThrottled(pod: string): Promise<{ readonly cut: () => Promis
     },
     undone: async () => {
       await inAgent([...store, ...STORE_READERS.flatMap((network) => [...(cut ? [storeRefused(network, "-D")] : []), storeSlowed(network, "-D")])].join("\n"), [address, port]);
+    },
+    counted: async () => {
+      const listed = await Promise.all(STORE_READERS.map(async (network) =>
+        `${network}: ${(await inAgent(`${nodeIptables(network, `-t ${storeTable(network)} -L INPUT -v -x -n`)}; ${nodeIptables(network, `-t ${storeTable(network)} -L OUTPUT -v -x -n`)}`)).split("\n").filter((line) => line.includes(address)).map((line) => line.trim().replace(/\s+/gu, " ")).join(" | ")}`
+      ));
+      return listed.join("; ");
     },
   };
 }
@@ -2721,9 +2738,13 @@ if (inShard("snapshots")) {
       // which takes its token back and serves it the rest: the agent stopped waits on none.
       const throughSocket = goferOf(NODE_PINS.gvisor.releases[0]?.release ?? "", NODE_PINS.gvisor.restoresThroughSocketSince) !== null;
       const waits = following(NAMESPACE, agent, "node-agent", new RegExp(`the node agent of ${node} stops once the restores reading the snapshots bucket through it are done: 1 read it now`, "u"));
-      const servedAll = following(NAMESPACE, agent, "node-agent", new RegExp(`the restore of ${SESSIONS}/${big} has been served all [1-9]\\d* bytes of its pages through the node agent`, "u"));
+      // Served all its pages through the agent; or, by URLs, read all of them from the bucket, as the agent follows its reads.
+      const servedAll = following(NAMESPACE, agent, "node-agent", new RegExp(RESTORE_READS === "presigned"
+        ? `the restore of ${SESSIONS}/${big} has read all [1-9]\\d* bytes of its pages from the bucket`
+        : `the restore of ${SESSIONS}/${big} has been served all [1-9]\\d* bytes of its pages through the node agent`, "u"));
       const unsaid = following(NAMESPACE, agent, "node-agent", new RegExp(`runsc does not say how many bytes of pages the restore of ${SESSIONS}/${big} reads`, "u"));
       const log = { stop: () => [waits, servedAll, unsaid].forEach((each) => each.stop()) };
+      let readAllBefore: string | undefined;
       await Promise.all([waits.started, servedAll.started, unsaid.started]);
       const stoppedAt = Date.now();
       await kube.remove(ref("Pod", agent, NAMESPACE));
@@ -2732,6 +2753,7 @@ if (inShard("snapshots")) {
         t.diagnostic(`the node agent ${agent} was gone ${Date.now() - stoppedAt} ms after it was stopped`);
         const within = <A>(said: Promise<A>) => Promise.race([said, sleep(30_000).then(() => undefined)]);
         const [waited, all, warned] = await Promise.all([within(waits.said), within(servedAll.said), within(unsaid.said)]);
+        readAllBefore = all;
         assert.equal(warned, undefined, `the node agent ${agent} said runsc did not tell the bytes of pages of ${big}'s image: ${warned}`);
         if (throughSocket) {
           assert.equal(waited, undefined, `the node agent ${agent} waited on a restore through its socket: ${waited}`);
@@ -2755,9 +2777,9 @@ if (inShard("snapshots")) {
         log.stop();
         await until(`a node agent ready again on ${node}`, async () => ((await nodeAgents()).has(node) ? true : undefined), 300_000);
       }
-      if (throughSocket) {
-        // The agent that came back took the restore's token back, as the one stopped kept it on the node; or, by URLs, the
-        // following of its reads.
+      // The agent that came back took the restore's token back, as the one stopped kept it on the node; or, by URLs, the
+      // following of its reads, where the one stopped followed them still, as it does until it has seen them read every page.
+      if (throughSocket && (RESTORE_READS !== "presigned" || readAllBefore === undefined)) {
         const again = (await nodeAgents()).get(node) ?? "";
         const tookBack = RESTORE_READS === "presigned"
           ? /the node agent took back the following of [1-9]\d* restores reading the snapshots bucket by URLs/u
@@ -2837,6 +2859,7 @@ if (inShard("snapshots")) {
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const released = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${released} ms after it was asked`);
+        t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
         await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
         const agentLog = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
         // Given no load wait, as its latest left it none.
@@ -2886,6 +2909,7 @@ if (inShard("snapshots")) {
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const answered = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${answered} ms after it was asked`);
+        t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
         assert.equal(asked.status, 503, asked.said);
         assert.ok(answered < (DEFERRING_TEST_TIMINGS.loadWaitSeconds + SAVE_HOOK_SECONDS + LOAD_WAIT_WATCHDOG_MARGIN_SECONDS) * 1000, `its release answered ${answered} ms after it was asked`);
         assert.ok(await boundPodOf(big), `${big} is bound to no pod once its save was deferred`);
