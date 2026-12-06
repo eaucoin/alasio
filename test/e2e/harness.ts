@@ -829,6 +829,9 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // Frozen in the hold shard; frozen and promoted, frozenHoldMax its default, in the soak shard.
       ...(SHARD === "hold" ? { freeze: true } : {}),
       ...(SHARD === "soak" ? { freeze: true, promote: true } : {}),
+      // Frozen where the benchmark's turn replay replays turns of frozen sessions (bench/alasio/turns.ts): by its harness alone, as
+      // its releases are, never by the gateway within the run.
+      ...(SHARD === "bench" && /\bT1\b/u.test(process.env["BENCH_TIERS"] ?? "") ? { freeze: true } : {}),
     },
     // Three, where the run proves the log a quorum: each node's access applier writes the
     // credentials through whichever is KRaft's active controller, and its node is ready.

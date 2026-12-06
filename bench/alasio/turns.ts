@@ -5,8 +5,9 @@
  *
  * The operator's conversation is given a session workspace of its own, as /workspace gives one, and
  * the fixture is set up in a session of its bayma. Then, for each tier, the session is put in it
- * (T0: running; T3: released, its image on the node, the node's page cache dropped; T4: released,
- * every node's cache of it removed, its image in the store alone), and a message is said to the
+ * (T0: running; T1: frozen, its Lease marked so and its sandbox paused by its node's agent, as the
+ * gateway freezes an idle one; T3: released, its image on the node, the node's page cache dropped;
+ * T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
  * conversation, through the Telegram stand-in and alasio's webhook, as an operator says one. Its
  * turn starts as alasio starts one, binding the session first, and its harness, the stand-in for
  * Codex (test/e2e/codex-stand-in.ts), waits T_llm from its turn's start, as the model's thinking
@@ -19,19 +20,29 @@
  */
 import { execFile } from "node:child_process";
 
+import { TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { leaseName } from "../../src/binder/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
-import { bindSession, boundPodOf, recordSession } from "../../test/e2e/harness.ts";
+import { bindSession, boundPodOf, gatewayCall, kube, mainToken, recordSession, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { forward, operator } from "../../test/e2e/operator.ts";
 import { TELEGRAM } from "../../test/e2e/stand-ins.ts";
 import type { RecordedCall } from "../../test/e2e/telegram-stub.ts";
-import { coldCaches, driver, errorText, forgetWorkspace, gone, release } from "./alasio.ts";
+import { agentOk, coldCaches, driver, errorText, forgetWorkspace, gone, release, sleep } from "./alasio.ts";
 import { dropPageCache } from "./node.ts";
 import { emit, emitSpans, type Result, type Tier } from "./results.ts";
 import { awaitSpans, type Span, turnWait } from "./spans.ts";
 import { COMMON, HOST } from "./settings.ts";
 
-/** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of. */
-const TIERS: readonly Tier[] = ["T0", "T3", "T4"];
+/** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of (BENCH_TIERS, as T0,T1, where the job says others). */
+const TIERS: readonly Tier[] = tiersOf(process.env["BENCH_TIERS"] ?? "T0,T3,T4");
+
+function tiersOf(said: string): readonly Tier[] {
+  const tiers = said.split(/[\s,]+/u).filter(Boolean);
+  const known: readonly string[] = ["T0", "T1", "T3", "T4"];
+  const unknown = tiers.filter((tier) => !known.includes(tier));
+  if (unknown.length > 0 || tiers[0] !== "T0") throw new Error(`BENCH_TIERS says ${said}: T0 first, then any of ${known.slice(1).join(", ")}`);
+  return tiers as Tier[];
+}
 /** How long the harness's model takes to its first tool call, from its turn's start, T_llm: 3 s, the quickest twentieth of the box's turns' (BENCH_T_LLM_MS where the job says another). */
 const T_LLM_MS = Number(process.env["BENCH_T_LLM_MS"] ?? 3000);
 /** How long a replayed turn may take to its answer. */
@@ -69,12 +80,32 @@ async function conversationWorkspace(): Promise<string> {
   return volumeId;
 }
 
+/**
+ * Freezes the session of `workspace`, bound to `pod`, as the gateway freezes an idle one: its Lease marked frozen, then, once the
+ * gateway's watch has heard so, as a request that binds nothing is answered as of no binding serving, its sandbox paused by its
+ * node's agent. How long it took.
+ */
+async function frozen(workspace: string, pod: { readonly name: string; readonly node: string }): Promise<number> {
+  const began = Date.now();
+  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+  const token = await mainToken(workspace);
+  for (const deadline = Date.now() + 60_000; (await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status !== 409; await sleep(200)) {
+    if (Date.now() > deadline) throw new Error(`the gateway's watch never heard ${workspace} is frozen`);
+  }
+  await agentOk(pod.node, "POST", "/freeze", { namespace: SESSIONS, pod: pod.name });
+  return Date.now() - began;
+}
+
 /** Puts the session of `workspace` in `tier`: running, bound; or released, and its caches then dropped or removed as the tier keeps them. */
 async function intoTier(workspace: string, tier: Tier): Promise<Record<string, unknown>> {
   const bound = await boundPodOf(workspace);
   if (tier === "T0") {
     if (!bound) await bindSession(workspace);
     return { bound: (await boundPodOf(workspace))?.name ?? null };
+  }
+  if (tier === "T1") {
+    const running = bound ?? (await bindSession(workspace));
+    return { frozen: running.name, frozen_ms: await frozen(workspace, running) };
   }
   if (!bound) throw new Error(`the session ${workspace} is not running, to be released into ${tier}`);
   const released = await release(workspace);
