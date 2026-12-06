@@ -333,6 +333,7 @@ export const standInPools = ({ database, standIns = {}, branch }: StandInPoolsOp
     // Each bind, the front's request's own no more, in the stand-in's scope, so it ends as the services do, its host with it.
     const binds = yield* FiberSet.make<Bound>();
     const binder = Binder.of({
+      replica: "stand-in",
       // One bind of a key at a time, as a binder holds its Lease: one under way is waited for.
       bind: (pool, key) =>
         Effect.flatMap(podOf(key), (pod) =>

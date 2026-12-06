@@ -4,7 +4,7 @@ import { before, test } from "node:test";
 import { Cause, Context, Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { markTier, readLease } from "../src/binder/bindings.ts";
+import { markTier, readLease, TIER_ANNOTATION } from "../src/binder/bindings.ts";
 import { freeLabels, KEY_ANNOTATION, type Pool } from "../src/binder/names.ts";
 import { type BindingNamespaces, LiveBindings } from "../src/binder/live.ts";
 import { INITIAL_EVENTS_END, KubeApiError, KubeClient, type WatchEvent } from "../src/kube/client.ts";
@@ -87,6 +87,33 @@ test("a binding frozen, as its Lease's tier says, is held but frozen, and held r
     await until(async () => (await holds()) === "frozen", true, "the frozen binding was never told frozen");
     await run(Effect.flatMap(readLease(of, "sessionfs:frozen"), (lease) => markTier(lease!, "T0")));
     await until(async () => (await holds()) === "held", true, "the thawed binding was never told running");
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});
+
+test("a binding frozen is said as its watches have it, its Lease and its pod, as a bind of it is given them, read of the API server no more; and nothing of a key not bound", async () => {
+  const of: Pool = { name: "sandboxes", namespace: "live-bound-of" };
+  await run(Effect.flatMap(KubeClient, (kube) => kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: of.namespace } })));
+  await run(Effect.flatMap(KubeClient, (kube) =>
+    Effect.gen(function*() {
+      yield* kube.create({ apiVersion: "v1", kind: "Pod", metadata: { name: "free-0", namespace: of.namespace, labels: { ...freeLabels(of) } }, spec: { containers: [{ name: "bayma", image: "agent" }] } });
+      yield* kube.patchPodStatus(of.namespace, "free-0", { status: { phase: "Running", podIP: "10.42.0.9", conditions: [{ type: "Ready", status: "True" }] } });
+    })
+  ));
+  const binder = Layer.provideMerge(Binder.layer({ waitMs: 5_000 }), Layer.fresh(KubeClient.layer));
+  const key = "sessionfs:bound-of";
+  const bound = await Effect.runPromise(Effect.provide(Effect.flatMap(Binder, (each) => each.bind(of, key)), binder));
+  const scope = await Effect.runPromise(Scope.make());
+  try {
+    const live = Context.get(await Effect.runPromise(Layer.buildWithScope(Layer.provide(LiveBindings.layer({ namespaces: only([of.namespace]) }), Layer.fresh(KubeClient.layer)), scope)), LiveBindings);
+    await until(async () => (await Effect.runPromise(live.holds(key, bound.binding, of.namespace))) === "held", true, "the binding was never confirmed");
+    const marked = await run(Effect.flatMap(readLease(of, key), (lease) => markTier(lease!, "T1")));
+    const said = () => Effect.runPromise(live.boundOf(key, of.namespace));
+    await until(async () => (await said())?.lease.metadata?.resourceVersion === marked?.metadata?.resourceVersion, true, "the frozen binding's Lease was never said as it is");
+    const { lease, pod } = (await said())!;
+    assert.deepEqual([lease.metadata?.annotations?.[TIER_ANNOTATION], lease.spec?.holderIdentity, pod.metadata?.name, pod.status?.podIP], ["T1", bound.pod, bound.pod, bound.address]);
+    assert.equal(await Effect.runPromise(live.boundOf("sessionfs:not-bound", of.namespace)), null);
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
   }

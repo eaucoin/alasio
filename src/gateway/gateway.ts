@@ -269,6 +269,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
           : sessions.operate(claims, operation),
       ...(promotes && config.promote ? { promote: promotes.promote } : {}),
       routeHeld: live.holds,
+      boundOf: live.boundOf,
       freezes,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),

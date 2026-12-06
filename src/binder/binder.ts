@@ -39,8 +39,34 @@ import { Clock, Context, Effect, Fiber, Layer, Schema, Semaphore } from "effect"
 
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { type Attributes, currentTraceparent, meter, withAlasioSpan } from "../telemetry/index.ts";
-import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, boundPod, claim, finished, frozen, holdLease, markReleased, markTier, markReleasing, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, releaseLease, renewLease, running, serving, stale, takeLease, unmarkReleasing } from "./bindings.ts";
-import { boundAnnotations, boundLabels, type Pool, SERVING_CONDITION } from "./names.ts";
+import {
+  ACTIVE_ANNOTATION,
+  activeAt,
+  BINDING_TIMEOUT_MS,
+  type BindingLease,
+  boundPod,
+  claim,
+  finished,
+  frozen,
+  FROZEN_BY_ANNOTATION,
+  holdLease,
+  markReleased,
+  markReleasing,
+  markTier,
+  readLease,
+  RELEASED_ANNOTATION,
+  RELEASING_ANNOTATION,
+  releaseLease,
+  renewLease,
+  running,
+  serving,
+  stale,
+  type Taken,
+  takeLease,
+  touchLease,
+  unmarkReleasing,
+} from "./bindings.ts";
+import { boundAnnotations, boundLabels, KEY_ANNOTATION, type Pool, SERVING_CONDITION } from "./names.ts";
 
 /** How often a bind looks again, for a free pod, a binding another has under way, or its pod serving. */
 export const BIND_POLL_MS = 250;
@@ -109,6 +135,8 @@ export interface Bound {
   readonly pod: string;
   readonly address: string;
   readonly heldAt?: number;
+  /** Where its bind thawed it: its Lease is marked running, and stamped active, in the background (runningAgain), not yet. */
+  readonly marking?: true;
 }
 
 /** A bind that gave up: no pod of its pool came free, or its pod did not serve, within its wait. */
@@ -150,7 +178,21 @@ export interface BindOptions {
   readonly prepare?: PreparePod | undefined;
   readonly thaw?: ThawPod | undefined;
   readonly waitMs?: number | undefined;
+  /**
+   * What its caller's watches say of the key's binding, frozen: its Lease and its pod, as they were last heard of. Taken as they
+   * are the first time a bind looks, which so reads neither of the API server; a Lease changed since fails the bind's mark of
+   * it, which looks again, reading them.
+   */
+  readonly known?: { readonly lease: BindingLease; readonly pod: V1Pod } | null | undefined;
+  /**
+   * Of one frozen, its Lease marked running after the bind is through, in the background, as its caller passes its request on
+   * meanwhile (runningAgain), rather than before; the bind's Bound says so (marking). A front's binds, a request waiting on them.
+   */
+  readonly markAfter?: boolean | undefined;
 }
+
+/** How many times the mark of a thawed binding's Lease is tried, a request's active stamp moving it between, before it is given up. */
+const MARK_TRIES = 5;
 
 /** A step of a bind its caller gives, making or readying its pod, failed: why. */
 export class BindStepFailed extends Schema.TaggedError<BindStepFailed>()("BindStepFailed", {
@@ -247,6 +289,8 @@ export class Binder extends Context.Service<Binder, {
   readonly waiting: (pool: Pool) => Effect.Effect<number>;
   /** The key's binding as it is now, its pod serving it, not frozen; null where it has none so, binding nothing, thawing nothing, and taking no Lease. */
   readonly bound: (pool: Pool, key: string) => Effect.Effect<Bound | null, KubeApiError>;
+  /** This replica, as its Leases under way name it, and its freezes' marks of their Leases do (FROZEN_BY_ANNOTATION). */
+  readonly replica: string;
 }>()("alasio/binder/Binder") {
   /** On the KubeClient, each bind waiting up to `waitMs`. */
   static readonly layer = ({ waitMs, renewMs = RENEW_MS, staleMs = BINDING_TIMEOUT_MS, attributesOf = () => ({}) }: BinderOptions): Layer.Layer<Binder, never, KubeClient> =>
@@ -263,6 +307,41 @@ export class Binder extends Context.Service<Binder, {
         const binder = randomUUID();
         const waits = new Map<string, number>();
         const poolKey = (pool: Pool) => `${pool.namespace}/${pool.name}`;
+
+        /**
+         * After a bind thawed `pod`, the frozen pod of `key`'s binding by `lease`, and passed its request on: its Lease marked running
+         * and stamped active at `at`, by an update conditioned on the version read, then its pod thawed again with `thaw`, unless
+         * this replica froze it (`own`). Another replica's freeze of it, its Lease read before the mark, may have paused it between
+         * the thaw and the mark: the thaw after undoes that, and one that pauses it after the mark is refused, or thaws it at once,
+         * as it reads the Lease moved. This replica's freezes wait for its thaws (./freezes.ts), so none of them pauses it between.
+         * A Lease that moved meanwhile is read again: only stamped since, by a request of the binding, the same freeze still
+         * saying it, it is marked again; frozen since by another freeze, bound anew, marked running by another bind, or let go,
+         * it is that one's to say, the request's active stamp alone written, so a freeze that paused it after reads it moved and
+         * thaws it. Never a tier its pod is not in, so a request is never passed to a paused pod, its Lease saying it runs.
+         */
+        const runningAgain = (pool: Pool, key: string, lease: BindingLease, pod: V1Pod, thaw: ThawPod, own: boolean, at: number): Effect.Effect<void> =>
+          Effect.gen(function*() {
+            let current = lease;
+            for (let tries = 1; ; tries += 1) {
+              const marked = yield* provide(markTier(current, "T0", { [ACTIVE_ANNOTATION]: String(at) }));
+              if (marked) {
+                if (!own) yield* thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                return;
+              }
+              const now = yield* provide(readLease(pool, key));
+              const same = now !== null && now.spec?.holderIdentity === lease.spec?.holderIdentity && frozen(now) &&
+                now.metadata?.annotations?.[FROZEN_BY_ANNOTATION] === lease.metadata?.annotations?.[FROZEN_BY_ANNOTATION];
+              if (!same || tries >= MARK_TRIES) {
+                if (now !== null && now.spec?.holderIdentity === lease.spec?.holderIdentity) yield* provide(touchLease(pool, key, at));
+                if (same) yield* Effect.logWarning(`${key}'s Lease was not marked running after its bind thawed its pod, ${tries} times: its pod's agent's sweep thaws it once its record is stale`);
+                return;
+              }
+              current = now;
+            }
+          }).pipe(
+            Effect.catch((error) => Effect.logWarning(`marking ${key}'s Lease running after its bind thawed its pod failed: ${error.message}`)),
+            step("alasio.binder.mark", pool, key),
+          );
 
         /** Counts a bind of `pool` waiting for a free pod while `effect` runs. */
         const waitingFor = <A, E>(pool: Pool, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
@@ -454,9 +533,16 @@ export class Binder extends Context.Service<Binder, {
           Effect.gen(function*() {
             const asked = yield* Clock.currentTimeMillis;
             const deadline = asked + (options.waitMs ?? waitMs);
+            // What its caller's watches say of its binding, frozen, used as it is the first time round: nothing read of the API server.
+            let known = options.known !== undefined && options.known !== null && options.known.lease.metadata?.annotations?.[KEY_ANNOTATION] === key &&
+                frozen(options.known.lease) && options.known.lease.spec?.holderIdentity === options.known.pod.metadata?.name
+              ? options.known
+              : null;
             for (;;) {
               const looked = yield* Clock.currentTimeMillis;
-              const taken = yield* provide(takeLease(pool, key, binder, staleMs)).pipe(
+              const said = known;
+              known = null;
+              const taken: Taken = said ? { taken: false, lease: said.lease } : yield* provide(takeLease(pool, key, binder, staleMs)).pipe(
                 Effect.tap(({ taken: took }) => Effect.annotateCurrentSpan({ "alasio.binder.lease.taken": took })),
                 step("alasio.binder.lease", pool, key),
               );
@@ -481,7 +567,7 @@ export class Binder extends Context.Service<Binder, {
                 }
               } else if (holder) {
                 const leaseRead = yield* Clock.currentTimeMillis;
-                const pod = yield* provide(boundPod(pool, key));
+                const pod = said ? said.pod : yield* provide(boundPod(pool, key));
                 if (pod?.metadata?.name === holder && !pod.metadata.deletionTimestamp) {
                   // Ended, as kubelet's eviction of it ends it: never thawed, nor waited on to serve, but its binding's release waited
                   // for, as one under way is, so the key binds after, from what the release left.
@@ -501,20 +587,20 @@ export class Binder extends Context.Service<Binder, {
                     const thawing = yield* Clock.currentTimeMillis;
                     yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
                     const thawedAt = yield* Clock.currentTimeMillis;
-                    if (!(yield* provide(markTier(taken.lease, "T0")))) continue;
-                    const markedAt = yield* Clock.currentTimeMillis;
-                    // Thawed again once its Lease says it runs: another replica's freeze of it, its Lease read before the mark, may
-                    // have paused it between the two; one that pauses it after the mark is refused, or thaws it at once, as it
-                    // reads the Lease moved. Of a pod that runs, a thaw does nothing.
-                    yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                    // Marked running, and stamped active, then, or in the background where its caller says, its request passed on
+                    // meanwhile (runningAgain).
+                    const own = taken.lease.metadata?.annotations?.[FROZEN_BY_ANNOTATION]?.startsWith(`${binder}:`) === true;
+                    const marking = runningAgain(pool, key, taken.lease, pod, options.thaw, own, thawedAt);
+                    if (options.markAfter) yield* Effect.forkDetach(marking);
+                    else yield* marking;
                     const done = yield* Clock.currentTimeMillis;
                     yield* Effect.logInfo(
-                      `thawed ${key}'s pod ${holder} for a bind in ${done - asked} ms: its Lease read in ${leaseRead - looked} ms, its pod in ` +
-                        `${thawing - leaseRead} ms, thawed in ${thawedAt - thawing} ms, its Lease marked running in ${markedAt - thawedAt} ms, thawed again in ` +
-                        `${done - markedAt} ms`,
+                      `thawed ${key}'s pod ${holder} for a bind in ${thawedAt - asked} ms: its Lease read in ${leaseRead - looked} ms, its pod in ` +
+                        `${thawing - leaseRead} ms, thawed in ${thawedAt - thawing} ms; its Lease marked running ${options.markAfter ? "after" : `in ${done - thawedAt} ms`}` +
+                        `${own ? ", frozen by this replica" : ", then thawed again"}`,
                     );
                     // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
-                    if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };
+                    if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, ...(options.markAfter ? { marking: true as const } : {}) };
                   }
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }
@@ -559,6 +645,7 @@ export class Binder extends Context.Service<Binder, {
           hold,
           release: (pool, key, steps = {}, pod) => releaseBinding(pool, key, steps, pod),
           waiting: (pool) => Effect.sync(() => waits.get(poolKey(pool)) ?? 0),
+          replica: binder,
         });
       }),
     );

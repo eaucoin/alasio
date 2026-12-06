@@ -106,7 +106,7 @@ import type { V1Node, V1Pod, V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
-import { activeAt, type BindingLease, frozen, heldLeases, markTier, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
+import { activeAt, type BindingLease, frozen, FROZEN_BY_ANNOTATION, heldLeases, markTier, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
 import type { Freezes } from "../binder/freezes.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
@@ -494,7 +494,8 @@ export const makeSessions = Effect.fnUntraced(function*(
         const read = <A, E>(effect: Effect.Effect<A, E, KubeClient>) => Effect.provideService(effect, KubeClient, kube);
         const node = pod.spec?.nodeName ?? "";
         const name = pod.metadata?.name ?? "";
-        const marked = yield* read(markTier(lease, "T1"));
+        // Named this replica's, and this freeze's: a bind that thaws it tells it from another replica's, and from a freeze after it.
+        const marked = yield* read(markTier(lease, "T1", { [FROZEN_BY_ANNOTATION]: `${binder.replica}:${yield* Clock.currentTimeMillis}` }));
         if (!marked) return "running" as const;
         const quiet = yield* window.settle(settleMs);
         const settled = yield* read(readLease(pool, key));
