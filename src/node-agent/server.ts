@@ -217,6 +217,7 @@ import {
   ATTACH_ROOT,
   BACKGROUND_READ_SECONDS_VARIABLE,
   CONTAINERD,
+  AGENT_KEEP_ALIVE_MS,
   CONTAINERD_SOCKET,
   frozenDir,
   NODE_AGENT_FREEZES_VARIABLE,
@@ -670,7 +671,9 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   // Its waits interruptible, its changes run to their end, its stop bounded (../shared/http-serve.ts); before it
   // interrupts the waits, what is held for a change is refused at once.
   return yield* serveBounded(handle, {
-    server: () => createServer(),
+    // Its callers' connections kept open while they idle, as it tells them, so a thaw asked after minutes of quiet opens none of
+    // its own.
+    server: () => createServer({ keepAliveTimeout: AGENT_KEEP_ALIVE_MS }),
     port,
     host,
     name: "the node agent's API",

@@ -17,6 +17,7 @@ import { FetchHttpClient } from "effect/http";
 
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { daemonPodNode } from "../kube/daemon-pods.ts";
+import { watchedList } from "../kube/watched.ts";
 import type { Gofer } from "../node-agent/names.ts";
 import { type AbandonRequest, type CheckpointRequest, type Killed, Manifest, type PrepareRequest, type ResumeRequest, resumeMs, type WorkspaceRef } from "../node-agent/agent.ts";
 import { HOLDINGS_WAIT_MS, NODE_AGENT_TOKEN_VARIABLE, OPERATION_LIMIT_SECONDS } from "../node-agent/names.ts";
@@ -354,8 +355,14 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
   };
   /** What is read within ADDRESSES_TTL is taken as it is; a read that failed is not kept. */
   const briefly = <A>(read: Effect.Effect<A, KubeApiError>) => Effect.cachedWithTTL(read, (exit) => (Exit.isSuccess(exit) ? ADDRESSES_TTL : Duration.zero));
-  /** Each node's ready agent, by its node, as their pods were listed (agentsOf), which every call is sent to: of the pods alone. */
-  const addresses: Effect.Effect<ReadonlyMap<string, Agent>, KubeApiError> = yield* briefly(Effect.map(pods, (found) => agentsOf(found).ready));
+  /** The agents' pods, as a watch of them keeps them (../kube/watched.ts), so a call reads no list of them as it is sent. */
+  const watched = yield* watchedList<V1Pod>(kube, { apiVersion: "v1", plural: "pods", namespace: location.namespace, labelSelector: location.selector });
+  const listed = yield* briefly(Effect.map(pods, (found) => agentsOf(found).ready));
+  /**
+   * Each node's ready agent, by its node, as their pods are (agentsOf), which every call is sent to: of the pods alone, as
+   * their watch keeps them, or, where it cannot say, as they are listed.
+   */
+  const addresses: Effect.Effect<ReadonlyMap<string, Agent>, KubeApiError> = Effect.flatMap(watched.current, (found) => (found === null ? listed : Effect.succeed(agentsOf(found).ready)));
   /**
    * The agents, as their pods were listed (agentsOf), and how many nodes their DaemonSet runs a pod on, or is to, as it says
    * (none where there is no DaemonSet): the pods and it read together, so the count is of the moment the pods are, for a

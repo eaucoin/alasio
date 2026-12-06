@@ -426,7 +426,7 @@ function gatewayIdentity(): KubernetesObject[] {
     // The node agents, by their pods, which it attaches workspaces through, and their DaemonSet, as it says on how many nodes
     // it runs one (../../../src/sandbox/node-agents.ts).
     ...accountRole(GATEWAY, GATEWAY_COMPONENT, NAMESPACE, [
-      { apiGroups: [""], resources: ["pods"], verbs: ["list"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["list", "watch"] },
       { apiGroups: ["apps"], resources: ["daemonsets"], verbs: ["get"], resourceNames: [componentName("node-agent")] },
     ]),
     ...environmentsFinder(GATEWAY, GATEWAY_COMPONENT),
