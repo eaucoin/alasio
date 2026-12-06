@@ -200,6 +200,21 @@ test("a pod its node has room for, or will once what ends there has ended, is le
   assert.equal(memory._tag === "Waits" && memory.reason, "alasio/safekeeper waits for room on node-1, lacking 512 MiB of memory: its 1 free pool pod too few, no frozen session, no component that can move");
 });
 
+test("nothing is freed for a pod on a node of a taint it does not tolerate, or not of its node selector, however much a free pod there would free; tolerated, it is", () => {
+  const tainted = nodeOf("node-1", 2000, 16_384, { taints: [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }] });
+  const pods = [podOf("base", { node: "node-1", cpu: 1000 }), freePod("free", "node-1", 500)];
+  const plan = planRoom(waiting("safekeeper", 900), "node-1", view([tainted], pods), []);
+  assert.equal(plan._tag === "Waits" && plan.reason, "alasio/safekeeper waits for its node node-1, whose taint dedicated=gpu:NoSchedule it does not tolerate");
+  // A taint that only prefers other pods elsewhere bars nothing.
+  const preferring = nodeOf("node-1", 2000, 16_384, { taints: [{ key: "dedicated", value: "gpu", effect: "PreferNoSchedule" }] });
+  assert.deepEqual(freedOf(planRoom(waiting("safekeeper", 900), "node-1", view([preferring], pods), [])), ["free:free"]);
+  const tolerating = { ...waiting("safekeeper", 900), spec: { ...waiting("safekeeper", 900).spec, tolerations: [{ key: "dedicated", operator: "Equal", value: "gpu", effect: "NoSchedule" }] } } as V1Pod;
+  assert.deepEqual(freedOf(planRoom(tolerating, "node-1", view([tainted], pods), [])), ["free:free"]);
+  const selecting = { ...waiting("safekeeper", 900), spec: { ...waiting("safekeeper", 900).spec, nodeSelector: { pool: "big" } } } as V1Pod;
+  const other = planRoom(selecting, "node-1", view([nodeOf("node-1", 2000)], pods), []);
+  assert.equal(other._tag === "Waits" && other.reason, "alasio/safekeeper waits for its node node-1, which is not of its node selector");
+});
+
 /** The API server as the room keeper calls it: its nodes, pods, claims, volumes and events; what it deletes, and the events it is given. */
 function fakeKube(nodes: readonly V1Node[], pods: V1Pod[], objects: readonly KubernetesObject[]) {
   const state = { pods, removed: [] as string[], events: new Map<string, CoreV1Event>() };

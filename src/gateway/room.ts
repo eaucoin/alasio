@@ -14,10 +14,11 @@
  *    its node selector, its affinity and its node's taints, so it is scheduled there at once.
  *
  * It never deletes a bound session's pod, a pod that runs turns, nor one of the platform's. A
- * pod whose node is cordoned or not Ready has nothing freed for it, as it would not be
- * scheduled there; one whose node has room for it, or will once the pods ending there have
- * ended, is left to the scheduler, which places the platform's before every lower pod as room
- * frees; so each pod has one round of deletions at a time. Where nothing on its node frees enough, nothing is deleted,
+ * pod whose node is cordoned or not Ready, not of its node selector or affinity, or of a taint
+ * it does not tolerate, has nothing freed for it, as it would not be scheduled there; one
+ * whose node has room for it, or will once the pods ending there have ended, is left to the
+ * scheduler, which places the platform's before every lower pod as room frees; so each pod has
+ * one round of deletions at a time. Where nothing on its node frees enough, nothing is deleted,
  * and the pod waits: the gateway logs why, as the reason changes, and gives the pod an event
  * that says it (WAITS_FOR_ROOM_REASON), which `alasio status` shows. What it frees is logged,
  * and given the pod as an event too (FREED_ROOM_REASON).
@@ -109,16 +110,27 @@ const tolerated = (tolerations: readonly V1Toleration[], taint: V1Taint): boolea
     (operator === "Exists" ? key === undefined || key === "" || key === taint.key : key === taint.key && (value ?? "") === (taint.value ?? ""))
   );
 
-/** Whether `pod` may be scheduled onto `node` as the node is: Ready, not cordoned, of its node selector, its required node affinity, and its taints. */
-export function takes(node: V1Node, pod: V1Pod): boolean {
-  if (node.spec?.unschedulable === true) return false;
-  if (node.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return false;
+/** What a taint is, for a log: `key=value:Effect`. */
+const describeTaint = ({ key, value, effect }: V1Taint): string => `${key}${value ? `=${value}` : ""}:${effect}`;
+
+/**
+ * Why `pod` may not be scheduled onto `node` as the node is, for a log: cordoned, not Ready, not
+ * of its node selector or its required node affinity, or of a taint it does not tolerate; null
+ * where it may.
+ */
+function barred(node: V1Node, pod: V1Pod): string | null {
+  if (node.spec?.unschedulable === true) return "which is cordoned";
+  if (node.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return "which is not Ready";
   const labels = node.metadata?.labels ?? {};
-  if (!Object.entries(pod.spec?.nodeSelector ?? {}).every(([key, value]) => labels[key] === value)) return false;
+  if (!Object.entries(pod.spec?.nodeSelector ?? {}).every(([key, value]) => labels[key] === value)) return "which is not of its node selector";
   const required = pod.spec?.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms;
-  if (required && !matchesAny(node, required)) return false;
-  return (node.spec?.taints ?? []).filter(({ effect }) => effect === "NoSchedule" || effect === "NoExecute").every((taint) => tolerated(pod.spec?.tolerations ?? [], taint));
+  if (required && !matchesAny(node, required)) return "which is not of its node affinity";
+  const untolerated = (node.spec?.taints ?? []).find((taint) => (taint.effect === "NoSchedule" || taint.effect === "NoExecute") && !tolerated(pod.spec?.tolerations ?? [], taint));
+  return untolerated ? `whose taint ${describeTaint(untolerated)} it does not tolerate` : null;
 }
+
+/** Whether `pod` may be scheduled onto `node` as the node is: Ready, not cordoned, of its node selector, its required node affinity, and its taints. */
+export const takes = (node: V1Node, pod: V1Pod): boolean => barred(node, pod) === null;
 
 /** Whether `pod` is ending: deleted, and not yet gone. */
 const ending = (pod: V1Pod): boolean => pod.metadata?.deletionTimestamp !== undefined;
@@ -195,9 +207,10 @@ export function planRoom(pending: V1Pod, node: string, view: RoomView, frozen: r
   const name = nameOf(pending);
   const target = view.nodes.find(({ metadata }) => metadata?.name === node);
   if (!target) return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is gone` };
-  // Nothing freed where the pod would not be scheduled for it.
-  if (target.spec?.unschedulable === true) return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is cordoned` };
-  if (target.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is not Ready` };
+  // Nothing freed where the pod would not be scheduled for it, however much room there were:
+  // its pool's pods would be deleted, made again there, and deleted again, each round.
+  const why = barred(target, pending);
+  if (why !== null) return { _tag: "Waits", reason: `${name} waits for its node ${node}, ${why}` };
   const ask = requestsOf(pending);
   const there = view.pods.filter(({ spec }) => spec?.nodeName === node);
   const room = minus(allocatableOf(target), sum(there.map(requestsOf)));
