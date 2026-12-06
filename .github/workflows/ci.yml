@@ -92,8 +92,8 @@ jobs:
   # how alasio is scaled, sized and drained, sessions' whole-sandbox snapshots, conversations'
   # harnesses in pools of their own, and, on the
   # host target alone, alasio upgraded from the release before, sessions frozen
-  # and promoted, a session held frozen for an hour (hold) and conversations soaked for five
-  # (soak) (test/e2e/harness.ts). All of them but the hold and soak shards, which run only
+  # and promoted, a session held frozen for an hour (hold) and conversations soaked for five and
+  # three quarters (soak) (test/e2e/harness.ts). All of them but the hold and soak shards, which run only
   # when named, as they run for hours, or those the run's shards input names, each word of
   # it a shard on every cluster, target/shard on its target's, or target/agents/shard on
   # one; a word that names none fails the run before any starts.
@@ -132,7 +132,7 @@ jobs:
   e2e:
     needs: [shards, images]
     runs-on: ubuntu-24.04
-    # The soak shard's five hours, and its cluster's install and removal, within the six a hosted runner's job runs at most.
+    # The soak shard's hours, and its cluster's install and removal, within the six a hosted runner's job runs at most.
     timeout-minutes: ${{ matrix.shard == 'soak' && 360 || 150 }}
     strategy:
       fail-fast: false

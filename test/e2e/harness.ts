@@ -180,10 +180,12 @@ export const FROZEN_HOLD_MAX_SECONDS = 150;
 /** How long the hold shard holds its session frozen: frozenHoldMax's default, an hour. */
 export const HOLD_FROZEN_SECONDS = 3_600;
 /**
- * How long the soak shard's conversations run: five hours, as a hosted runner's job runs six at most, its cluster's install
- * and removal among them.
+ * How long the soak shard's conversations run: five hours and three quarters. A hosted runner's job runs six hours at most,
+ * every step of it counted: the runner's own steps, the cluster's install and the command line's suite (about 7 minutes in
+ * all), the conversations' setup (about 2) and alasio's removal and the upload of what was measured (under 1), with minutes
+ * to spare, as a job past its six hours is ended before its upload.
  */
-export const SOAK_SECONDS = 5 * 3_600;
+export const SOAK_SECONDS = 5 * 3_600 + 45 * 60;
 /** Where a run's shard writes what it measured, which the job keeps: ALASIO_E2E_ARTIFACTS, or none. */
 export const ARTIFACTS = process.env["ALASIO_E2E_ARTIFACTS"] || undefined;
 /** How often a session of the snapshots shard whose execs run is saved live as they run. */
