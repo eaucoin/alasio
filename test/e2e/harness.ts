@@ -786,9 +786,9 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
           releaseAfter: "24h",
           liveEvery: "24h",
           nodeCache: "16Gi",
-          // The read path its restores take, where the bench run's settings name one (BENCH_RESTORE_READS): through the
-          // node agent's proxy, alasio's default, or straight from the store (presigned).
-          ...(process.env["BENCH_RESTORE_READS"] ? { restoreReads: process.env["BENCH_RESTORE_READS"] } : {}),
+          // The read path its restores take, where the run says one (ALASIO_E2E_RESTORE_READS, bench.yml's restore-reads):
+          // through the node agent's proxy, or straight from the store (presigned); the installation's default otherwise.
+          ...(process.env["ALASIO_E2E_RESTORE_READS"] ? { restoreReads: process.env["ALASIO_E2E_RESTORE_READS"] } : {}),
         }
         : {
           releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",

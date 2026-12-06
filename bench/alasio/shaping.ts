@@ -1,8 +1,11 @@
 /**
  * Whether a run's clients of the store reached it through the profile's toxiproxy (./node.ts shapeAgents): the counts
  * the benchmark takes of how they reached it, and what they say of a run, and of the canary that proves the count of
- * what went around toxiproxy counts.
+ * what went around toxiproxy counts; how the restores of the release under test read the store; and how what shaped
+ * the store is taken off the node.
  */
+import { restoresByUrl } from "../../src/node-agent/names.ts";
+
 
 /** Of one network namespace of a node: the connections sent to toxiproxy, those it accepted, and those that reached the store otherwise. */
 export interface Counts {
@@ -79,5 +82,28 @@ export async function settledCounts(read: CountsRead, withinMs: number, pauseMs 
     const accepted = await read.accepted();
     if ((acceptedBefore === accepted && accepted === sent) || Date.now() >= deadline) return { sent, accepted };
     await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+}
+
+/**
+ * How the restores of `release` read the snapshots bucket where the node agents are told `since`, the first release that
+ * reads by URLs (RESTORES_BY_URL_SINCE_VARIABLE): by URLs where it names one and `release` is at or past it; through the
+ * agents' proxy otherwise, as the agents restore an older release.
+ */
+export const readPathOf = (since: string, release: string): "presigned" | "proxy" => (since !== "" && restoresByUrl(release, since) ? "presigned" : "proxy");
+
+/**
+ * The shell loop that deletes, from `chain` of `table`, every rule `comment` names, one at a time by its number, and fails
+ * at once where a deletion does, rather than try it forever.
+ */
+export const rulesDeleted = (table: string, chain: string, comment: string): string =>
+  `while n=$(iptables -t ${table} -L ${chain} --line-numbers -n | awk '/\\/\\* ${comment} \\*\\// { print $1; exit }'); [ -n "$n" ]; do iptables -t ${table} -D ${chain} "$n" || exit 1; done`;
+
+/** `tearDown`, then `unshape`, whatever came of `tearDown`, as what shaped the store outlives the installation otherwise. */
+export async function tornDown(tearDown: () => Promise<void>, unshape: () => Promise<void>): Promise<void> {
+  try {
+    await tearDown();
+  } finally {
+    await unshape();
   }
 }

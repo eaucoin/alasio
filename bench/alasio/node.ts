@@ -3,7 +3,9 @@
  * own path: the sandboxes' boot logs, the pods' memory, the bytes the node agent sends the store
  * and receives from it, the disks' reads, the page cache, the store's profile put between the
  * agents and the store, and programs run in a node agent's network as its own clients of the
- * bucket.
+ * bucket. Its rules are the host's iptables', which must be of the backend, nft or legacy, that
+ * k3s's own iptables writes kube-proxy's rules with, for the store's to be sent to toxiproxy first:
+ * as the runner's are; where they are not, the counts of what reached the store say so.
  */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,8 +20,8 @@ import { FREE_LABEL } from "../../src/binder/names.ts";
 import { CONTAINERD, gvisorHandler, NODE_AGENT_TOKEN_VARIABLE, RESTORES_BY_URL_SINCE_VARIABLE } from "../../src/node-agent/names.ts";
 import { kube, nodeAgents, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { gone } from "./alasio.ts";
-import { canaryBroken, type Counts, type Shaping, settledCounts } from "./shaping.ts";
-import { BENCH_DIR, COMMON, PROFILE, PROFILES, TOXIPROXY } from "./settings.ts";
+import { canaryBroken, type Counts, readPathOf, rulesDeleted, type Shaping, settledCounts } from "./shaping.ts";
+import { BENCH_DIR, COMMON, PROFILE, PROFILES, RELEASE_UNDER_TEST, TOXIPROXY } from "./settings.ts";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -408,8 +410,8 @@ export async function shaping(): Promise<Shaping> {
 export async function unshapeNodes(): Promise<void> {
   for (const node of touched) {
     await onNode(node, [
-      ...[["nat", "OUTPUT", SHAPED_RULE], ["mangle", "POSTROUTING", UNSHAPED_RULE], ["mangle", "POSTROUTING", NODE_SENT_RULE], ["mangle", "INPUT", NODE_RECEIVED_RULE]].map(([table, chain, comment]) =>
-        `while n=$(iptables -t ${table} -L ${chain} --line-numbers -n | awk '/\\/\\* ${comment} \\*\\// { print $1; exit }'); [ -n "$n" ]; do iptables -t ${table} -D ${chain} "$n"; done`
+      ...([["nat", "OUTPUT", SHAPED_RULE], ["mangle", "POSTROUTING", UNSHAPED_RULE], ["mangle", "POSTROUTING", NODE_SENT_RULE], ["mangle", "INPUT", NODE_RECEIVED_RULE]] as const).map(([table, chain, comment]) =>
+        rulesDeleted(table, chain, comment)
       ),
       `pkill -u ${PROXY_UID} || true`,
     ].join("; "));
@@ -420,9 +422,13 @@ export async function unshapeNodes(): Promise<void> {
   touched.clear();
 }
 
-/** How the installation's restores read the snapshots bucket, as its node agents are told: by URLs straight from the store, or through the agent's proxy. */
+/**
+ * How the installation's restores of the release under test read the snapshots bucket, as its node agents are told: by URLs
+ * straight from the store, where they are told the first release that reads so and the release under test is at or past
+ * it (restoresByUrl); through the agent's proxy otherwise.
+ */
 export async function restoreReadPath(): Promise<"presigned" | "proxy"> {
   const agents = await kube.get<V1DaemonSet>(ref("DaemonSet", componentName("node-agent"), NAMESPACE));
   const since = agents?.spec?.template.spec?.containers.find(({ name }) => name === "node-agent")?.env?.find(({ name }) => name === RESTORES_BY_URL_SINCE_VARIABLE)?.value ?? "";
-  return since === "" ? "proxy" : "presigned";
+  return readPathOf(since, RELEASE_UNDER_TEST);
 }
