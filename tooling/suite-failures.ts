@@ -8,6 +8,15 @@
  * test of it did is the runner's to fail, as it does.
  */
 import type { TestEvent } from "node:test/reporters";
+import { inspect } from "node:util";
+
+/**
+ * What a suite failed with, said on a line: an error by its message, a string as it is, anything else as Node inspects
+ * it, as `String` throws on what has no string form, an object of no prototype among them, which would end the reporter
+ * and the run's summary with it.
+ */
+export const failedWith = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : typeof cause === "string" ? cause : inspect(cause, { depth: 4, breakLength: Infinity });
 
 export default async function* suiteFailures(source: AsyncIterable<TestEvent>): AsyncGenerator<string> {
   for await (const event of source) {
@@ -16,7 +25,7 @@ export default async function* suiteFailures(source: AsyncIterable<TestEvent>): 
     // One that failed as a test of it did, the runner counts that test's failure already.
     if ((error as Error & { readonly failureType?: string }).failureType === "subtestsFailed") continue;
     process.exitCode = 1;
-    const cause = error.cause instanceof Error ? error.cause.message : String(error.cause ?? error.message);
+    const cause = failedWith(error.cause ?? error.message);
     yield `the suite ${JSON.stringify(event.data.name)}${event.data.file ? ` of ${event.data.file}` : ""} failed, which fails the run: ${cause}\n`;
   }
 }

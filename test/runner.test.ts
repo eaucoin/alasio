@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 
+import { failedWith } from "../tooling/suite-failures.ts";
+
 // The test runner as package.json's scripts invoke it, as CI runs them: a suite that cannot be
 // built fails the run, as Node's runner alone does not (../tooling/suite-failures.ts); and a
 // test or hook that never ends fails by its name, within the script's bound of each, the run
@@ -40,7 +42,23 @@ for (const name of ["test", "test:e2e", "test:gateway-memory"]) {
     const { code, said } = await ran(name, "test/fixtures/suites/builds.fixture.ts");
     assert.equal(code, 0, said);
   });
+
+  test(`${name}, given a file whose suite fails with what has no string form, fails, saying which, and what it failed with, to its summary`, async () => {
+    const { code, said } = await ran(name, "test/fixtures/suites/formless.fixture.ts");
+    assert.notEqual(code, 0, said);
+    assert.match(said, /the suite "a suite that fails with what has no string form" of [^\n]+ failed, which fails the run: \{ reason: 'no room on the node' \}\n/u);
+    assert.match(said, /ℹ fail \d+\n/u);
+  });
 }
+
+test("the suites' reporter says what a suite failed with however it is made: an error by its message, a string as it is, anything else inspected, even with no string form", () => {
+  assert.equal(failedWith(new Error("rejected as it was built")), "rejected as it was built");
+  assert.equal(failedWith("asked before there was anything to ask"), "asked before there was anything to ask");
+  // As the run's other process gives it: of no prototype, or with a toString that is no function, neither of which String takes.
+  assert.equal(failedWith(Object.assign(Object.create(null) as object, { reason: "no room" })), "[Object: null prototype] { reason: 'no room' }");
+  assert.equal(failedWith({ toString: "no room" }), "{ toString: 'no room' }");
+  assert.throws(() => String(Object.create(null)), /Cannot convert object to primitive value/u);
+});
 
 /** What the script `name` bounds each test and hook by, in milliseconds, its --test-timeout: none where it sets none. */
 const boundOf = (name: string): number | null => Number(/(?:^| )--test-timeout=(\d+)(?: |$)/u.exec(scripts[name] ?? "")?.[1] ?? Number.NaN) || null;
