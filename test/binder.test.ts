@@ -303,7 +303,7 @@ const gateOf = () => {
   return { opened, open: () => open() };
 };
 
-test("a bind of a frozen key given what its caller's watches say of its Lease and its pod reads neither before it thaws it", async () => {
+test("a bind of a frozen key given what its caller's watches say of its Lease and its pod reads neither before it thaws it, and reads them where its thaw of the pod they said fails", async () => {
   const of = await pool();
   await freePods(of, 1);
   const key = "sessionfs:known";
@@ -322,6 +322,15 @@ test("a bind of a frozen key given what its caller's watches say of its Lease an
   calls.splice(0);
   await bindIn(observedBinder(calls), (each) => each.bind(of, key, thaw));
   assert.deepEqual(calls.slice(0, calls.indexOf("thaw")), ["read Lease", "list Pod"]);
+  // Given them as they were, its pod's thaw failing as of a pod gone or changed since: it looks again, reading them, and thaws it.
+  assert.ok(await run(binder(), markTier((await run(binder(), readLease(of, key)))!, "T1")));
+  const said = { lease: (await run(binder(), readLease(of, key)))!, pod: (await run(binder(), boundPod(of, key)))! };
+  calls.splice(0);
+  const failingOnce = {
+    thaw: () => (calls.includes("thaw failed") ? Effect.sync(() => void calls.push("thaw")) : Effect.fail(new BindStepFailed({ reason: (calls.push("thaw failed"), "its pod is gone") }))),
+  };
+  assert.equal((await bindIn(observedBinder(calls), (each) => each.bind(of, key, { ...failingOnce, known: said }))).pod, first.pod);
+  assert.deepEqual(calls.slice(0, calls.indexOf("thaw")), ["thaw failed", "read Lease", "list Pod"]);
 });
 
 test("a front's bind of a frozen key is through once its pod is thawed, its Lease marked running after; a request racing a freeze of it again, or a stamp of it, as the mark is under way, never stalls, nor leaves its Lease saying a tier its pod is not in", async () => {

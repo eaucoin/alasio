@@ -426,8 +426,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           const reason = yield* held;
           if (reason !== null) return yield* new PlacementHeld({ reason });
         }
-        // Of one frozen, its Lease and its pod as the watches say them, so its bind reads neither before it thaws it.
-        const known = holding === "frozen" && boundOf ? yield* boundOf(key, pool.namespace) : null;
+        // Its Lease and its pod as the watches say them, whether or not its route was known, as a freeze forgets it: of one frozen, so
+        // its bind reads neither before it thaws it; the bind takes them of none other.
+        const known = !unbound && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
         const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, { ...placed, known, markAfter: true }).pipe(
           // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end.
           Effect.tapError((error) => (error._tag === "BindTimeout" && error.waited === "binding" ? Effect.void : settled?.(error.message) ?? Effect.void)),
