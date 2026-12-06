@@ -13,15 +13,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KubeConfig, type KubernetesObject } from "@kubernetes/client-node";
+import { KubeConfig, type KubernetesObject, type V1Deployment, type V1Node } from "@kubernetes/client-node";
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
-import { applyInstallation, applyObjects, configReadBy, removeInstallation } from "../src/kube/apply.ts";
+import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
-import { platformRoom } from "../src/kube/room.ts";
+import { platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
 import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
@@ -600,6 +600,74 @@ test("the room for the platform's pods counts a folder instance as it is, by its
   const ended = pod("folder-bayma-0", "alasio-host", "4Gi", "Succeeded");
   assert.deepEqual(platformRoom([], [node], [folder, ended]), { added: 0, room: (13_438 - 4096) * MIB });
   assert.deepEqual(platformRoom([], [node], [{ ...folder, spec: { ...folder.spec, containers: [{ ...folder.spec.containers[0]!, resources: { requests: { memory: "2240Mi" } } }] } }]), { added: 0, room: (13_438 - 2240) * MIB });
+});
+
+/** `objects`' Deployments as the cluster runs them, applied of another template than theirs, as before an upgrade: each the apply rolls. */
+const runningBefore = (objects: readonly KubernetesObject[]): KubernetesObject[] =>
+  objects.filter(({ kind: of }) => of === "Deployment").map((object) => ({ ...object, metadata: { ...object.metadata, annotations: { ...object.metadata?.annotations, [TEMPLATE_HASH_ANNOTATION]: "of-the-release-before" } } }));
+
+/** A Ready node, `machine`, of `bytes` of memory for pods. */
+const machineOf = (bytes: number) => ({ apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${bytes}` }, conditions: [{ type: "Ready", status: "True" }] } });
+
+/** The memory the surge pods of the Deployments `names` (`namespace/name`) of `objects` ask, each of one replica. */
+const surgeOf = (objects: readonly KubernetesObject[], names: readonly string[]): number =>
+  (objects as V1Deployment[]).filter(({ kind: of, metadata }) => of === "Deployment" && names.includes(`${metadata?.namespace}/${metadata?.name}`))
+    .reduce((sum, { spec }) => sum + (spec?.template.spec?.containers ?? []).reduce((all, { resources }) => all + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0), 0);
+
+test("the room an apply waits for counts the surge pod of each of the platform's Deployments it rolls, and rolls each of the host profile's others without one where what is left has no room for it, those asking least keeping theirs; none it does not roll", () => {
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } }).map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
+  const before = runningBefore(objects);
+  const GIB = 2 ** 30;
+  const platform = platformRoom(objects, [machineOf(64 * GIB) as V1Node], []);
+  const roomy = rollRoom(objects, [machineOf(64 * GIB) as V1Node], [], before);
+  assert.ok(platform && roomy);
+  // Every Deployment rolled: the platform's surge pods counted beside what it asks more; the rest keep theirs, the room holding them.
+  assert.ok(roomy.added > platform.added, `${roomy.added} against ${platform.added}`);
+  assert.deepEqual(roomy.unsurged, []);
+  // Room for what the platform asks alone: each other Deployment that would make a surge pod rolls without one, the lake's intake among them.
+  const tight = rollRoom(objects, [machineOf(roomy.added) as V1Node], [], before);
+  assert.ok(tight);
+  assert.ok(tight.unsurged.includes("alasio/alasio-lake-intake"), tight.unsurged.join(", "));
+  assert.ok(!tight.unsurged.some((name) => name.endsWith("/alasio-keda-operator")), "a platform Deployment is never rolled without its surge pod");
+  // Room for the surge pod that asks least: that one keeps it, and every other rolls without.
+  const least = tight.unsurged.map((name) => [name, surgeOf(objects, [name])] as const).toSorted(([a, x], [b, y]) => x - y || a.localeCompare(b))[0];
+  assert.ok(least);
+  const one = rollRoom(objects, [machineOf(roomy.added + least[1]) as V1Node], [], before);
+  assert.deepEqual(one?.unsurged, tight.unsurged.filter((name) => name !== least[0]));
+  // As the cluster runs them already: nothing rolls, so no surge pod is counted, nor given up.
+  const unchanged = rollRoom(objects, [machineOf(platform.added) as V1Node], [], objects);
+  assert.deepEqual(unchanged, { added: platform.added, room: platform.added, unsurged: [] });
+});
+
+test("an apply rolls a Deployment without a surge pod where the node has no room for it beside the platform's, and waits for room for the platform's surge pods, failing once its timeout runs out", async (t) => {
+  const objects = objectsOf();
+  const stamped = objects.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
+  const before = runningBefore(stamped);
+  const GIB = 2 ** 30;
+  const measured = rollRoom(stamped, [machineOf(64 * GIB) as V1Node], [], before);
+  const platform = platformRoom(stamped, [machineOf(64 * GIB) as V1Node], []);
+  assert.ok(measured && platform && measured.added > platform.added);
+  const setUp = (kube: FakeKube, memory: number) => {
+    kube.put("nodes", machineOf(memory));
+    for (const deployment of before) kube.put("deployments", labelled(deployment) as never);
+  };
+  const deployment = (kube: FakeKube, name: string) => kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined;
+  // Room for the platform's, its surge pods among it, and for no other's: the lake's intake rolled without one, as said.
+  const tight = await rig(t);
+  setUp(tight.kube, measured.added);
+  await tight.run(applyInstallation(objects, WAIT));
+  assert.deepEqual(deployment(tight.kube, "alasio-lake-intake")?.spec?.strategy, UNSURGED);
+  assert.ok(tight.progress.includes("rolling alasio/alasio-lake-intake without a surge pod, its old pod stopped before its new one is made, as the nodes have no room for both beside what the platform's pods ask"), tight.progress.join("\n"));
+  // Room for both: rolled as its manifest says.
+  const roomy = await rig(t);
+  setUp(roomy.kube, 64 * GIB);
+  await roomy.run(applyInstallation(objects, WAIT));
+  assert.equal(deployment(roomy.kube, "alasio-lake-intake")?.spec?.strategy, undefined);
+  // Room for what the platform asks more, but not for its surge pods beside: none of the platform's rolled, its timeout run out.
+  const short = await rig(t);
+  setUp(short.kube, platform.added);
+  await assert.rejects(short.run(applyInstallation(objects, WAIT)), /the platform's pods ask .* more memory than they hold/u);
+  assert.equal(short.kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/statefulsets/alasio-seaweedfs-master")), false);
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {
