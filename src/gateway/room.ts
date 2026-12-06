@@ -13,6 +13,14 @@
  *    Deployment's, of no claim, deleted only where another node has room for it as it asks, of
  *    its node selector, its affinity and its node's taints, so it is scheduled there at once.
  *
+ * A pool's pod or a component is deleted only where it says it may be, by MOVABLE_LABEL, which
+ * alasio up gives the pools' pods and the components cheap to make again, and none else: not
+ * the gateway's own replicas, whose relayed requests would be cut, nor main's database, whose
+ * every connection would be. The admission policy of what the gateway deletes holds it to the
+ * same (cli/src/manifests/admission.ts harnessPodPolicy). And of the gateway's replicas, the
+ * one that holds the Lease RoomOptions names alone makes room (../kube/leader.ts): two would
+ * each free for the same pod, and say each wait twice.
+ *
  * It never deletes a bound session's pod, a pod that runs turns, nor one of the platform's. A
  * pod whose node is cordoned or not Ready, not of its node selector or affinity, or of a taint
  * it does not tolerate, has nothing freed for it, as it would not be scheduled there; one
@@ -32,10 +40,13 @@ import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { STANDBY_LABEL } from "../kube/sandbox-shape.ts";
 import { withLogScope } from "../shared/log.ts";
-import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "./names.ts";
+import { FREED_ROOM_REASON, MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "./names.ts";
 
 /** How often the platform's pods waiting for room are looked at. */
 export const ROOM_MS = 10_000;
+
+/** How long the Lease of the replica that makes room holds after it renews it, each round: three rounds, so one slow round loses it to no other. */
+export const ROOM_LEASE_MS = 3 * ROOM_MS;
 
 /** How often the event of a pod that still waits, for the same reason, is said again, so it outlives the cluster's hour of events. */
 export const WAIT_EVENT_EVERY_MS = 10 * 60_000;
@@ -176,15 +187,19 @@ export type RoomPlan =
   | { readonly _tag: "Free"; readonly freed: readonly Freed[] }
   | { readonly _tag: "Waits"; readonly reason: string };
 
-/** Whether `pod` is one of the gateway's pools' that holds no session: a free pod, or a standby. */
+/** Whether `pod` says it may be deleted to make room, by MOVABLE_LABEL. */
+const saysMovable = (pod: V1Pod): boolean => pod.metadata?.labels?.[MOVABLE_LABEL] === "true";
+
+/** Whether `pod` is one of the gateway's pools' that holds no session and says it may be deleted to make room: a free pod, or a standby. */
 const freePoolPod = (pod: V1Pod, pools: ReadonlySet<string>): boolean => {
   const labels = pod.metadata?.labels ?? {};
-  return !holdsWork(pod) && pools.has(`${pod.metadata?.namespace}/${labels[POOL_LABEL]}`) && (labels[FREE_LABEL] === "true" || labels[STANDBY_LABEL] !== undefined);
+  return saysMovable(pod) && !holdsWork(pod) && pools.has(`${pod.metadata?.namespace}/${labels[POOL_LABEL]}`) &&
+    (labels[FREE_LABEL] === "true" || labels[STANDBY_LABEL] !== undefined);
 };
 
-/** Whether `pod` is a component of the floor that may run on another node: a Deployment's, in alasio's namespace, of no claim, and not the gateway's own. */
+/** Whether `pod` is a component of the floor that says it may move to another node: a Deployment's, in alasio's namespace, of no claim, and not the gateway's own. */
 const movable = (pod: V1Pod, view: RoomView): boolean =>
-  !holdsWork(pod) && pod.metadata?.namespace === view.namespace && pod.metadata.name !== view.own && pod.spec?.priorityClassName === view.floorClass &&
+  saysMovable(pod) && !holdsWork(pod) && pod.metadata?.namespace === view.namespace && pod.metadata.name !== view.own && pod.spec?.priorityClassName === view.floorClass &&
   (pod.metadata.ownerReferences ?? []).some(({ kind, controller }) => kind === "ReplicaSet" && controller === true) &&
   !(pod.spec.volumes ?? []).some(({ persistentVolumeClaim }) => persistentVolumeClaim !== undefined);
 
@@ -311,13 +326,18 @@ export interface FrozenSessions {
 
 export const NO_FROZEN_SESSIONS: FrozenSessions = { on: () => Effect.succeed([]), release: () => Effect.void };
 
-/** How the gateway makes room: as `RoomView` says, of the pools `pools` gives each round, the platform's class `platformClass`, and the sessions `frozen` gives. */
+/**
+ * How the gateway makes room: as `RoomView` says, of the pools `pools` gives each round, the
+ * platform's class `platformClass`, and the sessions `frozen` gives; and, each round, only
+ * where `leads` says this replica is the one that makes room (../kube/leader.ts).
+ */
 export interface RoomOptions {
   readonly namespace: string;
   readonly platformClass: string;
   readonly floorClass: string;
   readonly own: string | null;
   readonly pools: Effect.Effect<readonly Pool[]>;
+  readonly leads: Effect.Effect<boolean, KubeApiError, KubeClient>;
   readonly frozen?: FrozenSessions;
 }
 
@@ -377,6 +397,11 @@ export const makeRoomKeeper = (options: RoomOptions) => {
 
   const round: Effect.Effect<RoomRound, KubeApiError, KubeClient> = Effect.gen(function*() {
     const kube = yield* KubeClient;
+    // Another replica makes room: what this one said is forgotten, so it is said again once this one does.
+    if (!(yield* options.leads)) {
+      said.clear();
+      return new Map();
+    }
     const nodes = (yield* kube.list("v1", "Node", "", "")) as V1Node[];
     const pods = (yield* kube.list("v1", "Pod", "", "", "status.phase!=Succeeded,status.phase!=Failed")) as V1Pod[];
     const pools = new Set((yield* options.pools).map(({ namespace, name }) => `${namespace}/${name}`));

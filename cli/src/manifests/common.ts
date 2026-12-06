@@ -23,6 +23,7 @@ import type {
   V1VolumeMount,
 } from "@kubernetes/client-node";
 
+import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
 import { imageReference } from "../images.ts";
 import { VERSION } from "../release.ts";
 import type { InstallConfig, Scale } from "./config.ts";
@@ -140,6 +141,13 @@ export function labels(component: string): Labels {
     "app.kubernetes.io/component": component,
   };
 }
+
+/**
+ * The label of a pod the sandbox gateway may delete to make room for a platform's pod
+ * (src/gateway/room.ts): of a pool's pods, deleted while free or standing by, and of the
+ * components of the floor cheap to make again on another node, and of no other.
+ */
+export const MOVABLE: Labels = { [MOVABLE_LABEL]: "true" };
 
 /** The labels of a pod of the data stack (Neon, the object store, the lake), which its NetworkPolicy admits each other by. */
 export function stackLabels(component: string): Labels {

@@ -55,6 +55,14 @@ export function templateHash(template: object): string {
 export const FREED_ROOM_REASON = "FreedRoom";
 export const WAITS_FOR_ROOM_REASON = "WaitsForRoom";
 
+/**
+ * The label, "true", of the pods the gateway may delete to make room for a platform's pod
+ * (./room.ts), and of no other: its pools' pods, deleted while free or standing by, and the
+ * components of the floor that are cheap to make again on another node. Neither the gateway's
+ * own replicas nor main's database carry it.
+ */
+export const MOVABLE_LABEL = "alasio.dev/movable";
+
 /** Each sandbox pool's name, by its sessions' internet: every environment's the same, in its sessions' namespace. */
 export const POOLS = { none: "sandboxes-none", full: "sandboxes-full" } as const;
 
@@ -292,9 +300,10 @@ export const GatewayConfig = Schema.Struct({
   }),
   /**
    * The platform's pods the gateway makes room for on the node their claims hold them to
-   * (./room.ts): the namespace they and the floor's components run in, and the PriorityClasses
-   * of each, by their names.
+   * (./room.ts): the namespace they and the floor's components run in, the PriorityClasses
+   * of each, by their names, and the Lease there whose holder alone of the gateway's replicas
+   * makes room.
    */
-  room: Schema.Struct({ namespace: Schema.String, platformClass: Schema.String, floorClass: Schema.String }),
+  room: Schema.Struct({ namespace: Schema.String, platformClass: Schema.String, floorClass: Schema.String, lease: Schema.String }),
 });
 export type GatewayConfig = typeof GatewayConfig.Type;

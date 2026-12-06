@@ -9,17 +9,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { CoreV1Event, KubernetesObject, V1Node, V1Pod, V1PodSpec } from "@kubernetes/client-node";
-import { Effect, Layer, Logger } from "effect";
+import type { CoreV1Event, KubernetesObject, V1Deployment, V1Lease, V1Node, V1Pod, V1PodSpec } from "@kubernetes/client-node";
+import { Effect, Layer, Logger, Result } from "effect";
 
 import { describeRoomWaits } from "../cli/src/kube/room.ts";
+import { ROOM_LEASE } from "../cli/src/manifests/admission.ts";
+import { decodeInstallConfig, manifests, NOTHING_CARRIED } from "../cli/src/manifests/index.ts";
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../src/binder/names.ts";
-import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "../src/gateway/names.ts";
-import { type Freed, heldToNode, makeRoomKeeper, planRoom, type RoomPlan, type RoomView } from "../src/gateway/room.ts";
+import { FREED_ROOM_REASON, MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "../src/gateway/names.ts";
+import { type Freed, heldToNode, makeRoomKeeper, planRoom, ROOM_LEASE_MS, type RoomPlan, type RoomView } from "../src/gateway/room.ts";
 import { BUSY_LABEL } from "../src/kube/busy-label.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
+import { makeLeader } from "../src/kube/leader.ts";
 import { STANDBY_LABEL } from "../src/kube/sandbox-shape.ts";
 
+const MOVABLE = { [MOVABLE_LABEL]: "true" };
 const PLATFORM = "alasio-platform";
 const FLOOR = "alasio-floor";
 const TURN = "alasio-turn";
@@ -67,10 +71,11 @@ const podOf = (name: string, { namespace = "alasio", node, cpu = 0, memoryMi = 0
 });
 
 /** A free pod of the pool `pool` of the sessions' namespace, on `node`. */
-const freePod = (name: string, node: string, cpu: number, pool = "sandboxes-none") => podOf(name, { namespace: "alasio-sessions", node, cpu, labels: { [POOL_LABEL]: pool, [FREE_LABEL]: "true" }, priorityClassName: TURN, owner: "ReplicaSet" });
+const freePod = (name: string, node: string, cpu: number, pool = "sandboxes-none") =>
+  podOf(name, { namespace: "alasio-sessions", node, cpu, labels: { [POOL_LABEL]: pool, [FREE_LABEL]: "true", ...MOVABLE }, priorityClassName: TURN, owner: "ReplicaSet" });
 
-/** A component of the floor, of a Deployment, on `node`. */
-const component = (name: string, node: string, cpu: number, options: PodOptions = {}) => podOf(name, { node, cpu, priorityClassName: FLOOR, owner: "ReplicaSet", ...options });
+/** A component of the floor, of a Deployment, that says it may move, on `node`. */
+const component = (name: string, node: string, cpu: number, options: PodOptions = {}) => podOf(name, { node, cpu, priorityClassName: FLOOR, owner: "ReplicaSet", labels: MOVABLE, ...options });
 
 /** A platform's pod the scheduler found no room for, of a claim. */
 const waiting = (name: string, cpu: number, memoryMi = 0): V1Pod => {
@@ -87,8 +92,8 @@ test("the pools' free pods and standbys on the node are freed first, enough and 
   const base = podOf("base", { node: "node-1", cpu: 2500, priorityClassName: TURN });
   const older = freePod("free-older", "node-1", 500);
   const newer = freePod("free-newer", "node-1", 500);
-  const standby = podOf("standby", { namespace: "alasio-sessions", node: "node-1", cpu: 200, labels: { [POOL_LABEL]: "sandboxes-none", [STANDBY_LABEL]: "node-1" } });
-  const harness = podOf("harness-free", { node: "node-1", cpu: 100, labels: { [POOL_LABEL]: "harness-codex", [FREE_LABEL]: "true" }, owner: "ReplicaSet" });
+  const standby = podOf("standby", { namespace: "alasio-sessions", node: "node-1", cpu: 200, labels: { [POOL_LABEL]: "sandboxes-none", [STANDBY_LABEL]: "node-1", ...MOVABLE } });
+  const harness = podOf("harness-free", { node: "node-1", cpu: 100, labels: { [POOL_LABEL]: "harness-codex", [FREE_LABEL]: "true", ...MOVABLE }, owner: "ReplicaSet" });
   const pods = [base, older, newer, standby, harness];
   // 4000m less 3800m held: 200m. Asked 500m, it lacks 300m: one 500m pod, the newest of the two, and nothing more.
   assert.deepEqual(freedOf(planRoom(waiting("safekeeper", 500), "node-1", view([node], pods), [])), ["free:free-newer"]);
@@ -150,6 +155,49 @@ test("with two nodes, a component of the floor moves to the node with room for i
   const tolerating = pods.map((each) => ({ ...each, spec: { ...each.spec, nodeSelector: { pool: "big" }, tolerations: [{ key: "dedicated", operator: "Exists" }] } }) as V1Pod);
   const fitting = nodeOf("node-2", 4000, 16_384, { labels: { pool: "big" }, taints: [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }] });
   assert.deepEqual(freedOf(planRoom(pending, "node-1", view([one, fitting], tolerating), [])), ["component:collector->node-2"]);
+});
+
+test("a pool's pod or a component that does not say it may move, by its label, is never freed, however much it would free", () => {
+  const one = nodeOf("node-1", 2000);
+  const two = nodeOf("node-2", 4000);
+  const unlabelled = (pod: V1Pod): V1Pod => ({ ...pod, metadata: { ...pod.metadata, labels: Object.fromEntries(Object.entries(pod.metadata?.labels ?? {}).filter(([key]) => key !== MOVABLE_LABEL)) } });
+  const pods = [
+    unlabelled(freePod("free", "node-1", 1000)),
+    unlabelled(podOf("standby", { namespace: "alasio-sessions", node: "node-1", cpu: 1000, labels: { [POOL_LABEL]: "sandboxes-none", [STANDBY_LABEL]: "node-1" } })),
+    unlabelled(component("collector", "node-1", 1000)),
+    { ...component("grafana", "node-1", 1000), metadata: { ...component("grafana", "node-1", 1000).metadata, labels: { [MOVABLE_LABEL]: "false" } } } as V1Pod,
+  ];
+  const plan = planRoom(waiting("safekeeper", 800), "node-1", view([one, two], pods), []);
+  assert.equal(plan._tag === "Waits" && plan.reason, "alasio/safekeeper waits for room on node-1, lacking 2800m of CPU: no free pool pod, no frozen session, no component that can move");
+});
+
+test("of the floor's pods as alasio up renders them, another replica of the gateway and main's database never move, while Grafana does", () => {
+  const decoded = decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } } });
+  if (Result.isFailure(decoded)) throw new Error("the configuration does not decode");
+  const objects = manifests(decoded.success, { ...NOTHING_CARRIED, cpuBaseline: ["avx"] });
+  /** A pod of the Deployment `name`, as its ReplicaSet makes it on `node`, asking `cpu`. */
+  const rendered = (name: string, node: string, cpu: number): V1Pod => {
+    const deployment = objects.find((object) => object.kind === "Deployment" && object.metadata?.name === name) as V1Deployment | undefined;
+    assert.ok(deployment, `no Deployment ${name}`);
+    const template = structuredClone(deployment.spec?.template);
+    const pod = podOf(`${name}-5d4f8b7c9-abcde`, { node, cpu, owner: "ReplicaSet", labels: template?.metadata?.labels ?? {}, spec: { ...template?.spec, nodeName: node } });
+    return { ...pod, spec: { ...pod.spec, containers: [{ name: "main", resources: { requests: { cpu: `${cpu}m` } } }] } } as V1Pod;
+  };
+  const gateway = rendered("alasio-sandbox-gateway", "node-1", 1000);
+  const compute = rendered("alasio-neon-compute", "node-1", 1000);
+  const grafana = rendered("alasio-grafana", "node-1", 500);
+  // Each of the floor, of a Deployment and of no claim: what the policy alone once went by.
+  for (const pod of [gateway, compute, grafana]) {
+    assert.equal(pod.spec?.priorityClassName, FLOOR, pod.metadata?.name);
+    assert.ok(!(pod.spec?.volumes ?? []).some(({ persistentVolumeClaim }) => persistentVolumeClaim), pod.metadata?.name);
+  }
+  // 4000m less 2500m held: 1500m.
+  const nodes = [nodeOf("node-1", 4000), nodeOf("node-2", 8000)];
+  // The round of the gateway's other replica: neither it nor main's database is deleted, however much more they would free.
+  const plan = planRoom(waiting("safekeeper", 3000), "node-1", view(nodes, [gateway, compute, grafana], "alasio-sandbox-gateway-other"), []);
+  assert.equal(plan._tag === "Waits" && plan.reason, "alasio/safekeeper waits for room on node-1, lacking 1500m of CPU: no free pool pod, no frozen session, its 1 component that can move too few");
+  // Lacking what Grafana frees, Grafana alone moves.
+  assert.deepEqual(freedOf(planRoom(waiting("safekeeper", 2000), "node-1", view(nodes, [gateway, compute, grafana], "alasio-sandbox-gateway-other"), [])), ["component:alasio-grafana-5d4f8b7c9-abcde->node-2"]);
 });
 
 test("a component of the floor moves only of a Deployment, of no claim, not the gateway's own, and only where the free pods are not enough", () => {
@@ -215,19 +263,51 @@ test("nothing is freed for a pod on a node of a taint it does not tolerate, or n
   assert.equal(other._tag === "Waits" && other.reason, "alasio/safekeeper waits for its node node-1, which is not of its node selector");
 });
 
-/** The API server as the room keeper calls it: its nodes, pods, claims, volumes and events; what it deletes, and the events it is given. */
+/**
+ * The API server as the room keeper calls it: its nodes, pods, claims, volumes, Leases and
+ * events; what it is asked to list, what it deletes, and the events it is given. A Lease is
+ * written only of the version it is, as the API server writes one.
+ */
 function fakeKube(nodes: readonly V1Node[], pods: V1Pod[], objects: readonly KubernetesObject[]) {
-  const state = { pods, removed: [] as string[], events: new Map<string, CoreV1Event>() };
+  const state = { pods, listed: [] as string[], removed: [] as string[], events: new Map<string, CoreV1Event>() };
   const key = (kind: string, namespace: string, name: string) => `${kind}/${namespace}/${name}`;
   const stored = new Map(objects.map((object) => [key(object.kind ?? "", object.metadata?.namespace ?? "", object.metadata?.name ?? ""), object]));
+  let version = 100;
+  const conflict = () => Effect.fail(new KubeApiError({ status: 409, cause: new Error("conflict") }));
+  /** Whether `pod` is of `fieldSelector`, of the phases the keeper selects by. */
+  const selected = (pod: V1Pod, fieldSelector = "") =>
+    fieldSelector.split(",").filter(Boolean).every((term) => {
+      const [field, value] = term.split(/!?=/u);
+      const phase = field === "status.phase" ? pod.status?.phase : undefined;
+      return term.includes("!=") ? phase !== value : phase === value;
+    });
   const kube = KubeClient.of({
-    read: (_apiVersion, kind, namespace, name) => Effect.sync(() => (kind === "Event" ? state.events.get(name) ?? null : stored.get(key(kind, namespace, name)) ?? null)),
-    list: (_apiVersion, kind) => Effect.sync(() => (kind === "Node" ? structuredClone(nodes) : structuredClone(state.pods.filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed")))),
+    read: (_apiVersion, kind, namespace, name) => Effect.sync(() => structuredClone(kind === "Event" ? state.events.get(name) ?? null : stored.get(key(kind, namespace, name)) ?? null)),
+    list: (_apiVersion, kind, namespace, _labelSelector, fieldSelector) =>
+      Effect.sync(() => {
+        state.listed.push(`${kind} of ${namespace || "every namespace"}${fieldSelector ? ` where ${fieldSelector}` : ""}`);
+        return kind === "Node" ? structuredClone(nodes) : structuredClone(state.pods.filter((pod) => (!namespace || pod.metadata?.namespace === namespace) && selected(pod, fieldSelector)));
+      }),
     create: <T extends KubernetesObject>(object: T) =>
       Effect.suspend(() => {
+        if (object.kind === "Lease") {
+          const at = key("Lease", object.metadata?.namespace ?? "", object.metadata?.name ?? "");
+          if (stored.has(at)) return conflict();
+          const made = { ...structuredClone(object), metadata: { ...object.metadata, resourceVersion: String((version += 1)) } };
+          stored.set(at, made);
+          return Effect.succeed(made);
+        }
         if (state.events.has(object.metadata?.name ?? "")) return Effect.fail(new KubeApiError({ status: 409, cause: new Error("exists") }));
         state.events.set(object.metadata?.name ?? "", structuredClone(object) as unknown as CoreV1Event);
         return Effect.succeed(object);
+      }),
+    replace: <T extends KubernetesObject>(object: T) =>
+      Effect.suspend(() => {
+        const at = key(object.kind ?? "", object.metadata?.namespace ?? "", object.metadata?.name ?? "");
+        if (stored.get(at)?.metadata?.resourceVersion !== object.metadata?.resourceVersion) return conflict();
+        const written = { ...structuredClone(object), metadata: { ...object.metadata, resourceVersion: String((version += 1)) } };
+        stored.set(at, written);
+        return Effect.succeed(written);
       }),
     patch: (_apiVersion, _kind, _namespace, name, patch) =>
       Effect.sync(() => {
@@ -240,12 +320,11 @@ function fakeKube(nodes: readonly V1Node[], pods: V1Pod[], objects: readonly Kub
         state.removed.push(`${namespace}/${name}@${resourceVersion}`);
         state.pods = state.pods.map((pod) => (pod.metadata?.name === name ? { ...pod, metadata: { ...pod.metadata, deletionTimestamp: new Date() } } : pod));
       }),
-    replace: () => Effect.die("not asked"),
     patchPodStatus: () => Effect.die("not asked"),
     watch: () => Effect.die("not asked") as never,
     exec: () => Effect.die("not asked"),
   });
-  return { state, layer: Layer.succeed(KubeClient, kube) };
+  return { state, stored, layer: Layer.succeed(KubeClient, kube) };
 }
 
 /** The claim `data-<name>` of alasio's namespace, bound to a volume a node affinity holds to `node`, or to none where null. */
@@ -259,7 +338,16 @@ const claimOn = (name: string, node: string | null): KubernetesObject[] => [
   } as KubernetesObject,
 ];
 
-const keeper = () => makeRoomKeeper({ namespace: "alasio", platformClass: PLATFORM, floorClass: FLOOR, own: null, pools: Effect.succeed([{ namespace: "alasio-sessions", name: "sandboxes-none" }]) });
+/** The room keeper of the replica `identity`, which leads as it holds the room's Lease, by the clock `now`. */
+const keeper = ({ identity = "gateway-a", now = Date.now }: { readonly identity?: string; readonly now?: () => number } = {}) =>
+  makeRoomKeeper({
+    namespace: "alasio",
+    platformClass: PLATFORM,
+    floorClass: FLOOR,
+    own: identity,
+    pools: Effect.succeed([{ namespace: "alasio-sessions", name: "sandboxes-none" }]),
+    leads: makeLeader({ namespace: "alasio", name: ROOM_LEASE, identity, durationMs: ROOM_LEASE_MS, now }).leads,
+  });
 
 /** Runs `round` on `layer`, what it logs kept in `logged`. */
 const runRound = <A>(round: Effect.Effect<A, KubeApiError, KubeClient>, layer: Layer.Layer<KubeClient>, logged: string[]) =>
@@ -331,4 +419,41 @@ test("a round leaves a platform's pod its claims hold to no node, and a pod of n
   assert.equal(done.size, 0);
   assert.deepEqual(state.removed, []);
   assert.deepEqual(logged, []);
+});
+
+test("of two replicas, the one that holds the room's Lease alone makes room; the other lists nothing, deletes nothing and tells no pod, until the Lease lapses unrenewed", async () => {
+  const node = nodeOf("node-1", 2000);
+  const pending = waiting("safekeeper", 500);
+  const { state, stored, layer } = fakeKube([node], [podOf("base", { node: "node-1", cpu: 1000, priorityClassName: TURN }), freePod("free-a", "node-1", 500), freePod("free-b", "node-1", 500), pending], claimOn("safekeeper", "node-1"));
+  let now = Date.UTC(2026, 11, 6);
+  const clock = () => now;
+  const a = keeper({ identity: "gateway-a", now: clock });
+  const b = keeper({ identity: "gateway-b", now: clock });
+  const holder = () => (stored.get(`Lease/alasio/${ROOM_LEASE}`) as V1Lease | undefined)?.spec?.holderIdentity;
+  const logged: string[] = [];
+  // A takes the Lease and makes room; B, after it, does nothing at all.
+  assert.equal((await runRound(a.round, layer, logged)).size, 1);
+  assert.deepEqual(state.removed, ["alasio-sessions/free-b@7"]);
+  const listed = state.listed.length;
+  const events = state.events.size;
+  assert.equal((await runRound(b.round, layer, logged)).size, 0);
+  assert.equal(state.listed.length, listed);
+  assert.deepEqual(state.removed, ["alasio-sessions/free-b@7"]);
+  assert.equal(state.events.size, events);
+  assert.equal(holder(), "gateway-a");
+  // A renews it each round, so B never takes it, however long that goes on.
+  for (let round = 0; round < 6; round++) {
+    now += ROOM_LEASE_MS / 2;
+    await runRound(a.round, layer, logged);
+    assert.equal((await runRound(b.round, layer, logged)).size, 0);
+  }
+  assert.equal(state.listed.length > listed, true);
+  // A gone, its Lease unrenewed: B sees it unchanged for the Lease's duration, by its own clock, and takes it.
+  now += ROOM_LEASE_MS - 1;
+  assert.equal((await runRound(b.round, layer, logged)).size, 0);
+  const before = state.listed.length;
+  now += 1;
+  await runRound(b.round, layer, logged);
+  assert.ok(state.listed.length > before, "B, the leader now, looked");
+  assert.equal(holder(), "gateway-b");
 });

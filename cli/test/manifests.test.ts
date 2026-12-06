@@ -63,7 +63,7 @@ import { environmentAccess } from "../src/manifests/log.ts";
 import { carriedPools, recordedCpuBaseline, workspaceMountReady, workspaceMountScript } from "../src/manifests/sandbox-gateway.ts";
 import { STOP_GRACE_SECONDS } from "../../src/binder/names.ts";
 import { STOP_CALLS_MS, STOP_LINGER_MS } from "../../src/binder/server.ts";
-import { folderStateDir, POOLS, restorePodName, templateHash } from "../../src/gateway/names.ts";
+import { folderStateDir, MOVABLE_LABEL, POOLS, restorePodName, templateHash } from "../../src/gateway/names.ts";
 import { BAYMA_CONTAINER, SOCKET_PATH_MAX, standbyContainerSocket, standbySocket } from "../../src/kube/sandbox-shape.ts";
 import { hookOf, stateDirOf } from "../../src/gateway/snapshots.ts";
 import { VERSION } from "../src/release.ts";
@@ -3274,6 +3274,30 @@ function podSpecs(objects: readonly KubernetesObject[]): [string, V1PodSpec][] {
   ];
 }
 
+/** The names of the workloads of `objects` whose pods say the sandbox gateway may delete them to make room (src/gateway/room.ts). */
+function movable(objects: readonly KubernetesObject[]): string[] {
+  const workloads = [...all<V1Deployment>(objects, "Deployment"), ...all<V1StatefulSet>(objects, "StatefulSet"), ...all<V1DaemonSet>(objects, "DaemonSet"), ...all<V1Job>(objects, "Job")];
+  return workloads.filter(({ spec }) => spec?.template.metadata?.labels?.[MOVABLE_LABEL] === "true").map(({ metadata }) => metadata?.name ?? "").sort();
+}
+
+/** The workloads whose pods the sandbox gateway may delete to make room: its pools', and the floor's components cheap to make again. */
+const MOVABLE_WORKLOADS = [
+  "alasio-collector",
+  "alasio-collector-scraper",
+  "alasio-grafana",
+  "alasio-keda-admission-webhooks",
+  "alasio-lake-query",
+  "alasio-vpa-admission-controller",
+  "alasio-vpa-recommender",
+  "alasio-vpa-updater",
+  "harness-claude",
+  "harness-codex",
+  "harness-folder-claude",
+  "harness-folder-codex",
+  "sandboxes-full",
+  "sandboxes-none",
+];
+
 /** The platform's workloads: what holds alasio's state, and what the rest cannot run without a moment. */
 const PLATFORM = [
   "alasio-keda-metrics-apiserver",
@@ -3293,6 +3317,14 @@ const PLATFORM = [
 ];
 
 describe("scaling", () => {
+  test("lets the sandbox gateway move, to make room for a platform's pod, its pools' pods and the floor's components cheap to make again, by their label, and none else: never itself, nor main's database", () => {
+    const objects = install({ host: { enabled: true } });
+    assert.deepEqual(movable(objects), MOVABLE_WORKLOADS);
+    assert.ok(!movable(objects).includes("alasio-sandbox-gateway") && !movable(objects).includes("alasio-neon-compute"));
+    // A branch's pools' pods too; nothing else of a branch is in alasio's namespace.
+    assert.deepEqual(movable(branchObjects(configOf(), "try", BASELINE)), ["harness-claude", "harness-codex", "sandboxes-full", "sandboxes-none"]);
+  });
+
   test("runs every pod under a PriorityClass: the platform's above all, then the floor's and what runs turns, of one value, so neither takes the other's place; the headroom's first; the platform and the headroom preempting nothing", () => {
     const objects = install({ host: { enabled: true } });
     const classes = new Map(all<V1PriorityClass>(objects, "PriorityClass").map((each) => [each.metadata?.name ?? "", each]));
@@ -3349,7 +3381,7 @@ describe("scaling", () => {
   test("has the sandbox gateway make room for the platform's pods on the node their claims hold them to, told their class and the floor's, its own pod, and what it may read and delete for it", () => {
     const objects = install();
     const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}");
-    assert.deepEqual(config.room, { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" });
+    assert.deepEqual(config.room, { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor", lease: "alasio-sandbox-gateway-room" });
     assert.deepEqual(container(one<V1Deployment>(objects, "Deployment", "alasio-sandbox-gateway")).env?.find(({ name }) => name === "POD_NAME"), { name: "POD_NAME", valueFrom: { fieldRef: { fieldPath: "metadata.name" } } });
     const gatewayAccount = [{ kind: "ServiceAccount", name: "alasio-sandbox-gateway", namespace: "alasio" }];
     // The nodes and pods it weighs, listed; the volumes and claims that hold a pod to its node, read.
@@ -3364,6 +3396,9 @@ describe("scaling", () => {
       { apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get"] },
       { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
       { apiGroups: [""], resources: ["events"], verbs: ["get", "create", "patch"] },
+      // The Lease whose holder alone of its replicas makes room: made, then read and renewed by its name alone.
+      { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["create"] },
+      { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["get", "update"], resourceNames: ["alasio-sandbox-gateway-room"] },
     ]);
     for (const kind of ["RoleBinding", "ClusterRoleBinding"]) assert.deepEqual(one<V1RoleBinding>(objects, kind, "alasio-sandbox-gateway-room").subjects, gatewayAccount);
   });
@@ -4076,7 +4111,7 @@ describe("the sandbox service", () => {
         templates: Object.fromEntries((["none", "full"] as const).map((mode) => [mode, { current: JSON.parse(JSON.stringify(one<V1Deployment>(objects, "Deployment", `sandboxes-${mode}`).spec?.template)), previous: null }])),
       },
       // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
-      room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" },
+      room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor", lease: "alasio-sandbox-gateway-room" },
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

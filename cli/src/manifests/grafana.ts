@@ -32,6 +32,7 @@ import {
   helperResources,
   imagePullSecrets,
   labels,
+  MOVABLE,
   NAMESPACE,
   replicasOf,
   restrictedContainer,
@@ -109,7 +110,7 @@ export function grafanaObjects(config: InstallConfig): KubernetesObject[] {
       strategy: replicated(scaling) ? { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } } : { type: "Recreate" },
       selector: { matchLabels: selectorLabels("grafana") },
       template: {
-        metadata: { labels: labels("grafana") },
+        metadata: { labels: { ...labels("grafana"), ...MOVABLE } },
         spec: {
           automountServiceAccountToken: false,
           enableServiceLinks: false,
