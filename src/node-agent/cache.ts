@@ -58,7 +58,7 @@ export interface CacheOptions {
   readonly graceMs: number;
   /** The bytes free on the cache's disk, as statfs says unless told. */
   readonly free?: (root: string) => Promise<number>;
-  /** How a directory is moved, as rename moves it unless told: a test's, as of a directory that cannot be moved, as one that is a mount's. */
+  /** How a directory is moved, as rename moves it unless told: a test's, as of a directory that cannot be moved, as a mount point, or off its file system. */
   readonly move?: (from: string, to: string) => Promise<void>;
 }
 
@@ -76,6 +76,9 @@ const INSPECT_DIR = ".inspect";
  * with ".", as no workspace's environment's does.
  */
 const REMOVED_PREFIX = ".removed-";
+
+/** How many times a staging of pages metadata makes its directory again where a prune removed it first (stageParent). */
+const PRUNED_TRIES = 100;
 
 /** The directory of the pages metadata the cache keeps of images it does not hold whole, each in one named by its image's digest. */
 export const PARENTS_DIR = "parents";
@@ -296,7 +299,8 @@ export interface SnapshotCache {
   /**
    * Removes everything of the workspace, whatever writes in it meanwhile, which writes in a directory of it made anew: done
    * once its directory is moved aside, which is then removed, or left, said, to clean where it cannot be. One that cannot
-   * be moved, as a mount's cannot, is removed where it is, as the agent holds the workspace, nothing of its own writing in it.
+   * be moved, as a mount point, or a directory on a mount of its own, cannot, is removed where it is, as far as what
+   * writes in it meanwhile lets it be, its removal tried again: whole, or, a mount point, all it holds.
    */
   readonly clear: (environment: string, workspace: string) => Effect.Effect<void, CacheError>;
   /** Removes the workspace's directories that hold nothing, its images', its pages metadata's and its stamps', then its own, as a write discarded leaves them. */
@@ -483,7 +487,9 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk, mo
    * writes in the workspace by its paths meanwhile, as a fetch of its images writes as it downloads them, writes in a
    * directory made anew, and none in the one being removed, whose removal it would fail as a directory found not empty.
    * Once moved, the workspace is gone from the cache: what of it cannot be removed then is said, and left to clean. One
-   * that cannot be moved aside, as a mount's cannot be moved off its file system (EXDEV), is removed where it is.
+   * that cannot be moved aside is removed where it is, its removal tried again as what writes in it meanwhile makes it
+   * not empty: where its environment's directory is a mount of its own, which it cannot be moved off (EXDEV), whole; where
+   * it is a mount point itself, which cannot be moved (EBUSY), all it holds, the directory kept.
    */
   const removeWhole = (environment: string, workspace: string): Effect.Effect<void, CacheError> =>
     Effect.gen(function*() {
@@ -493,15 +499,21 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk, mo
         unlessGone(move(directory, aside)).then(
           (done) => (done === null ? "gone" : "moved"),
           (error: NodeJS.ErrnoException) => {
-            if (error.code === "EXDEV") return "unmovable";
+            if (error.code === "EXDEV" || error.code === "EBUSY") return error.code;
             throw error;
           },
         )
       );
       if (moved === "gone") return;
-      if (moved === "unmovable") return yield* attempt(() => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 }));
+      const removing = { recursive: true, force: true, maxRetries: 3, retryDelay: 10 } as const;
+      if (moved === "EXDEV") return yield* attempt(() => rm(directory, removing));
+      if (moved === "EBUSY") {
+        return yield* attempt(async () => {
+          for (const name of (await unlessGone(readdir(directory))) ?? []) await rm(join(directory, name), removing);
+        });
+      }
       // A write that found the directory by its path as it was moved may still land in it: removed again then, as it is gone from its path.
-      yield* attempt(() => rm(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 })).pipe(
+      yield* attempt(() => rm(aside, removing)).pipe(
         Effect.catch((error) => Effect.logWarning(`the node's cache could not remove what it moved aside of ${environment}/${workspace}, which it removes as the next agent starts: ${error.reason}`)),
       );
     });
@@ -536,9 +548,14 @@ export function makeSnapshotCache({ root, budget, graceMs, free = freeOnDisk, mo
       checked(environment, workspace, null, [digest]);
       const parents = join(workspaceDir(environment, workspace), PARENTS_DIR);
       return attempt(async () => {
-        await mkdir(parents, { recursive: true });
-        // Its name begins with ".", as what is half written does, so the next agent removes one a stopped agent left.
-        return await mkdtemp(join(parents, `${staged(digest)}-`));
+        // Made again where a prune of the workspace, as a discarded write leaves it, removed it as it held nothing yet,
+        // between its making and the staging's: once the staging is in it, it is no longer pruned.
+        for (let tries = 1; ; tries++) {
+          // Its name begins with ".", as what is half written does, so the next agent removes one a stopped agent left.
+          const made = (await unlessGone(mkdir(parents, { recursive: true }))) === null ? null : await unlessGone(mkdtemp(join(parents, `${staged(digest)}-`)));
+          if (made !== null) return made;
+          if (tries === PRUNED_TRIES) throw new Error(`${parents} was removed as often as it was made, ${PRUNED_TRIES} times`);
+        }
       });
     },
 

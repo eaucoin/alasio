@@ -116,7 +116,7 @@ import { NAME, SNAPSHOT_ID } from "../kube/sandbox-shape.ts";
 import { currentTraceparent, meter, withAlasioSpan, withWaitSpan } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
 import { CacheError, type CachedWorkspace, DIGEST, LAYERS_DIR, PAGE_BYTES, PAGES_FILE, PAGES_METADATA_FILE, type PagesMarks, type SnapshotCache, type StagedPages, type StampedImage } from "./cache.ts";
-import { type ClearsWatch, makeClears } from "./clears.ts";
+import { type Clears, type ClearsWatch, makeClears } from "./clears.ts";
 import type { GoferReads } from "./gofer-reads.ts";
 import { Restores } from "./guard.ts";
 import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
@@ -891,6 +891,8 @@ export interface NodeAgentOptions {
    * of that image before fetchLater has fetched it whole: no unless told.
    */
   readonly deltaAfterColdRestore?: boolean;
+  /** Where the agent counts its clears of the workspaces' caches for what watches them (./clears.ts): one of its own unless given, as a test's. */
+  readonly clears?: Clears;
   /**
    * How long, from as its upload begins, a release's upload may yield to the restores on its node that read their images,
    * in ms: RELEASE_YIELD_SECONDS unless told.
@@ -1431,7 +1433,7 @@ interface ParentImage {
 }
 
 /** The node agent of `options`, whose operations on a workspace run one at a time while the scope lasts. */
-export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
+export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, clears = makeClears(), releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
   /** How many calls of the cache's may have changed what it holds: what holdingsAfter waits on, and what holdings reads its listing as of. */
   const cacheChanges = yield* SubscriptionRef.make(0);
   const cache = telling(given, SubscriptionRef.update(cacheChanges, (count) => count + 1));
@@ -1573,12 +1575,6 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   const layerKey = (ref: WorkspaceRef, digest: string, path: string): string => `${prefixOf(ref)}/${LAYERS_DIR}/${digest}/${path}`;
   /** The object of the manifest of the workspace's snapshot `snapshot`. */
   const manifestKey = (ref: WorkspaceRef, snapshot: string): string => `${prefixOf(ref)}/${MANIFESTS_DIR}/${snapshot}.json`;
-
-  /**
-   * The agent's clears of the workspaces' caches (clearCache), counted for what watches one (./clears.ts): what a fetch of
-   * its images began before a clear is not kept after it.
-   */
-  const clears = makeClears();
 
   /** Clears the workspace's cache, counted so (clears). */
   const clearCache = (ref: WorkspaceRef): Effect.Effect<void, CacheError> =>
@@ -2825,8 +2821,12 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         yield* received(ref, manifest.snapshot, layer);
         yield* exclusive([ref], unlessCleared(ref, cleared, committed(ref, manifest.snapshot, layer), cache.unstage(ref.environment, ref.workspace, manifest.snapshot)));
       }).pipe(
-        Effect.onError(() =>
-          exclusive([ref], cache.unstage(ref.environment, ref.workspace, manifest.snapshot).pipe(Effect.andThen(cache.prune(ref.environment, ref.workspace)))).pipe(Effect.ignore)
+        // But where it is stopped, as the agent stops, which waits on no holder of the workspace then: the next agent's clean
+        // removes it.
+        Effect.onError((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : exclusive([ref], cache.unstage(ref.environment, ref.workspace, manifest.snapshot).pipe(Effect.andThen(cache.prune(ref.environment, ref.workspace)))).pipe(Effect.ignore)
         ),
       );
       yield* Effect.sync(() => fetches.add(1, { "alasio.node_agent.fetch.outcome": "fetched" }));
@@ -2903,6 +2903,8 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
                 // The other files the restore read of it, downloaded beside it: a layer's checkpoint state is not.
                 const read = filesRead(layer, index === 0);
                 const others = read.filter(({ path }) => path !== PAGES_FILE);
+                // No room made for what would not be kept, as fetchedWhole makes none.
+                if (cleared()) return yield* new ClearedMeanwhile();
                 yield* cache.room(bytesOf([{ ...layer, files: others }]), spared).pipe(Effect.flatMap(logEvicted));
                 yield* receivedInto(ref, pages.directory, layer, others);
                 // A pages copy is stamped as such only where it is the one moved in: one held already keeps its own stamp.
