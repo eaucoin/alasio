@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { canaryBroken, settledCounts, shapingBroken } from "../shaping.ts";
+import { canaryBroken, readPathOf, rulesDeleted, settledCounts, shapingBroken, tornDown } from "../shaping.ts";
 
 const counts = (sent: number, accepted: number, unshaped: number) => ({ sent, accepted, unshaped });
 const PROXIED = { emulated: true, byUrls: false };
@@ -78,4 +82,46 @@ test("a toxiproxy's connections sent and accepted are read at once: a connection
   const settled = await settledCounts(busy, 50, 5);
   assert.equal(settled.sent, settled.accepted);
   assert.ok(n > 1);
+});
+
+test("the restores of a release read the store by URLs only where the agents are told the first release that does, and it is at or past it", () => {
+  assert.equal(readPathOf("", "20261102.0-eaucoin.11"), "proxy");
+  assert.equal(readPathOf("20261102.0-eaucoin.11", "20261102.0-eaucoin.10"), "proxy");
+  assert.equal(readPathOf("20261102.0-eaucoin.11", "20261102.0-eaucoin.11"), "presigned");
+  assert.equal(readPathOf("20261102.0-eaucoin.11", "20261102.0-eaucoin.12"), "presigned");
+});
+
+test("the rules of a comment are deleted one by one until none is left, and the loop fails at once where a deletion does", () => {
+  const bin = mkdtempSync(join(tmpdir(), "bench-iptables-"));
+  try {
+    // An iptables that lists two rules of the comment and deletes them, or, where told, deletes none.
+    const rules = join(bin, "rules");
+    writeFileSync(rules, "2\n");
+    writeFileSync(join(bin, "iptables"), `#!/bin/sh
+n=$(cat "${rules}")
+case "$*" in
+  *" -L "*) i=1; while [ "$i" -le "$n" ]; do echo "$i ACCEPT tcp -- 0.0.0.0/0 0.0.0.0/0 /* bench-x */"; i=$((i + 1)); done ;;
+  *" -D "*) [ -e "${bin}/refuse" ] && exit 1; echo $((n - 1)) > "${rules}" ;;
+esac
+`, { mode: 0o755 });
+    const run = () => spawnSync("sh", ["-c", rulesDeleted("mangle", "POSTROUTING", "bench-x")], { env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}` }, timeout: 5000 });
+    const deleted = run();
+    assert.deepEqual([deleted.status, readFileSync(rules, "utf8")], [0, "0\n"]);
+    writeFileSync(rules, "1\n");
+    writeFileSync(join(bin, "refuse"), "");
+    const refused = run();
+    assert.equal(refused.error, undefined, "the loop did not end");
+    assert.equal(refused.status, 1);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("what shaped the store is taken off after the teardown whatever came of it", async () => {
+  const done: string[] = [];
+  await assert.rejects(tornDown(async () => {
+    done.push("teardown");
+    throw new Error("the teardown failed");
+  }, async () => void done.push("unshaped")), /the teardown failed/u);
+  assert.deepEqual(done, ["teardown", "unshaped"]);
 });

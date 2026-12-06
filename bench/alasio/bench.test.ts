@@ -52,7 +52,7 @@ import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwo
 import { emit, emitSpans, type Phase, type Result, shapingExpected, store } from "./results.ts";
 import { type Client, probeExecMs, type Probed, restore, restoreBefore, restoreOutcome, restoreSpanMetrics } from "./restore.ts";
 import { saveLogged } from "./runsc-log.ts";
-import { shapingBroken } from "./shaping.ts";
+import { shapingBroken, tornDown } from "./shaping.ts";
 import { awaitSpans, hasSpan, liveDurableMs, releaseDurableMs } from "./spans.ts";
 import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT } from "./settings.ts";
 import { storeMeasures } from "./store.ts";
@@ -378,11 +378,9 @@ before(async () => {
   }
 }, { timeout: 150 * 60_000 });
 
-after(async () => {
-  await tearDown();
-  // What shaped and counted the store beside alasio, which a host reused would keep otherwise.
-  await unshapeNodes();
-}, { timeout: 30 * 60_000 });
+// What shaped and counted the store beside alasio taken off after it, whatever came of its teardown, as a host reused would
+// keep it otherwise.
+after(() => tornDown(tearDown, unshapeNodes), { timeout: 30 * 60_000 });
 
 test(`alasio's sessions saved and restored, ${RUNS} runs of ${CASES.length} cases, through ${PROFILE}, ${VARIANT}`, { timeout: 330 * 60_000 }, async () => {
   if (MODE === "store") return await storeMeasures();
