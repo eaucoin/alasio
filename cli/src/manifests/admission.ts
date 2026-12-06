@@ -935,17 +935,17 @@ const POD_STATUS_FIELDS = [
  * What `account`, the sandbox gateway's, may change of a pod's status, as it lets a pool's pod
  * be ready by its readiness gates' conditions: a restore's once its node's agent resumed its
  * sandbox (src/gateway/snapshots.ts), and any once its bind found it accepting
- * (src/binder/binder.ts). The RESUMED_CONDITION or SERVING_CONDITION of a pool's pod in
- * `namespace` that is gated on it, set true, and nothing else, its addresses above all, which
- * network policies are programmed from. RBAC lets it patch the status of any pod of the
- * namespace, whole.
+ * (src/binder/binder.ts). The RESUMED_CONDITION or SERVING_CONDITION of a pool's pod that is
+ * gated on it, set true, and nothing else, its addresses above all, which network policies are
+ * programmed from. RBAC lets it patch the status of any pod, whole, of the sessions namespaces
+ * of its environments, main's and each branch's, whose pools' pods it binds alike.
  */
-export function readinessConditionsPolicy(name: string, account: string, namespace: string): KubernetesObject[] {
+export function readinessConditionsPolicy(name: string, account: string): KubernetesObject[] {
   const gates = `[${JSON.stringify(RESUMED_CONDITION)}, ${JSON.stringify(SERVING_CONDITION)}]`;
   const others = (object: string) => `${object}.status.?conditions.orValue([]).filter(condition, !(condition.type in ${gates}))`;
   return admissionPolicy(name, [{ apiGroups: [""], resources: ["pods/status"], operations: ["UPDATE"] }], `request.userInfo.username == "${account}"`, [
     {
-      expression: `request.namespace == ${JSON.stringify(namespace)} && ${JSON.stringify(POOL_LABEL)} in object.metadata.?labels.orValue({}) && ` +
+      expression: `${JSON.stringify(POOL_LABEL)} in object.metadata.?labels.orValue({}) && ` +
         `object.status.?conditions.orValue([]).all(condition, !(condition.type in ${gates}) || ` +
         `object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))`,
       message: "the sandbox gateway sets the status of no pod but its pools', and of a condition none but those its readiness gates name",

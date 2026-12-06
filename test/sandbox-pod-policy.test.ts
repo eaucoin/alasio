@@ -80,9 +80,9 @@ const askedAs = (user: string, method: string, path: string, type: string, body:
 /** Whether the API server makes `pod` asked by `user`: its name, or why not. */
 const madeAs = (user: string, pod: V1Pod) => askedAs(user, "POST", `/api/v1/namespaces/${pod.metadata?.namespace}/pods`, "application/json", pod);
 
-/** Whether the API server takes `patch` of the status of the pod `name` of the sessions' namespace, a strategic merge patch as the gateway's, asked by `user`. */
-const statusPatchedAs = (user: string, name: string, patch: unknown) =>
-  askedAs(user, "PATCH", `/api/v1/namespaces/${SESSIONS}/pods/${name}/status`, "application/strategic-merge-patch+json", patch);
+/** Whether the API server takes `patch` of the status of the pod `name` of `namespace`, the sessions' unless said, a strategic merge patch as the gateway's, asked by `user`. */
+const statusPatchedAs = (user: string, name: string, patch: unknown, namespace = SESSIONS) =>
+  askedAs(user, "PATCH", `/api/v1/namespaces/${namespace}/pods/${name}/status`, "application/strategic-merge-patch+json", patch);
 
 before(async () => {
   const started = await startKubeApiServer();
@@ -325,6 +325,21 @@ test("the sandbox gateway sets a pool's pod's serving condition true, a restore'
     "its serving condition false": condition("alasio.dev/serving", "False"),
   };
   for (const [what, patch] of Object.entries(changes)) assert.ok(refused(await statusPatchedAs(GATEWAY_USER, restore.name, patch)), what);
+  // Of a branch's pool's pod alike, in the branch's own sessions namespace, whose pools the gateway binds as main's.
+  const branch = "alasio-branch-try-sessions";
+  // What the gateway may do there, as alasio up gives it in a branch's sessions namespace as in main's.
+  await withKube((kube) =>
+    Effect.gen(function*() {
+      yield* kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: branch } });
+      for (const object of objects.filter(({ kind, metadata }) => (kind === "Role" || kind === "RoleBinding") && metadata?.name === "alasio-sandbox-gateway" && metadata.namespace === SESSIONS)) {
+        yield* kube.create({ ...structuredClone(object), metadata: { ...object.metadata, namespace: branch } });
+      }
+    })
+  );
+  const branched = await made(poolPod((pod) => void (pod.metadata["namespace"] = branch)));
+  assert.ok("name" in branched, JSON.stringify(branched));
+  const branchServing = await statusPatchedAs(GATEWAY_USER, branched.name, condition("alasio.dev/serving"), branch);
+  assert.ok("name" in branchServing, `a branch's pool's pod: ${JSON.stringify(branchServing)}`);
   // Of a free pod, gated on serving alone, not the resumed condition, nor its serving one false.
   assert.ok(refused(await statusPatchedAs(GATEWAY_USER, free.name, condition("alasio.dev/resumed"))), "a free pod resumed");
   assert.ok(refused(await statusPatchedAs(GATEWAY_USER, free.name, condition("alasio.dev/serving", "False"))), "a free pod not serving");
