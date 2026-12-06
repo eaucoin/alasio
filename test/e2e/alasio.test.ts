@@ -3164,8 +3164,6 @@ if (inShard("tiers")) {
         leaseReadMs: medianOf(binds.map((line) => number(line, /its Lease read in (\d+) ms/u))),
         podReadMs: medianOf(binds.map((line) => number(line, /its pod in (\d+) ms/u))),
         agentCallMs: medianOf(binds.map((line) => number(line, / thawed in (\d+) ms/u))),
-        leaseMarkMs: medianOf(binds.map((line) => number(line, /marked running in (\d+) ms/u))),
-        secondThawMs: medianOf(binds.map((line) => number(line, /thawed again in (\d+) ms/u))),
         agentThawMs: medianOf(real.map((line) => number(line, /, (\d+) ms in all/u))),
         agentResumesMs: medianOf(real.map((line) => number(line, /resumed in (\d+) ms/u))),
         agentEventsSubscribeMs: medianOf(real.map((line) => number(line, /subscribed to in (\d+) ms/u))),

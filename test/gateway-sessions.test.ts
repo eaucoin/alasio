@@ -498,19 +498,19 @@ test("where idle sessions are frozen, one idle for its wait whose save as it idl
     await pause(150);
     assert.deepEqual(await sweep(), []);
     assert.equal(stand.asked.length, asked);
-    // Bound again: thawed before it serves, its Lease running again, then thawed once more.
+    // Bound again: thawed before it serves, its Lease running again; thawed once, as this gateway froze it.
     assert.deepEqual(await Effect.runPromise(binder.bind(placement.pool, key, placement)), bound);
-    assert.deepEqual(recorded.asked.slice(1), [`thaw node-a ${env.namespace}/${bound.pod}`, `thaw node-a ${env.namespace}/${bound.pod}`]);
+    assert.deepEqual(recorded.asked.slice(1), [`thaw node-a ${env.namespace}/${bound.pod}`]);
     assert.equal((await run(readLease(env.none, key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
     // Idle again, as it is next asked: frozen again; then, past its time frozen since its last request, released, thawed
     // before its save.
     await pause(1_600);
     assert.deepEqual(await sweep(), []);
-    assert.equal(recorded.asked[3], `freeze node-a ${env.namespace}/${bound.pod}`);
+    assert.equal(recorded.asked[2], `freeze node-a ${env.namespace}/${bound.pod}`);
     await pause(150);
     assert.deepEqual(await sweep(), [key]);
     await letGo(env.none, key);
-    assert.deepEqual(recorded.asked.slice(4, 6), [`thaw node-a ${env.namespace}/${bound.pod}`, `checkpoint node-a ${bound.pod}`]);
+    assert.deepEqual(recorded.asked.slice(3, 5), [`thaw node-a ${env.namespace}/${bound.pod}`, `checkpoint node-a ${bound.pod}`]);
   } finally {
     stand.close();
   }

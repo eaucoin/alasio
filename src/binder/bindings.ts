@@ -211,11 +211,24 @@ export type Tier = "T0" | "T1";
 /** Whether the binding `lease` is frozen, as its tier says. */
 export const frozen = (lease: BindingLease): boolean => lease.metadata?.annotations?.[TIER_ANNOTATION] === "T1";
 
-/** Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version: the Lease, or null where it changed meanwhile. */
-export const markTier = Effect.fnUntraced(function*(lease: BindingLease, tier: Tier): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
+/**
+ * The annotation of a frozen binding's Lease that says which freeze froze it: the replica of the gateway's binder that froze it
+ * (Binder's `replica`), and when, `<replica>:<ms>`; none where none says. A freeze's own, so a bind that thaws its pod tells a
+ * Lease marked again for another freeze from the same one only stamped since, and its own replica's freezes from another's.
+ */
+export const FROZEN_BY_ANNOTATION = "alasio.dev/frozen-by";
+
+/**
+ * Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version, with `annotations` beside,
+ * each one given undefined removed: the Lease, or null where it changed meanwhile.
+ */
+export const markTier = Effect.fnUntraced(function*(lease: BindingLease, tier: Tier, annotations: Readonly<Record<string, string | undefined>> = {}): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
+  // Running, it names no freeze.
+  const merged: Record<string, string | undefined> = { ...lease.metadata?.annotations, ...(tier === "T0" ? { [FROZEN_BY_ANNOTATION]: undefined } : {}), ...annotations, [TIER_ANNOTATION]: tier };
+  const written = Object.fromEntries(Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== undefined));
   // Of a Lease as a list gives it too, which says no kind.
-  return yield* kube.replace({ ...lease, apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { ...lease.metadata, annotations: { ...lease.metadata?.annotations, [TIER_ANNOTATION]: tier } } }).pipe(
+  return yield* kube.replace({ ...lease, apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { ...lease.metadata, annotations: written } }).pipe(
     Effect.catchIf((error) => hasStatus(409)(error) || hasStatus(404)(error), () => Effect.succeed(null)),
   );
 });

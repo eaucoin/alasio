@@ -29,7 +29,7 @@ function traceRequest(): Buffer {
 test("the receiver takes an instance's telemetry with its binding's token while its binding is held, stamped with its workspace, and asks again while the bindings are not known", async () => {
   const bindings = new Map<string, Held>([["held-uid", "held"], ["gone-uid", "gone"], ["unknown-uid", "unknown"]]);
   // The bindings of main's sessions' namespace, and of the folder namespace; another is of no environment's.
-  const live = Layer.succeed(LiveBindings, LiveBindings.of({ holds: (_key, binding, namespace) => Effect.succeed(namespace.endsWith("sessions") || namespace === "alasio-host" ? (bindings.get(binding) ?? "gone") : "gone") }));
+  const live = Layer.succeed(LiveBindings, LiveBindings.of({ holds: (_key, binding, namespace) => Effect.succeed(namespace.endsWith("sessions") || namespace === "alasio-host" ? (bindings.get(binding) ?? "gone") : "gone"), boundOf: () => Effect.succeed(null) }));
   const exported: Buffer[] = [];
   const forwarder = {
     protocols: { traces: "http/protobuf" },
@@ -93,7 +93,7 @@ test("a bound pod's bayma is told to export each signal the gateway exports, in 
 });
 
 test("a session's rate is its own in each environment, as a branch's fork of main's session keeps its volume id", async () => {
-  const live = Layer.succeed(LiveBindings, LiveBindings.of({ holds: () => Effect.succeed("held") }));
+  const live = Layer.succeed(LiveBindings, LiveBindings.of({ holds: () => Effect.succeed("held"), boundOf: () => Effect.succeed(null) }));
   const forwarder = { protocols: { traces: "http/protobuf" }, export: async (): Promise<ForwardResult> => ({ ok: true }) };
   const authenticate = authenticateBinding(bindingKey, (volumeId) => Effect.succeed(sessionResource(volumeId, null, {})));
   const body = traceRequest();

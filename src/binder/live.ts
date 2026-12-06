@@ -19,9 +19,11 @@
  * frozen, as its Lease's tier says (./bindings.ts frozen), is held, but frozen: its token works
  * as a held one's, and a route to its pod is not taken until it is thawed.
  */
-import { Clock, Context, Effect, FiberMap, Layer, Schedule, Stream } from "effect";
+import type { V1Pod } from "@kubernetes/client-node";
+import { Clock, Context, Effect, Exit, FiberMap, Layer, Schedule, Scope, Stream } from "effect";
 
 import { hasStatus, INITIAL_EVENTS_END, KubeClient, WATCH_SILENCE_MS } from "../kube/client.ts";
+import { type Watched, watchedList } from "../kube/watched.ts";
 import { type BindingLease, frozen } from "./bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION } from "./names.ts";
 
@@ -37,10 +39,17 @@ const REFRESH_MS = 30_000;
  */
 const KNOWN_FOR_MS = WATCH_SILENCE_MS;
 
-/** A namespace's bindings, by their Leases' uids: each one's key, and whether it is frozen; as of when its watch last heard of them. */
+/** A namespace's bindings, by their Leases' uids: each one's key, whether it is frozen, and its Lease; as of when its watch last heard of them. */
 interface Known {
-  readonly bindings: Map<string, { readonly key: string; readonly frozen: boolean }>;
+  readonly bindings: Map<string, Binding>;
   heard: number;
+}
+
+/** A binding, as its Lease is watched. */
+interface Binding {
+  readonly key: string;
+  readonly frozen: boolean;
+  readonly lease: BindingLease;
 }
 
 /** Whether a binding is held now: held, and running or frozen; gone, as its namespace's watch says; or not known, its watch not caught up. */
@@ -59,6 +68,11 @@ export class LiveBindings extends Context.Service<LiveBindings, {
    * made then may not have been heard of yet.
    */
   readonly holds: (key: string, binding: string, namespace: string, since?: number) => Effect.Effect<Held>;
+  /**
+   * The binding of `key` in `namespace` as the watches say it now, of its Lease and of its bound pods: its Lease and its pod;
+   * null where either cannot say, or says none. What a bind of one frozen thaws it by, reading neither of the API server.
+   */
+  readonly boundOf: (key: string, namespace: string) => Effect.Effect<{ readonly lease: BindingLease; readonly pod: V1Pod } | null>;
 }>()("alasio/binder/LiveBindings") {
   /** On the KubeClient, the bindings of `namespaces`, each watched as the module says, for as long as the layer lives. */
   static readonly layer = (
@@ -80,7 +94,7 @@ export class LiveBindings extends Context.Service<LiveBindings, {
           const once = Effect.suspend(() => {
             const listing = from === undefined;
             // Where a list is under way, the bindings it sends, said once it has sent them all; the bindings known, where it is watched again from `from`.
-            const bindings = listing ? new Map<string, { readonly key: string; readonly frozen: boolean }>() : live.get(namespace)?.bindings ?? new Map<string, { readonly key: string; readonly frozen: boolean }>();
+            const bindings = listing ? new Map<string, Binding>() : live.get(namespace)?.bindings ?? new Map<string, Binding>();
             let caughtUp = !listing;
             return kube.watch("coordination.k8s.io/v1", "leases", namespace, BINDING_LABEL, from).pipe(
               Stream.runForEach(({ type, object }) =>
@@ -97,7 +111,7 @@ export class LiveBindings extends Context.Service<LiveBindings, {
                     const uid = metadata?.uid ?? "";
                     const key = metadata?.annotations?.[KEY_ANNOTATION];
                     if (type === "DELETED" || !key || !spec?.holderIdentity) bindings.delete(uid);
-                    else bindings.set(uid, { key, frozen: frozen(lease) });
+                    else bindings.set(uid, { key, frozen: frozen(lease), lease });
                   }
                   if (!caughtUp) return;
                   from = metadata?.resourceVersion ?? from;
@@ -113,21 +127,42 @@ export class LiveBindings extends Context.Service<LiveBindings, {
           return Effect.forever(once).pipe(Effect.ensuring(Effect.sync(() => void live.delete(namespace))));
         };
 
-        /** Watches `namespace`, unless it is watched. */
+        // Each namespace's bound pods, as a watch of its own keeps them, in a scope of its own.
+        const layerScope = yield* Effect.scope;
+        const pods = new Map<string, { readonly scope: Scope.Closeable; readonly watched: Watched<V1Pod> }>();
+        /** Watches `namespace`'s bindings, unless it is watched. */
         const watch = (namespace: string) =>
           Effect.suspend(() => {
             if (watched.has(namespace)) return Effect.void;
             watched.add(namespace);
             return Effect.asVoid(FiberMap.run(watches, namespace, watchAlways(namespace), { onlyIfMissing: true }));
           });
+        /** `namespace`'s bound pods, as a watch of them keeps them, started as they are first asked of, while its bindings are watched. */
+        const podsOf = (namespace: string): Effect.Effect<Watched<V1Pod> | null> =>
+          Effect.gen(function*() {
+            const known = pods.get(namespace);
+            if (known) return known.watched;
+            if (!watched.has(namespace)) return null;
+            const scope = yield* Scope.fork(layerScope);
+            const started = yield* watchedList<V1Pod>(kube, { apiVersion: "v1", plural: "pods", namespace, labelSelector: BINDING_LABEL, knownForMs }).pipe(Scope.provide(scope));
+            pods.set(namespace, { scope, watched: started });
+            return started;
+          });
+        /** Ends the watches of `namespace`. */
+        const unwatch = (namespace: string) =>
+          Effect.gen(function*() {
+            watched.delete(namespace);
+            yield* FiberMap.remove(watches, namespace);
+            const ofPods = pods.get(namespace);
+            pods.delete(namespace);
+            if (ofPods) yield* Scope.close(ofPods.scope, Exit.void);
+          });
 
         /** Watches each namespace there is now, and ends the watch of each gone. */
         const refresh = Effect.gen(function*() {
           const current = new Set(yield* namespaces.current);
           for (const namespace of [...watched]) {
-            if (current.has(namespace)) continue;
-            watched.delete(namespace);
-            yield* FiberMap.remove(watches, namespace);
+            if (!current.has(namespace)) yield* unwatch(namespace);
           }
           yield* Effect.forEach(current, watch, { discard: true });
         });
@@ -146,6 +181,16 @@ export class LiveBindings extends Context.Service<LiveBindings, {
               const held = known.bindings.get(binding);
               if (held?.key === key) return held.frozen ? "frozen" : "held";
               return since !== undefined && known.heard < since ? "unknown" : "gone";
+            }),
+          boundOf: (key, namespace) =>
+            Effect.gen(function*() {
+              const known = live.get(namespace);
+              if (!known || (yield* Clock.currentTimeMillis) - known.heard >= knownForMs) return null;
+              const held = [...known.bindings.values()].find((binding) => binding.key === key);
+              const holder = held?.lease.spec?.holderIdentity;
+              const ofPods = yield* podsOf(namespace);
+              const pod = holder && ofPods ? yield* ofPods.named(holder) : null;
+              return held && pod ? { lease: held.lease, pod } : null;
             }),
         });
       }),
