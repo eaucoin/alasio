@@ -271,7 +271,7 @@ test("a bind that thaws a frozen pod serves it as it read it before the thaw, Re
   const { heldAt: _again, ...bound } = await bindIn(layer, (each) => each.bind(of, key, { thaw }).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(Arr.ensure(message).join(" ")))]))));
   assert.deepEqual(bound, first);
   assert.equal(thaws, 2);
-  assert.ok(logged.some((line) => new RegExp(`^thawed ${key}'s pod ${first.pod} for a bind in \\d+ ms: thawed in \\d+ ms, its Lease marked running in \\d+ ms, thawed again in \\d+ ms$`, "u").test(line)), logged.join("\n"));
+  assert.ok(logged.some((line) => new RegExp(`^thawed ${key}'s pod ${first.pod} for a bind in \\d+ ms: its Lease read in \\d+ ms, its pod in \\d+ ms, thawed in \\d+ ms, its Lease marked running in \\d+ ms, thawed again in \\d+ ms$`, "u").test(line)), logged.join("\n"));
 });
 
 test("a key bound to a pod that ended, as kubelet's eviction ends one frozen, is neither thawed nor waited on to serve: its bind waits for the binding's release, then binds anew", async () => {

@@ -50,20 +50,25 @@ import { GVISOR_RELEASE_ANNOTATION, GVISOR_RUNTIME_CLASS_LABELS, SANDBOX_IMAGE }
 import { describeNodeStep, gvisorReleases, NODE_PINS } from "../../cli/src/cluster/node.ts";
 import {
   ATTACH_ROOT,
+  CONTAINERD,
+  GVISOR_RELEASES,
   goferOf,
   gvisorDirectory,
+  gvisorHandler,
   gvisorRuntimeClass,
   LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
   LOADING_SAVE_TEST_TIMINGS_VARIABLE,
   NODE_AGENT_PORT,
   NODE_AGENT_TOKEN_VARIABLE,
   restoresIntoStandby,
+  RUNSC_ROOT,
   SAVE_HOOK_SECONDS,
   SNAPSHOT_CACHE_DIR,
   STORE_PROXY_PORT,
   UNSYNCED_DOWNLOAD_BYTES,
   WORKSPACES_ROOT,
 } from "../../src/node-agent/names.ts";
+import { runscFlags } from "../../src/node-agent/runsc.ts";
 import { RESEND_WITHIN_MS } from "../../src/node-agent/s3.ts";
 import type { NetMode } from "../../src/sandbox/index.ts";
 import { BACKGROUND_REPORT, ANSWER as CLAUDE_ANSWER } from "./claude-stand-in.ts";
@@ -3088,6 +3093,84 @@ if (inShard("tiers")) {
       assert.equal((await kube.get(lease))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
       t.diagnostic(`thawed through containerd's task API in ${thawed.ms} ms, as its agent answered it; the exec after its freeze answered in ${answeredMs} ms`);
       assert.equal((await gatewayCall(token, "POST", "/release")).status, 204);
+    });
+
+    test("a thaw on a request's path, timed step by step: the gateway's look at the binding, its Lease's mark and its calls of the node's agent, containerd's resumes and runsc's own, and the request's way through the front to bayma", async (t) => {
+      const other = await newSession("none");
+      const otherKey = sessionKey(other);
+      const pod = await sessionPod(other);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      const lease = ref("Lease", leaseName(otherKey), SESSIONS);
+      const status = async () => {
+        const answered = await gatewayCall(await mainToken(other), "GET", "/status");
+        assert.equal(answered.status, 200, answered.said);
+        return answered.ms;
+      };
+      /** Frozen as the gateway freezes an idle session: its Lease marked, heard, then its pause by its agent. */
+      const freeze = async () => {
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+        await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(await mainToken(other), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+        assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
+      };
+      // A running session's request, its pod bound: through the front, its proxy and bayma's answer.
+      const running: number[] = [];
+      for (let n = 0; n < 10; n += 1) running.push(await status());
+      // SAMPLES thaws, each by a request a few seconds into its freeze, as the hold's.
+      const SAMPLES = 10;
+      const requests: number[] = [];
+      for (let n = 0; n < SAMPLES; n += 1) {
+        await freeze();
+        await sleep(3_000);
+        requests.push(await status());
+      }
+      const number = (line: string, label: RegExp) => Number(label.exec(line)?.[1] ?? Number.NaN);
+      const binds = (await gatewayLogs()).filter((line) => line.includes(`thawed ${otherKey}'s pod ${name} for a bind in `)).slice(-SAMPLES);
+      const agentPod = (await nodeAgents()).get(node) ?? "";
+      const thaws = (await kube.logs(NAMESPACE, agentPod, "node-agent")).split("\n").filter((line) => line.includes(`thawed ${SESSIONS}/${name}, frozen `)).slice(-2 * SAMPLES);
+      // Each bind's thaws are two, its second finding nothing frozen; the first of each pair is its real one.
+      const real = thaws.filter((line) => !/: 0 task\(s\) resumed/u.test(line));
+      // runsc's own resume, with no containerd and no shim before it: frozen by the agent, then resumed by the node's runsc as
+      // its shim runs it, each container timed; then thawed by a request, whose resumes containerd refuses, runsc holding them
+      // running already.
+      const release = gvisorReleases(NODE_PINS).find((pinned) => gvisorRuntimeClass(pinned) === pod.spec?.runtimeClassName);
+      assert.ok(release, `${name} runs under ${pod.spec?.runtimeClassName}, of no release kept`);
+      const flags = runscFlags(await onNode(node, `cat ${CONTAINERD}/${gvisorHandler(release)}.toml`)).join(" ");
+      const ids = (await onNode(node, `k3s crictl ps --pod $(k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet) --quiet`)).trim().split("\n").filter(Boolean);
+      const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet`)).trim();
+      const runscMs: number[][] = [];
+      for (let n = 0; n < 5; n += 1) {
+        await freeze();
+        await sleep(1_000);
+        const said = await onNode(node, [sandbox, ...ids].map((id) => `s=$(date +%s%N); ${GVISOR_RELEASES}/${release}/runsc --root=${RUNSC_ROOT} ${flags} resume ${id} >/dev/null 2>&1; echo "$? $(( ($(date +%s%N) - s) / 1000000 ))"`).join("; "));
+        runscMs.push(said.trim().split("\n").map((line) => Number(line.split(" ")[1])));
+        await status();
+      }
+      const medianOf = (values: readonly number[]) => median(values.filter((value) => Number.isFinite(value)));
+      const breakdown = {
+        samples: SAMPLES,
+        runningRequestMs: medianOf(running),
+        thawedRequestMs: medianOf(requests),
+        addedMs: medianOf(requests) - medianOf(running),
+        bindMs: medianOf(binds.map((line) => number(line, / for a bind in (\d+) ms/u))),
+        leaseReadMs: medianOf(binds.map((line) => number(line, /its Lease read in (\d+) ms/u))),
+        podReadMs: medianOf(binds.map((line) => number(line, /its pod in (\d+) ms/u))),
+        agentCallMs: medianOf(binds.map((line) => number(line, / thawed in (\d+) ms/u))),
+        leaseMarkMs: medianOf(binds.map((line) => number(line, /marked running in (\d+) ms/u))),
+        secondThawMs: medianOf(binds.map((line) => number(line, /thawed again in (\d+) ms/u))),
+        agentThawMs: medianOf(real.map((line) => number(line, /, (\d+) ms in all/u))),
+        agentResumesMs: medianOf(real.map((line) => number(line, /resumed in (\d+) ms/u))),
+        agentEventsSubscribeMs: medianOf(real.map((line) => number(line, /subscribed to in (\d+) ms/u))),
+        runscResumeMs: runscMs[0]?.map((_, index) => medianOf(runscMs.map((each) => each[index] ?? Number.NaN))) ?? [],
+        requests,
+        running,
+        binds: binds.map((line) => line.slice(line.indexOf(" for a bind in ") + 1)),
+        thaws: real.map((line) => line.slice(line.indexOf("thawed "))),
+        runscMs,
+      };
+      keptAsArtifact("thaw-breakdown.json", breakdown);
+      t.diagnostic(JSON.stringify(breakdown));
+      assert.equal(binds.length, SAMPLES, "the gateway logged a bind's thaw of each");
+      await gatewayCall(await mainToken(other), "POST", "/release");
     });
 
     test("an idle session is saved live as it idles, its save in the store before any freeze", async (t) => {

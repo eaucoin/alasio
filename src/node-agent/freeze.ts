@@ -251,10 +251,17 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       const events = yield* tasks.events([RESUMED_TOPIC]).pipe(Scope.provide(listening));
       const subscribed = yield* Clock.currentTimeMillis;
       const resumed: string[] = [];
+      /** How long containerd took to answer each resume, through its shim and runsc, in ms. */
+      const tookMs: number[] = [];
       // All at once: gVisor's tasks of one sandbox resume as one, each through a process of runsc's of its own.
       yield* Effect.forEach(
         recorded.containers.toReversed(),
-        (id) => Effect.map(resumedOf(namespace, pod, id), (done) => void (done && resumed.push(id))),
+        (id) =>
+          Effect.gen(function*() {
+            const asked = yield* Clock.currentTimeMillis;
+            if (yield* resumedOf(namespace, pod, id)) resumed.push(id);
+            tookMs.push((yield* Clock.currentTimeMillis) - asked);
+          }),
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(listening, Exit.void))));
       const resumedAt = yield* Clock.currentTimeMillis;
@@ -262,7 +269,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
       const thawMs = (yield* Clock.currentTimeMillis) - began;
       yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw_ms": thawMs, "alasio.node_agent.thaw.resume_ms": resumedAt - subscribed, "alasio.node_agent.freeze.tasks": resumed.length });
       yield* Effect.logInfo(
-        `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${resumed.length} task(s) resumed in ${resumedAt - subscribed} ms, ` +
+        `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${resumed.length} task(s) resumed in ${resumedAt - subscribed} ms (${tookMs.join(" and ")} ms each), ` +
           `${thawMs} ms in all, its events subscribed to in ${subscribed - began} ms`,
       );
       yield* Effect.forkDetach(

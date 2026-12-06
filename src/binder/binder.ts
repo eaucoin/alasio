@@ -455,6 +455,7 @@ export class Binder extends Context.Service<Binder, {
             const asked = yield* Clock.currentTimeMillis;
             const deadline = asked + (options.waitMs ?? waitMs);
             for (;;) {
+              const looked = yield* Clock.currentTimeMillis;
               const taken = yield* provide(takeLease(pool, key, binder, staleMs)).pipe(
                 Effect.tap(({ taken: took }) => Effect.annotateCurrentSpan({ "alasio.binder.lease.taken": took })),
                 step("alasio.binder.lease", pool, key),
@@ -479,6 +480,7 @@ export class Binder extends Context.Service<Binder, {
                   continue;
                 }
               } else if (holder) {
+                const leaseRead = yield* Clock.currentTimeMillis;
                 const pod = yield* provide(boundPod(pool, key));
                 if (pod?.metadata?.name === holder && !pod.metadata.deletionTimestamp) {
                   // Ended, as kubelet's eviction of it ends it: never thawed, nor waited on to serve, but its binding's release waited
@@ -507,8 +509,9 @@ export class Binder extends Context.Service<Binder, {
                     yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
                     const done = yield* Clock.currentTimeMillis;
                     yield* Effect.logInfo(
-                      `thawed ${key}'s pod ${holder} for a bind in ${done - asked} ms: thawed in ${thawedAt - thawing} ms, its Lease marked running in ` +
-                        `${markedAt - thawedAt} ms, thawed again in ${done - markedAt} ms`,
+                      `thawed ${key}'s pod ${holder} for a bind in ${done - asked} ms: its Lease read in ${leaseRead - looked} ms, its pod in ` +
+                        `${thawing - leaseRead} ms, thawed in ${thawedAt - thawing} ms, its Lease marked running in ${markedAt - thawedAt} ms, thawed again in ` +
+                        `${done - markedAt} ms`,
                     );
                     // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
                     if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };
