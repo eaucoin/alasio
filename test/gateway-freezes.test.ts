@@ -363,11 +363,14 @@ test("a request that comes once a session's pod is frozen, on the route the fron
   assert.deepEqual([asked.length, stand.answered.length], [3, answeredBefore]);
 });
 
-test("a request that comes once a session's pod is frozen, the front's watches having heard of it frozen, binds it as they say of its Lease and its pod, reading neither of the API server before it thaws it, and is answered, its Lease marked running after", { timeout: TEST_MS }, async (t) => {
+test("a request that comes once a session's pod is frozen, the front's watches having heard of it frozen, binds it as they say of its Lease and its pod, whether or not the front knew its route, reading neither of the API server before it thaws it, and is answered, its Lease marked running after", { timeout: TEST_MS }, async (t) => {
   const { env, stand, asked, key, request, sessions, live, reads } = await frontedSession({ watched: true });
   assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
   assert.equal(await tierOf(env.pool, key), "T1");
   await eventually("the front's watches to say it frozen", async () => ((await Effect.runPromise(live!.boundOf(key, env.namespace)))?.lease.metadata?.annotations?.[TIER_ANNOTATION] === "T1" || undefined));
+  // One that binds nothing, answered as of no binding serving, as the front forgets the route it knew of a binding frozen: the
+  // request after knows none, and binds it as the watches say all the same.
+  assert.equal((await request({ [NO_BIND_HEADER]: "never" })).status, 409);
   reads.splice(0);
   const answered = await request();
   t.diagnostic(`the request that came once the pod was frozen was answered in ${answered.tookMs} ms`);

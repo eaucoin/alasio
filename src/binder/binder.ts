@@ -35,7 +35,7 @@ import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 
 import type { V1Pod } from "@kubernetes/client-node";
-import { Clock, Context, Effect, Fiber, Layer, Schema, Semaphore } from "effect";
+import { Clock, Context, Effect, Exit, Fiber, Layer, Schema, Semaphore } from "effect";
 
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { type Attributes, currentTraceparent, meter, withAlasioSpan } from "../telemetry/index.ts";
@@ -585,7 +585,12 @@ export class Binder extends Context.Service<Binder, {
                       continue;
                     }
                     const thawing = yield* Clock.currentTimeMillis;
-                    yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                    const thawedNow = yield* options.thaw(pod).pipe(step("alasio.binder.thaw", pool, key), Effect.exit);
+                    // Of a pod as its caller's watches said it, gone or changed since: looked at again, of the API server.
+                    if (Exit.isFailure(thawedNow)) {
+                      if (said) continue;
+                      return yield* Effect.failCause(thawedNow.cause);
+                    }
                     const thawedAt = yield* Clock.currentTimeMillis;
                     // Marked running, and stamped active, then, or in the background where its caller says, its request passed on
                     // meanwhile (runningAgain).
