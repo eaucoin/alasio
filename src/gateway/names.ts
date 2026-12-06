@@ -276,7 +276,7 @@ export const GatewayConfig = Schema.Struct({
   frozenHoldMaxSeconds: Schema.NullOr(Schema.Number),
   /** The PriorityClass of a promote's restore's pod (./promotes.ts), one below a turn's; none where null, as where none is promoted. */
   promotePriorityClass: Schema.NullOr(Schema.String),
-  /** What the pods of a node outside alasio's namespaces request of its memory, as a node's room counts it (./room.ts). */
+  /** What the pods of a node outside alasio's namespaces request of its memory, as a node's room counts it (./node-memory.ts). */
   otherPodsReserveBytes: Schema.Number,
   /** Each pool's name, by its sessions' internet. */
   pools: Schema.Struct({ none: Schema.String, full: Schema.String }),

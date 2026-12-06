@@ -406,7 +406,7 @@ export const GATEWAY_USER = `system:serviceaccount:${NAMESPACE}:${GATEWAY}`;
  * The gateway's identity: its ServiceAccount, the node agents it finds, the branch
  * environments it finds, and the nodes it reads whether a restore's pod may be scheduled onto;
  * what it may do in each environment's pools is sandboxPoolObjects'. Where chats' sessions are
- * promoted, or idle ones frozen, it reads a node's room for a pod (src/gateway/room.ts) of the
+ * promoted, or idle ones frozen, it reads a node's room for a pod (src/gateway/node-memory.ts) of the
  * pods of the namespaces it reads already, alasio's own, of no other namespace.
  */
 function gatewayIdentity(): KubernetesObject[] {

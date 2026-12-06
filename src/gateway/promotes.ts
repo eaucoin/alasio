@@ -148,9 +148,9 @@ export interface PromotesOptions {
   readonly token: string;
   /** The memory a sandbox's pod of each internet requests, as its pool's template says it. */
   readonly requestBytes: (mode: NetMode) => number;
-  /** The namespaces whose pods hold a node's room, which the gateway reads (./room.ts): the pool's of each environment's sessions alone unless given. */
+  /** The namespaces whose pods hold a node's room, which the gateway reads (./node-memory.ts): the pool's of each environment's sessions alone unless given. */
   readonly roomNamespaces?: Effect.Effect<readonly string[]> | undefined;
-  /** What the pods of a node outside those namespaces request of its memory, as a node's room counts it (./room.ts): OTHER_PODS_REQUEST_BYTES unless given. */
+  /** What the pods of a node outside those namespaces request of its memory, as a node's room counts it (./node-memory.ts): OTHER_PODS_REQUEST_BYTES unless given. */
   readonly otherPodsReserveBytes?: number | undefined;
   /** How long a promoted session is held: PROMOTE_HOLD_MS unless a test says. */
   readonly holdMs?: number;

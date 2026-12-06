@@ -540,7 +540,7 @@ const Sessions = Schema.Struct({
   /**
    * What the pods of a node outside alasio's namespaces request of its memory, which the sandbox gateway does not read, as it
    * reckons a node's room for a promote's or a restore's pod, and keeps a sandbox's request of it free beside frozen sessions
-   * (src/gateway/room.ts): k3s's own on alasio's own nodes; on a cluster whose nodes run other pods, what those request.
+   * (src/gateway/node-memory.ts): k3s's own on alasio's own nodes; on a cluster whose nodes run other pods, what those request.
    */
   otherPodsReserve: defaulted(Size, "256Mi"),
   /** The session telemetry receiver, which bound pods' bayma exports to. */

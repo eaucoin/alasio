@@ -224,11 +224,11 @@ export interface SessionsOptions {
   /** How idle sessions are frozen rather than released, as the module says: none is unless given. */
   readonly freeze?: SessionsFreeze | undefined;
   /**
-   * The namespaces whose pods hold a node's room, which the gateway reads (./room.ts): alasio's own, its harnesses' pools', and
+   * The namespaces whose pods hold a node's room, which the gateway reads (./node-memory.ts): alasio's own, its harnesses' pools', and
    * each environment's sessions'. Its pools' alone unless given.
    */
   readonly roomNamespaces?: Effect.Effect<readonly string[]> | undefined;
-  /** What the pods of a node outside those namespaces request of its memory, as a node's room counts it (./room.ts): OTHER_PODS_REQUEST_BYTES unless given. */
+  /** What the pods of a node outside those namespaces request of its memory, as a node's room counts it (./node-memory.ts): OTHER_PODS_REQUEST_BYTES unless given. */
   readonly otherPodsReserveBytes?: number | undefined;
   /** The PriorityClass of a promote's restore's pod, one below a turn's (./promotes.ts): its pool template's unless given. */
   readonly promotePriorityClass?: string | undefined;
@@ -342,7 +342,7 @@ export const makeSessions = Effect.fnUntraced(function*(
   const pools = Effect.map(environments.current, (current) => current.flatMap(({ namespace }) => (Object.values(poolNames) as string[]).map((name): Pool => ({ name, namespace }))));
   /** The namespaces whose pods hold a node's room, as the gateway reads them. */
   const roomIn = roomNamespaces ?? Effect.map(pools, (all) => [...new Set(all.map(({ namespace }) => namespace))]);
-  /** `node`'s room for a pod's memory request, as the scheduler counts it (./room.ts); null where it cannot be told. */
+  /** `node`'s room for a pod's memory request, as the scheduler counts it (./node-memory.ts); null where it cannot be told. */
   const roomOn = (node: string): Effect.Effect<number | null> =>
     Effect.flatMap(roomIn, (namespaces) => requestRoomOn(kube, node, namespaces, otherPodsReserveBytes)).pipe(Effect.orElseSucceed(() => null));
   /** The room kept free on each node beside its frozen sessions: a sandbox's request, of the larger pool's template. */
@@ -769,9 +769,9 @@ export const makeSessions = Effect.fnUntraced(function*(
   });
 
   /**
-   * Releases, where a pod of the namespaces whose pods hold a node's room is Pending for want of memory (./room.ts wantingRoom),
+   * Releases, where a pod of the namespaces whose pods hold a node's room is Pending for want of memory (./node-memory.ts wantingRoom),
    * a harness's, a pool's free pod or a restore's alike, but a promote's, the oldest frozen session on a node the release
-   * helps: one the pod may run on (./room.ts mayRunOn), whose room and its frozen sessions' requests together cover the pod's.
+   * helps: one the pod may run on (./node-memory.ts mayRunOn), whose room and its frozen sessions' requests together cover the pod's.
    * None for a pod that wants CPU too, nor where no such node is; one at a time on a node, as roomReleases says. Its key, where
    * it released one.
    */
