@@ -230,6 +230,13 @@ export interface NodeMemoryPressure {
 export const underMemoryPressure = ({ pressure, availableBytes, evictsBelowBytes }: NodeMemoryPressure, marginBytes = 0): boolean =>
   pressure || (availableBytes !== null && availableBytes < (evictsBelowBytes ?? NODE_MEMORY_SOFT_EVICTION_BYTES) + marginBytes);
 
+/**
+ * How long the node agent's API keeps a caller's connection open while it idles, which it tells its callers (Keep-Alive), and
+ * the gateway's fetch keeps it so, past the 4 s it keeps one by default: longer than the quiet before a frozen session's next
+ * request, so the thaw it waits on opens no connection.
+ */
+export const AGENT_KEEP_ALIVE_MS = 10 * 60_000;
+
 /** The root the gVisor shims run runsc with for Kubernetes' containers, under the node's /run. */
 export const RUNSC_ROOT = "/run/containerd/runsc/k8s.io";
 
