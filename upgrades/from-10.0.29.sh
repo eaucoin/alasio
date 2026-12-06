@@ -48,10 +48,12 @@
 # that reads all of its input (FILENAME == ARGV[1]), a match in a string by a here-string or
 # [[ =~ ]], and a mount by its type whole (fuse is neither fusectl nor fuse.rawBridge).
 #
-# None has any step yet: the upgrade alone takes an installation of 10.0.29 to this release,
-# its apply pruning the PriorityClass 10.0.29 gave the StatefulSets their claims hold to a
-# node, alasio-bound, with the rest of what this release no longer has, and making the
-# platform's pods again under alasio-platform.
+# The upgrade takes an installation of 10.0.29 to this release, its apply pruning the
+# PriorityClass 10.0.29 gave the StatefulSets their claims hold to a node, alasio-bound, with
+# the rest of what this release no longer has, and making the platform's pods again under
+# alasio-platform; and replacing the sandbox gateway's Role in the folder namespace with one
+# that reads no pod's use. What it does not prune, as no manifest made it, one section deletes
+# after it.
 #
 # Run again, it goes on from where it stopped: a run that failed before the point of no
 # return starts over. Once past it (OUT/point-of-no-return), a run again goes on from there,
@@ -122,4 +124,14 @@ fi
 [ "${FAIL_AT:-}" != after-the-upgrade ] || fail "a failure injected once the upgrade was through"
 
 log "upgraded at $(cat "$OUT/upgraded")"
+
+# BEGIN the folders' memory peaks: 10.0.29's sandbox gateway kept each folder's memory peaks in a Lease of the folder namespace,
+# labelled alasio.dev/folder-sizing and named folder-sizing-<hash of the folder's key>, which it sized each folder instance's
+# request by. This release's requests the folder template's alone and keeps none: they are deleted once the release before's
+# gateway, which would keep them again, is gone, in every namespace, as the folder namespace is the configuration's.
+log "deleting the folders' memory peaks the release before's sandbox gateway kept (Leases alasio.dev/folder-sizing=true)"
+kubectl delete lease --all-namespaces -l alasio.dev/folder-sizing=true --ignore-not-found >>"$OUT/events.log" 2>&1 ||
+  fail "the folders' memory peaks could not be deleted: the cut-over run again deletes them"
+# END the folders' memory peaks
+
 log "through"

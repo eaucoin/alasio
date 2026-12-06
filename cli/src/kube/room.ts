@@ -7,11 +7,14 @@
  * sessions' and harnesses' bound among them, or fails once its timeout runs out, having rolled
  * none of them. The room is summed over the Ready nodes that take pods, so on a single node it
  * is that node's; it is not known, and nothing is waited for, where this kubeconfig may not list
- * the nodes or the pods, or no node says what it has for pods.
+ * the nodes or the pods, or no node says what it has for pods. Once rolled, the sandbox gateway
+ * makes room for one made again on the node its claims hold it to, or says why it waits there
+ * (src/gateway/room.ts), which `alasio status` says (describeRoomWaits).
  */
-import type { KubernetesObject, V1Deployment, V1Node, V1Pod, V1PodSpec, V1StatefulSet } from "@kubernetes/client-node";
+import type { CoreV1Event, KubernetesObject, V1Deployment, V1Node, V1Pod, V1PodSpec, V1StatefulSet } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
 
+import { WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
 import { memoryBytes, memoryText } from "../capacity.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
 import { hasStatus, kind, KubeApi, type KubeApiError } from "./api.ts";
@@ -96,3 +99,24 @@ export const awaitPlatformRoom = Effect.fnUntraced(function*(objects: readonly K
     yield* Effect.sleep(options.poll);
   }
 });
+
+/** When `event` was last said, in milliseconds. */
+const lastSaid = ({ lastTimestamp, eventTime, firstTimestamp }: CoreV1Event): number => Date.parse(String(lastTimestamp ?? eventTime ?? firstTimestamp ?? "")) || 0;
+
+/**
+ * What `alasio status` says of the platform's pods that wait for room on the node their claims
+ * hold them to: of each of `pods` not yet scheduled, why it waits, as the sandbox gateway last
+ * said it in `events` (WAITS_FOR_ROOM_REASON), of that pod and not of one before it of its name.
+ * Pure, for tests.
+ */
+export function describeRoomWaits(pods: readonly V1Pod[], events: readonly CoreV1Event[]): string[] {
+  const unscheduled = new Set(pods.filter(({ spec, status }) => !spec?.nodeName && status?.phase === "Pending").map(({ metadata }) => metadata?.uid));
+  const last = new Map<string, CoreV1Event>();
+  for (const event of events) {
+    const uid = event.involvedObject.uid;
+    if (event.reason !== WAITS_FOR_ROOM_REASON || uid === undefined || !unscheduled.has(uid)) continue;
+    const before = last.get(uid);
+    if (!before || lastSaid(event) > lastSaid(before)) last.set(uid, event);
+  }
+  return [...last.values()].map(({ message }) => message ?? "").filter((message) => message !== "").sort();
+}

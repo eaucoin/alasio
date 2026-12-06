@@ -1338,9 +1338,9 @@ export async function dumpClusterState(): Promise<void> {
       }
     }
     // Ready as they may be, the sandbox gateway and the node agents log why a snapshot was not
-    // taken, a session not restored from one, or a bound pod not reached: the gateway in its
-    // scopes "snapshots" and "binder", the agents in theirs.
-    for (const [component, scopes] of [[GATEWAY_COMPONENT, ["[snapshots]", "[binder]"]], ["node-agent", ["[node-agent]"]]] as const) {
+    // taken, a session not restored from one, a bound pod not reached, or a platform's pod given
+    // no room: the gateway in its scopes "snapshots", "binder" and "room", the agents in theirs.
+    for (const [component, scopes] of [[GATEWAY_COMPONENT, ["[snapshots]", "[binder]", "[room]"]], ["node-agent", ["[node-agent]"]]] as const) {
       for (const pod of await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels(component)) })) {
         const name = pod.metadata?.name ?? "";
         const logged = await logsOf(NAMESPACE, name, component);

@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { after, before, describe, test } from "node:test";
 
-import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1Deployment, V1EndpointSlice, V1Job, V1Node, V1Pod, V1PodSpec, V1PriorityClass, V1StatefulSet } from "@kubernetes/client-node";
+import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1Deployment, V1EndpointSlice, V1Job, V1Node, V1Pod, V1PodSpec, V1StatefulSet } from "@kubernetes/client-node";
 import { Effect } from "effect";
 import pg, { type QueryResultRow } from "pg";
 
@@ -26,7 +26,11 @@ import type { ObjectRef } from "../../cli/src/kube/api.ts";
 import { dataNodes } from "../../cli/src/kube/object-store-scale.ts";
 import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE } from "../../cli/src/manifests/common.ts";
+import { HARNESS_POOLS } from "../../cli/src/manifests/harness-pools.ts";
 import { pageserverName, REPLICA_NAME } from "../../cli/src/manifests/neon.ts";
+import { GATEWAY, GATEWAY_COMPONENT } from "../../cli/src/manifests/sandbox-gateway.ts";
+import { FREE_LABEL, POOL_LABEL } from "../../src/binder/names.ts";
+import { FREED_ROOM_REASON } from "../../src/gateway/names.ts";
 import { NeonRolloutStore } from "../../src/codex/rollouts/store.ts";
 import { NeonSessionStore } from "../../src/harness/claude/session-store.ts";
 import { AGENTS, alasioOk, type Forward, inContainer, kube, lakeQuery, nodeAgents, paths, reachability, ref, runCronJob } from "../../test/e2e/harness.ts";
@@ -401,6 +405,13 @@ function writer(table: string) {
     }
   })();
   return { committed, stop: async () => ((stopping = true), await done) };
+}
+
+/** What the sandbox gateway last logged of the room it makes for the platform's pods (src/gateway/room.ts), its scope's lines. */
+async function roomSaid(): Promise<string> {
+  const gateway = await kube.runningPod(NAMESPACE, GATEWAY);
+  const logged = await kube.logs(NAMESPACE, gateway, GATEWAY_COMPONENT).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+  return logged.split("\n").filter((line) => line.startsWith("[room]")).slice(-20).join("\n") || "the gateway logged nothing of room";
 }
 
 /** What the cluster last said of the object `name`, a line an event. */
@@ -1026,22 +1037,28 @@ export function neonStack(): void {
         await query("insert into after_loss values (2)");
       });
 
-      test("a safekeeper made again takes the place of a pod of the floor that may run elsewhere, which took its room on its node", async () => {
+      test("a safekeeper made again comes back on its node, whose room was taken, as the sandbox gateway deletes a pool's free pod there, enough and no more, and none of the platform's pods preempts", async () => {
         const set = ref("StatefulSet", neonName("safekeeper"), NAMESPACE);
         const name = `${neonName("safekeeper")}-2`;
         const pod = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
         const node = pod?.spec?.nodeName;
         assert.ok(pod && node);
+        const since = Date.now();
         // Two of three keep the quorum while it is away.
         await kube.patch(set, { spec: { replicas: 2 } });
         await awaitReplaced([pod]);
-        // VPA's updater held until the safekeeper is back: a pod of the floor it resized in place as the pods the
-        // filler preempted ended would take the room the filler waits for, which it takes back from none of its own
-        // priority (as neon-proxy's first resize, of 20m to 78m, did).
+        // VPA's updater held until the safekeeper is back: a pod it resized in place would take the room the test leaves.
         const updater = ref("Deployment", componentName("vpa-updater"), NAMESPACE);
         const updating = await kube.get<V1Deployment>(updater);
         const others = (await kube.list<V1Node>("Node")).map(({ metadata }) => metadata?.name ?? "").filter((other) => other !== node);
         const cordoned = (unschedulable: boolean) => Promise.all(others.map((other) => kube.patch(ref("Node", other), { spec: { unschedulable } })));
+        // A free pod of Claude's harness pool on its node, the pool one up, its scaler paused there, the other nodes cordoned as it is placed.
+        const pool = ref("Deployment", HARNESS_POOLS.claude, NAMESPACE);
+        const scaler = ref("ScaledObject", HARNESS_POOLS.claude, NAMESPACE);
+        const scaled = await kube.get<KubernetesObject>(scaler);
+        const replicas = (await kube.get<V1Deployment>(pool))?.spec?.replicas ?? 0;
+        const free = selectorOf({ [POOL_LABEL]: HARNESS_POOLS.claude, [FREE_LABEL]: "true" });
+        const before = new Set((await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: free })).map(({ metadata }) => metadata?.uid));
         const filler = `${RELEASE}-e2e-filler`;
         try {
           if (updating) {
@@ -1049,56 +1066,71 @@ export function neonStack(): void {
             await kube.patch(updater, { spec: { replicas: 0 } });
             await awaitReplaced(updaters);
           }
-          // What its node has left, its room with it, taken by a pod of the floor that prefers its node and may run on any:
-          // all but what runs at the floor or above, as it takes the place of any pod below the floor there, a read
-          // replica's, which it does only where no other node takes it, so the others are cordoned until it runs.
-          const allocatable = await kube.get<V1Node>(ref("Node", node));
-          const floor = (await kube.get<V1PriorityClass>(ref("PriorityClass", `${RELEASE}-floor`)))?.value ?? 0;
-          const pods = await kube.list<V1Pod>("Pod", { fieldSelector: `spec.nodeName=${node},status.phase!=Succeeded,status.phase!=Failed` });
-          const requested = pods.filter(({ spec }) => (spec?.priority ?? 0) >= floor).reduce((sum, { spec }) => sum + (spec ? cpuRequested(spec) : 0), 0);
-          const free = cpuMillis(allocatable?.status?.allocatable?.["cpu"] ?? "0") - requested;
-          assert.ok(free > 0, `${node} has ${free}m of CPU free`);
-          const labels = { "app.kubernetes.io/name": "e2e-filler" };
-          const safekeepers = await kube.get<V1StatefulSet>(set);
-          const deployment: V1Deployment = {
-            apiVersion: "apps/v1",
-            kind: "Deployment",
-            metadata: { name: filler, namespace: NAMESPACE, labels },
-            spec: {
-              replicas: 1,
-              selector: { matchLabels: labels },
-              template: {
-                metadata: { labels },
-                spec: {
-                  priorityClassName: `${RELEASE}-floor`,
-                  affinity: { nodeAffinity: { preferredDuringSchedulingIgnoredDuringExecution: [{ weight: 100, preference: { matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] } }] } },
-                  automountServiceAccountToken: false,
-                  terminationGracePeriodSeconds: 0,
-                  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: "RuntimeDefault" } },
-                  containers: [{ name: "filler", image: image(safekeepers), command: ["sleep", "infinity"], securityContext: restricted, resources: { requests: { cpu: `${free}m` } } }],
-                },
-              },
-            },
-          };
           await cordoned(true);
-          await kube.apply(deployment);
-          const placed = async () => (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(labels) })).find(({ spec, status }) => spec?.nodeName === node && status?.phase === "Running");
-          const deadline = Date.now() + 120_000;
-          let first = await placed();
-          while (!first) {
-            assert.ok(Date.now() < deadline, `the filler did not run on ${node}`);
-            await sleep(2000);
-            first = await placed();
+          if (scaled) await kube.patch(scaler, { metadata: { annotations: { "autoscaling.keda.sh/paused-replicas": String(replicas + 1) } } });
+          else await kube.patch(pool, { spec: { replicas: replicas + 1 } });
+          for (const deadline = Date.now() + 180_000; ; await sleep(2000)) {
+            const placed = (await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: free })).some(({ metadata, spec, status }) => !before.has(metadata?.uid) && spec?.nodeName === node && status?.phase === "Running");
+            if (placed) break;
+            assert.ok(Date.now() < deadline, `no free pod of ${HARNESS_POOLS.claude} ran on ${node}`);
           }
           await cordoned(false);
+          // The rest of its node's room taken but for a millicore less than the safekeeper asks, by a pod held to the node, of
+          // the platform's class, which takes no pod's place and whose place none takes, and which nothing frees: the room of
+          // what ends there on its own taken too, a Job's pod's or one ending, so the filler runs once they have ended, and
+          // what frees room after it is the gateway alone.
+          const asks = cpuRequested((await kube.get<V1StatefulSet>(set))?.spec?.template.spec ?? { containers: [] });
+          assert.ok(asks > 0, `the safekeeper asks ${asks}m of CPU`);
+          const allocatable = await kube.get<V1Node>(ref("Node", node));
+          const pods = (await kube.list<V1Pod>("Pod", { fieldSelector: `spec.nodeName=${node},status.phase!=Succeeded,status.phase!=Failed` }))
+            .filter(({ metadata }) => !metadata?.deletionTimestamp && !(metadata?.ownerReferences ?? []).some(({ kind }) => kind === "Job"));
+          const left = cpuMillis(allocatable?.status?.allocatable?.["cpu"] ?? "0") - pods.reduce((sum, { spec }) => sum + (spec ? cpuRequested(spec) : 0), 0);
+          const fill = left - (asks - 1);
+          if (fill > 0) {
+            const safekeepers = await kube.get<V1StatefulSet>(set);
+            const held: V1Pod = {
+              apiVersion: "v1",
+              kind: "Pod",
+              metadata: { name: filler, namespace: NAMESPACE, labels: { "app.kubernetes.io/name": "e2e-filler" } },
+              spec: {
+                priorityClassName: `${RELEASE}-platform`,
+                affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] }] } } },
+                automountServiceAccountToken: false,
+                terminationGracePeriodSeconds: 0,
+                securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: "RuntimeDefault" } },
+                containers: [{ name: "filler", image: image(safekeepers), command: ["sleep", "infinity"], securityContext: restricted, resources: { requests: { cpu: `${fill}m` } } }],
+              },
+            };
+            await kube.apply(held);
+            for (const deadline = Date.now() + 300_000; (await kube.get<V1Pod>(ref("Pod", filler, NAMESPACE)))?.status?.phase !== "Running"; await sleep(2000)) {
+              assert.ok(Date.now() < deadline, `the filler did not run on ${node}: ${await eventsOf(filler, 5)}`);
+            }
+          }
           await kube.patch(set, { spec: { replicas: 3 } });
           await awaitPodReady(name, 180_000);
-          assert.equal((await kube.get<V1Pod>(ref("Pod", name, NAMESPACE)))?.spec?.nodeName, node);
-          // The filler gave its place, and is made again, elsewhere where there is room.
-          await awaitReplaced([first], 30_000);
+          const back = await kube.get<V1Pod>(ref("Pod", name, NAMESPACE));
+          assert.equal(back?.spec?.nodeName, node);
+          // Freed by the gateway, as it told the safekeeper's pod: one free pod of a pool's, which is enough, and nothing of the floor.
+          const told = (await kube.list<CoreV1Event>("Event", { namespace: NAMESPACE, fieldSelector: `reason=${FREED_ROOM_REASON}` })).find(({ involvedObject }) => involvedObject.uid === back?.metadata?.uid);
+          assert.ok(told?.message, `the gateway told ${name} of no room it made: ${await eventsOf(name, 10)}\n${await roomSaid()}`);
+          assert.equal(told.message.match(/deleted the free pool pod /gu)?.length, 1, told.message);
+          assert.doesNotMatch(told.message, /of the floor/u);
+          // Nothing preempted while it came back by it, nor by any of the platform's pods, the filler among them, as the scheduler
+          // names each preemptor by its uid. The pool's pod made again in the free pod's place, of the turns' class, may take a
+          // component's place below it, as a pool's pod made may.
+          const platform = new Set((await kube.list<V1Pod>("Pod", { namespace: NAMESPACE })).filter(({ spec }) => spec?.priorityClassName === `${RELEASE}-platform`).map(({ metadata }) => metadata?.uid));
+          const preempted = (await kube.list<CoreV1Event>("Event", { fieldSelector: "reason=Preempted" }))
+            .filter(({ lastTimestamp, eventTime, firstTimestamp }) => Date.parse(String(lastTimestamp ?? eventTime ?? firstTimestamp ?? "")) >= since - 1000)
+            .filter(({ message }) => {
+              const by = /Preempted by pod ([0-9a-f-]+)/u.exec(message ?? "")?.[1];
+              return by === undefined || platform.has(by);
+            });
+          assert.deepEqual(preempted.map(({ involvedObject, message }) => `${involvedObject.namespace}/${involvedObject.name}: ${message}`), []);
         } finally {
           await cordoned(false);
-          await kube.remove(ref("Deployment", filler, NAMESPACE)).catch(() => {});
+          await kube.remove(ref("Pod", filler, NAMESPACE)).catch(() => {});
+          if (scaled) await kube.patch(scaler, { metadata: { annotations: { "autoscaling.keda.sh/paused-replicas": null } } });
+          else await kube.patch(pool, { spec: { replicas } });
           await kube.patch(set, { spec: { replicas: 3 } });
           if (updating) await kube.patch(updater, { spec: { replicas: updating.spec?.replicas ?? 1 } });
         }

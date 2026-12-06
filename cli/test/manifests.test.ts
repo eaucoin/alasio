@@ -3328,6 +3328,46 @@ describe("scaling", () => {
     assert.deepEqual(["alasio", "alasio-lake-loader", "alasio-neon-compute"].map((name) => branch.get(name)), ["alasio-turn", "alasio-component", "alasio-component"]);
   });
 
+  test("leaves a box of the host profile, upgraded, room for a session conversation beside its folder instance and the platform", () => {
+    const MiB = 2 ** 20;
+    // The box as measured on 10.0.29: what its node has for pods, and what its 41 pods requested, its folder instance's 4096
+    // MiB among them; and what this release's platform asks more there, of the box's own requests, as the review of the
+    // platform's sizing reconstructed it, at its most (about 1.17 GiB).
+    const box = { allocatable: 13_438, requested: 12_288, folderBefore: 4096, platformMore: 1198 };
+    const objects = install({ host: { enabled: true } });
+    const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}");
+    const requested = (containers: readonly V1Container[]) => containers.reduce((sum, { resources }) => sum + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0) / MiB;
+    const folder = requested(config.folders.template.spec.containers);
+    // A session conversation: its sandbox, of a pool's template, and its harness.
+    const conversation = requested(one<V1Deployment>(objects, "Deployment", "sandboxes-none").spec?.template.spec?.containers ?? []) +
+      requested(one<V1Deployment>(objects, "Deployment", "harness-claude").spec?.template.spec?.containers ?? []);
+    assert.equal(conversation, 896);
+    const after = box.requested - box.folderBefore + box.platformMore + folder;
+    assert.ok(box.allocatable - after >= conversation, `${box.allocatable} MiB for pods, ${after} requested with the folder instance's ${folder}: ${box.allocatable - after} left, short of a conversation's ${conversation}`);
+  });
+
+  test("has the sandbox gateway make room for the platform's pods on the node their claims hold them to, told their class and the floor's, its own pod, and what it may read and delete for it", () => {
+    const objects = install();
+    const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}");
+    assert.deepEqual(config.room, { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" });
+    assert.deepEqual(container(one<V1Deployment>(objects, "Deployment", "alasio-sandbox-gateway")).env?.find(({ name }) => name === "POD_NAME"), { name: "POD_NAME", valueFrom: { fieldRef: { fieldPath: "metadata.name" } } });
+    const gatewayAccount = [{ kind: "ServiceAccount", name: "alasio-sandbox-gateway", namespace: "alasio" }];
+    // The nodes and pods it weighs, listed; the volumes and claims that hold a pod to its node, read.
+    assert.deepEqual(one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-room").rules, [
+      { apiGroups: [""], resources: ["nodes", "pods"], verbs: ["list"] },
+      { apiGroups: [""], resources: ["persistentvolumes"], verbs: ["get"] },
+    ]);
+    // In alasio's namespace, a pod deleted, which its pods' policy holds to a component of the floor that may move, and the events it gives the pod it makes room for.
+    const role = one<V1Role>(objects, "Role", "alasio-sandbox-gateway-room");
+    assert.equal(role.metadata?.namespace, "alasio");
+    assert.deepEqual(role.rules, [
+      { apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
+      { apiGroups: [""], resources: ["events"], verbs: ["get", "create", "patch"] },
+    ]);
+    for (const kind of ["RoleBinding", "ClusterRoleBinding"]) assert.deepEqual(one<V1RoleBinding>(objects, kind, "alasio-sandbox-gateway-room").subjects, gatewayAccount);
+  });
+
   test("has the platform's pods and the floor's that keep the stack up request at least the memory each was seen to use on a box, every container something", () => {
     const objects = install({ host: { enabled: true } });
     const specs = new Map(podSpecs(objects));
@@ -3784,13 +3824,12 @@ describe("the sandbox service", () => {
     assert.deepEqual(other?.args?.slice(-4, -2), ["--default-durability", "checkpointed"]);
     assert.deepEqual(bayma?.args?.slice(-2), ["--telemetry-token-file", "/run/alasio/bayma/token"]);
     assert.equal(bayma?.env?.find(({ name }) => name === "OTEL_EXPORTER_OTLP_ENDPOINT")?.value, "http://alasio-receiver.alasio.svc.cluster.local:4318");
-    // The gateway's identity there: pods, their tokens' Secrets, the bindings' Leases and what the pods use; the receiver's, which watches the Leases.
+    // The gateway's identity there: pods, their tokens' Secrets and the bindings' Leases; the receiver's, which watches the Leases.
     const role = (name: string) => all<V1Role>(objects, "Role").find(({ metadata }) => metadata?.name === name && metadata.namespace === "alasio-host")?.rules;
     assert.deepEqual(role("alasio-sandbox-gateway"), [
       { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch", "create", "update", "delete"] },
       { apiGroups: [""], resources: ["secrets"], verbs: ["create", "patch", "delete"] },
       { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["get", "list", "watch", "create", "update", "patch", "delete"] },
-      { apiGroups: ["metrics.k8s.io"], resources: ["pods"], verbs: ["list"] },
     ]);
     assert.deepEqual(role("alasio-receiver"), [{ apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list", "watch"] }]);
     assert.deepEqual(container(one<V1Deployment>(objects, "Deployment", "alasio-receiver")).env?.find(({ name }) => name === "FOLDERS_NAMESPACE"), { name: "FOLDERS_NAMESPACE", value: "alasio-host" });
@@ -4036,6 +4075,8 @@ describe("the sandbox service", () => {
         })),
         templates: Object.fromEntries((["none", "full"] as const).map((mode) => [mode, { current: JSON.parse(JSON.stringify(one<V1Deployment>(objects, "Deployment", `sandboxes-${mode}`).spec?.template)), previous: null }])),
       },
+      // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
+      room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" },
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);
@@ -4418,7 +4459,7 @@ describe("conversations' harnesses' pools", () => {
     const objects = install({ host });
     for (const name of ["harness-codex", "harness-claude"]) assert.deepEqual(resourcesOf(objects, name), { requests: { cpu: "100m", memory: "384Mi" }, limits: { memory: "1536Mi" } }, name);
     for (const name of ["harness-folder-codex", "harness-folder-claude"]) assert.deepEqual(resourcesOf(objects, name), { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "3Gi" } }, name);
-    assert.deepEqual(folderTemplate(configOf({ host })).spec?.containers[0]?.resources, { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "4Gi" } });
+    assert.deepEqual(folderTemplate(configOf({ host })).spec?.containers[0]?.resources, { requests: { cpu: "100m", memory: "2240Mi" }, limits: { memory: "4Gi" } });
     // Each its own setting.
     const given = { requests: { cpu: "50m", memory: "256Mi" }, limits: { memory: "2Gi" } };
     const set = install({ host: { ...host, resources: given }, harness: { session: { resources: given }, folder: { resources: given } } });

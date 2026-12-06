@@ -28,6 +28,7 @@ function machine() {
   const ran = join(root, "ran");
   const namespaces = join(root, "namespaces");
   const upgradeFails = join(root, "upgrade-fails");
+  const peaksFail = join(root, "peaks-fail");
   const config = join(root, "config.json");
   mkdirSync(bin);
   writeFileSync(namespaces, "");
@@ -36,6 +37,7 @@ function machine() {
 case "$*" in
   "get --raw=/readyz") exit 0 ;;
   "get namespace -l alasio.dev/branch -o jsonpath="*) cat '${namespaces}' ;;
+  "delete lease --all-namespaces -l alasio.dev/folder-sizing=true --ignore-not-found") echo peaks >>'${ran}'; [ ! -e '${peaksFail}' ] ;;
   *) echo "kubectl $* is not the cut-over's" >&2; exit 2 ;;
 esac
 `, { mode: 0o755 });
@@ -67,6 +69,7 @@ esac
     marks: () => (existsSync(out) ? readdirSync(out).filter((name) => ["point-of-no-return", "upgraded"].includes(name)).sort() : []),
     namespaces: (listed: string) => writeFileSync(namespaces, listed),
     upgradeFails: (fails: boolean) => (fails ? writeFileSync(upgradeFails, "") : rmSync(upgradeFails, { force: true })),
+    peaksFail: (fails: boolean) => (fails ? writeFileSync(peaksFail, "") : rmSync(peaksFail, { force: true })),
     out,
     remove: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -77,9 +80,9 @@ test("the cut-over checks, upgrades past its point of no return, and says it is 
   try {
     const run = at.cutOver();
     assert.equal(run.code, 0, run.said);
-    assert.deepEqual(at.ran(), ["check", "upgrade"]);
+    assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
     assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
-    assert.match(run.said, /cutting over from 10\.0\.29[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+    assert.match(run.said, /cutting over from 10\.0\.29[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
   } finally {
     at.remove();
   }
@@ -112,7 +115,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
     assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.29\n");
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
-    assert.deepEqual(at.ran(), ["check", "upgrade"]);
+    assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
   } finally {
     at.remove();
   }
@@ -185,7 +188,7 @@ test("the cut-over failing before its point of no return leaves none, and a run 
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.match(again.said, /checking that no branch environment exists/u);
-    assert.deepEqual([at.ran(), at.marks()], [["check", "upgrade"], ["point-of-no-return", "upgraded"]]);
+    assert.deepEqual([at.ran(), at.marks()], [["check", "upgrade", "peaks"], ["point-of-no-return", "upgraded"]]);
   } finally {
     at.remove();
   }
@@ -207,7 +210,7 @@ test("the cut-over failing past its point of no return, or in its upgrade, goes 
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.doesNotMatch(again.said, /checking that/u);
-    assert.deepEqual([at.ran(), at.marks()], [["upgrade"], ["point-of-no-return", "upgraded"]]);
+    assert.deepEqual([at.ran(), at.marks()], [["upgrade", "peaks"], ["point-of-no-return", "upgraded"]]);
   } finally {
     at.remove();
   }
@@ -223,8 +226,25 @@ test("the cut-over failing once its upgrade is through goes on with what follows
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.doesNotMatch(again.said, /checking that|upgrading, from the cut-over/u);
-    assert.match(again.said, /^[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
-    assert.deepEqual(at.ran(), []);
+    assert.match(again.said, /^[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
+    assert.deepEqual(at.ran(), ["peaks"]);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over deletes the folders' memory peaks the release before's gateway kept once the upgrade is through; failing to, it fails, and a run again deletes them, upgrading nothing again", () => {
+  const at = machine();
+  try {
+    at.peaksFail(true);
+    const failed = at.cutOver();
+    assert.notEqual(failed.code, 0);
+    assert.match(failed.said, /upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* FAILED: the folders' memory peaks could not be deleted: the cut-over run again deletes them\n$/u);
+    assert.deepEqual([at.ran(), at.marks()], [["check", "upgrade", "peaks"], ["point-of-no-return", "upgraded"]]);
+    at.peaksFail(false);
+    const again = at.cutOver();
+    assert.equal(again.code, 0, again.said);
+    assert.deepEqual(at.ran(), ["peaks"]);
   } finally {
     at.remove();
   }

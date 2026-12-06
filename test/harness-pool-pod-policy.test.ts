@@ -5,7 +5,9 @@
  * environment's of the branch's own configuration, its overrides among it, the folder
  * conversations' as the operator with the machine's mounts; the same pod with any field the
  * template pins changed, of another branch's, of main's in a branch's namespace, or of a
- * branch's in main's, is refused; a pod of no harness pool is left alone.
+ * branch's in main's, is refused; a pod of no harness pool is left alone. The gateway changes
+ * and deletes no pod of an environment's namespace but its harness pools', and, of alasio's, a
+ * component of the floor it moves to make room for the platform's (src/gateway/room.ts).
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -286,6 +288,33 @@ test("the gateway writes no Lease of an environment's namespace but its harness 
     assert.ok(typeof answer !== "string" && answer.refused.includes("alasio-harness-pods"), `${what}: ${JSON.stringify(answer)}`);
   }
   assert.equal(await askedByGateway("DELETE", `${leases}/binding-of-harness`, undefined), "binding-of-harness");
+});
+
+test("the gateway deletes, of alasio's namespace, a component of the floor that may run on another node, which it moves to make room for the platform's: none of a claim, of a StatefulSet, of another class, nor of a branch's namespace", async () => {
+  const owner = (kind: string) => [{ apiVersion: "apps/v1", kind, name: "owner", uid: "00000000-0000-0000-0000-000000000001", controller: true }];
+  const pods: readonly (readonly [string, string, Record<string, unknown>, Record<string, unknown>])[] = [
+    ["alasio", "grafana", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "lake", { ownerReferences: owner("StatefulSet") }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "claimed", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor", volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data" } }] }],
+    ["alasio", "bare", {}, { priorityClassName: "alasio-floor" }],
+    ["alasio", "turn", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-turn" }],
+    ["alasio", "safekeeper", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-platform" }],
+    ["alasio-branch-try", "branch-grafana", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor" }],
+  ];
+  await withKube((kube) =>
+    Effect.gen(function*() {
+      yield* kube.create({ apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: { name: "gateway-room-pods" }, rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["delete"] }] });
+      for (const namespace of ["alasio", "alasio-branch-try"]) {
+        yield* kube.create({ apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: { name: "gateway-room-pods", namespace }, roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "gateway-room-pods" }, subjects: [{ kind: "ServiceAccount", name: "alasio-sandbox-gateway", namespace: "alasio" }] });
+      }
+      for (const [namespace, name, metadata, spec] of pods) yield* kube.create({ apiVersion: "v1", kind: "Pod", metadata: { name, namespace, ...metadata }, spec: { containers: [{ name: "main", image: "busybox" }], ...spec } });
+    })
+  );
+  assert.equal(await askedByGateway("DELETE", "/api/v1/namespaces/alasio/pods/grafana", undefined), "grafana");
+  for (const [namespace, name] of pods.slice(1)) {
+    const answer = await askedByGateway("DELETE", `/api/v1/namespaces/${namespace}/pods/${name}`, undefined);
+    assert.ok(typeof answer !== "string" && answer.refused.includes("alasio-harness-pods"), `${name}: ${JSON.stringify(answer)}`);
+  }
 });
 
 test("a pod of no harness pool is left to what else holds the namespace", async () => {

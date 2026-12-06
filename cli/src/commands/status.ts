@@ -30,6 +30,7 @@ import {
 } from "../capacity.ts";
 import { describeRef, hasStatus, type Kind, kind, KubeApi, type KubeApiError, refOf } from "../kube/api.ts";
 import { INSTALLATION_SELECTOR, WORKLOADS } from "../kube/apply.ts";
+import { describeRoomWaits } from "../kube/room.ts";
 import { diagnose, podSelectorOf, READY_ONCE_BOUND_ANNOTATION, readinessOf, selectorOf, starting } from "../kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE } from "../manifests/common.ts";
 import { HARNESS_POOLS } from "../manifests/harness-pools.ts";
@@ -60,7 +61,7 @@ import { installConfig } from "../install.ts";
 import { readTelegramBot, TELEGRAM_SECRET, type TelegramBot } from "../secrets.ts";
 import { describeBots, type EnvironmentBot } from "../webhook.ts";
 import { branchNamespace, MAIN_ENVIRONMENT_NAME } from "../../../src/branch/names.ts";
-import { ALASIO_GATEWAY_FOLDERS_VARIABLE } from "../../../src/gateway/names.ts";
+import { ALASIO_GATEWAY_FOLDERS_VARIABLE, WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
 import { notRunning, runIn, runningPodIn } from "./common.ts";
 import { inLoginRelay } from "./login-relay.ts";
 
@@ -525,6 +526,12 @@ export const status = Command.make("status", {}, () =>
           for (const line of sizing) yield* Console.log(line);
           for (const line of yield* diagnose(refOf(workload))) yield* Console.log(`    ${line}`);
         }
+        // The platform's pods that wait for room on the node their claims hold them to, and why, as the sandbox gateway says it.
+        const unscheduled = yield* seen(kube.list<V1Pod>(kind("Pod"), { namespace: NAMESPACE, fieldSelector: "status.phase=Pending" }));
+        const waits = Option.isSome(unscheduled) && unscheduled.value.length > 0
+          ? Option.getOrElse(yield* seen(kube.list<CoreV1Event>(kind("Event"), { namespace: NAMESPACE, fieldSelector: `reason=${WAITS_FOR_ROOM_REASON}` })), () => [])
+          : [];
+        for (const line of describeRoomWaits(Option.getOrElse(unscheduled, () => []), waits)) yield* Console.log(`  ${line}`);
         // Where the node agents run, the CPU baseline sessions are held to, and the nodes that fall short of it.
         if (workloads.some((workload) => workload.kind === "DaemonSet" && workload.metadata?.name === componentName("node-agent"))) {
           const standing = yield* seen(Effect.all([recordedBaseline, surveyCpu]));
@@ -593,7 +600,7 @@ export const status = Command.make("status", {}, () =>
         "its Deployment's progress deadline), or what it is at and " +
         "why; its replicas, and its scale where KEDA moves it, and, of an environment's alasio, each of its triggers' value now, as KEDA's " +
         "metrics say it, and when it was last woken, and by which, while KEDA's record of it lasts, or else when it last started; and its pods' requests, beside " +
-        "what VPA recommends once it has measured them; the CPU baseline sessions are held to, and the nodes that lack it, and the gVisor releases kept, with the snapshots naming each; where the sandbox gateway serves folder conversations' instances, each, " +
+        "what VPA recommends once it has measured them; each of the platform's pods that waits for room on the node its claims hold it to, and why, as the sandbox gateway, which makes room for it there, says; the CPU baseline sessions are held to, and the nodes that lack it, and the gVisor releases kept, with the snapshots naming each; where the sandbox gateway serves folder conversations' instances, each, " +
         "bound or released, its pod, how long it has been bound, its bayma's last exec, and its binds' last failure, and whether three in a row hold it until asked; each environment's bound conversation harnesses, " +
         "the pod and pool each is bound in, for how long, and whether its host says a turn runs in it, its harness works in the background, " +
         "or since when it has been idle, or why its host was not reached. Of the bundled object store, the copies it keeps of each object, and of each " +

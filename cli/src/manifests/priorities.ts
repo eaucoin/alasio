@@ -23,9 +23,11 @@
  * its other pods', of priority 0 unless their class says; or, where it may not, waits
  * for room. But the platform's: its value is what ranks it last to be evicted, and none of
  * its pods takes another's place, as that would end a turn bound where the room is. One
- * that finds no room waits for it, scheduled before every lower pod as room frees; alasio up
- * waits, before it rolls them, until the nodes have room for what they ask more
- * (../kube/room.ts).
+ * that finds no room waits for it, scheduled before every lower pod as room frees; on the
+ * node its claims hold it to, the sandbox gateway frees room for it, of what is cheapest to
+ * make again there, its pools' free pods first, a component of the floor that another node
+ * has room for last, never a turn's pod (../../../src/gateway/room.ts); alasio up waits,
+ * before it rolls them, until the nodes have room for what they ask more (../kube/room.ts).
  */
 import type { V1PriorityClass } from "@kubernetes/client-node";
 
