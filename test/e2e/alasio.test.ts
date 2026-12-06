@@ -103,6 +103,7 @@ import {
   onNode,
   OTHER_OPERATOR,
   paths,
+  podDeletions,
   PREVIOUS,
   recordSession,
   releasesPodsRun,
@@ -2319,29 +2320,10 @@ if (inShard("snapshots")) {
       // as it would resume its sandbox, restored paused into its pod, which runs.
       const [node = ""] = (await nodeAgents()).keys();
       const said = await inNodeAgent<Outlived>(node, "./snapshot-bucket.ts", "outlive", SESSIONS, outlived);
-      // Each pod of main's sessions seen as the turn binds it: when its deletion was asked, as its grace before its
-      // deletionTimestamp says, and when it was first seen gone.
-      const seen = new Map<string, { asked?: number; grace?: number; gone?: number }>();
-      let watching = true;
-      const watched = (async () => {
-        while (watching) {
-          const now = Date.now();
-          const pods = await kube.list<V1Pod>("Pod", { namespace: SESSIONS }).catch(() => null);
-          if (pods !== null) {
-            const listed = new Set(pods.map(({ metadata }) => metadata?.name ?? ""));
-            for (const { metadata } of pods) {
-              const of = seen.get(metadata?.name ?? "") ?? {};
-              seen.set(metadata?.name ?? "", of);
-              if (of.asked === undefined && metadata?.deletionTimestamp) {
-                of.grace = metadata.deletionGracePeriodSeconds ?? 0;
-                of.asked = new Date(metadata.deletionTimestamp).getTime() - of.grace * 1000;
-              }
-            }
-            for (const [name, of] of seen) if (of.gone === undefined && !listed.has(name)) of.gone = now;
-          }
-          await sleep(250);
-        }
-      })();
+      // Each pod of main's sessions watched as the turn binds it: when its deletion was asked, as its grace before its
+      // deletionTimestamp says, and when the watch told it gone, however soon after its deletion that is.
+      const deletions = podDeletions(SESSIONS);
+      const seen = deletions.seen;
       let abandoned: { readonly line: string; readonly pod: string } | undefined;
       try {
         await turn("hello after its snapshot outlived it");
@@ -2357,8 +2339,7 @@ if (inShard("snapshots")) {
         const pod = abandoned.pod;
         await until(`the pod ${pod} gone`, async () => (seen.get(pod)?.gone === undefined ? undefined : true), 180_000);
       } finally {
-        watching = false;
-        await watched;
+        await deletions.stop();
       }
       const { asked, grace, gone } = seen.get(abandoned.pod) ?? {};
       assert.ok(asked !== undefined && grace !== undefined && gone !== undefined, `the deletion of ${abandoned.pod} was not seen: ${JSON.stringify(seen.get(abandoned.pod))}`);

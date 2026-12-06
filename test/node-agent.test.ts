@@ -65,6 +65,7 @@ import {
   type WorkspaceRef,
 } from "../src/node-agent/agent.ts";
 import { LAYERS_DIR, makeSnapshotCache, RESERVE_BYTES, type SnapshotCache, type Spared } from "../src/node-agent/cache.ts";
+import { type Clears, makeClears } from "../src/node-agent/clears.ts";
 import { type GoferReads, makeGoferReads, URL_TTL_MS } from "../src/node-agent/gofer-reads.ts";
 import { GROWTH_WINDOW_MS, Restores, SANDBOX_MEMORY_SLACK_BYTES } from "../src/node-agent/guard.ts";
 import { COMMAND_TIMEOUT_MS } from "../src/node-agent/juicefs.ts";
@@ -295,6 +296,8 @@ interface NodeOptions {
   readonly deltaAfterColdRestore?: boolean;
   /** How long its agent's releases' uploads yield to restores reading, in ms (NodeAgentOptions releaseYieldMs): none unless given, as tests of a release's own timing ask. */
   readonly releaseYieldMs?: number;
+  /** Where its agent counts its clears of the workspaces' caches for what watches them (NodeAgentOptions clears), one of its own unless given. */
+  readonly clears?: Clears;
 }
 
 /**
@@ -308,7 +311,7 @@ async function withBucket(
   const root = mkdtempSync(join(tmpdir(), "alasio-node-agent-"));
   const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
   const bucket = makeS3Bucket({ endpoint: s3.endpoint, region: "us-east-1", bucket: "snapshots", ...CREDENTIALS, ...resends });
-  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores }: NodeOptions = {}) =>
+  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores, clears }: NodeOptions = {}) =>
     Effect.gen(function*() {
       const releases = fakeReleases(join(root, name), installed);
       const cacheDir = join(root, name, "cache");
@@ -355,6 +358,7 @@ async function withBucket(
         ...(onePassSaves === undefined ? {} : { onePassSaves }),
         ...(restores === undefined ? {} : { restores }),
         ...(deltaAfterColdRestore === undefined ? {} : { deltaAfterColdRestore }),
+        ...(clears === undefined ? {} : { clears }),
         releaseYieldMs,
       });
       return { releases, cacheDir, cache, host, storeProxy, goferReads, agent: yield* restarted, restarted, pod, compacted };
@@ -4109,7 +4113,8 @@ test("a workspace whose cache is cleared while its images are fetched into it af
       const [image] = base.layers;
       assert.ok(image);
       // Its restore's reads quiet soon, and its images fetched then.
-      const there = yield* node("node-2", { quietMs: 100 });
+      const clears = makeClears();
+      const there = yield* node("node-2", { quietMs: 100, clears });
       // The first get of its image's files held until the workspace is copied over, as one of a large image takes its time:
       // each of them downloaded after the copy.
       let gotten = () => {};
@@ -4133,6 +4138,8 @@ test("a workspace whose cache is cleared while its images are fetched into it af
       const directory = join(there.cacheDir, "main", "fs-abc");
       assert.ok(!existsSync(directory), `the cache holds ${existsSync(directory) ? readdirSync(directory, { recursive: true }).join(", ") : ""} of fs-abc`);
       assert.ok(!logged.some((line) => line.startsWith("fetched the images of")), logged.join("\n"));
+      // Its watch of the workspace's clears done with it, as nothing watches it then.
+      yield* untilSo(() => clears.counted() === 0, "the fetch still watches the workspace's clears");
     })
   ));
 
@@ -4159,7 +4166,8 @@ test("a workspace whose cache is cleared while the pages files its restore wrote
       yield* taker.agent.checkpoint(request("fs-other"));
       const [image] = base.layers;
       assert.ok(image);
-      const there = yield* node("node-2", { restoresWithPagesCacheSince: RELEASE });
+      const clears = makeClears();
+      const there = yield* node("node-2", { restoresWithPagesCacheSince: RELEASE, clears });
       const runscDir = there.releases.dirOf(RELEASE);
       writeFileSync(join(runscDir, "hold-wait"), "");
       const { logged, exit } = yield* logging(preparing(there.agent, workspace));
@@ -4179,6 +4187,7 @@ test("a workspace whose cache is cleared while the pages files its restore wrote
       yield* untilLogged(logged, `the node's cache of main/fs-abc was cleared as the images of its snapshot ${base.snapshot} were fetched into it: they are not kept`);
       const directory = join(there.cacheDir, "main", "fs-abc");
       assert.ok(!existsSync(directory), `the cache holds ${existsSync(directory) ? readdirSync(directory, { recursive: true }).join(", ") : ""} of fs-abc`);
+      yield* untilSo(() => clears.counted() === 0, "the fetch still watches the workspace's clears");
     })
   ));
 
@@ -4192,7 +4201,8 @@ test("a workspace whose cache is cleared while the pages metadata of the image i
         yield* taker.agent.checkpoint(request("fs-other"));
         const [image] = base.layers;
         assert.ok(image);
-        const there = yield* node("node-2", { quietMs: 100, deltaAfterColdRestore: true });
+        const clears = makeClears();
+        const there = yield* node("node-2", { quietMs: 100, deltaAfterColdRestore: true, clears });
         // The read of its pages metadata held until the workspace is copied over; the fetches of the image held throughout.
         let metadata = () => {};
         const metadataHeld = new Promise<void>((resolve) => (metadata = resolve));
@@ -4205,13 +4215,19 @@ test("a workspace whose cache is cleared while the pages metadata of the image i
           metadataReads += 1;
           return metadataReads === 1 ? metadataHeld : null;
         };
-        const { logged } = yield* logging(preparing(there.agent, workspace));
+        const { logged, exit } = yield* logging(preparing(there.agent, workspace));
+        assert.ok(Exit.isSuccess(exit));
+        // Resumed, so that its image's fetch begins once its reads are quiet.
+        yield* there.agent.resume(resumeRequest(exit.value.manifest.snapshot));
         yield* untilSo(() => metadataReads > 0, "its pages metadata was not read");
         yield* there.agent.copy({ environment: "main", workspace: "fs-other" }, workspace);
         metadata();
         yield* untilLogged(logged, `could not keep the pages metadata of the image ${image.digest} of main/fs-abc in the node's cache, so its next checkpoint is whole until the image is fetched: the workspace's cache was cleared meanwhile`);
         assert.ok(!existsSync(join(there.cacheDir, "main", "fs-abc", "parents")));
         fetches();
+        // Its fetch ends too, and neither it nor the keeping watches the workspace's clears then.
+        yield* untilLogged(logged, "were fetched into it: they are not kept");
+        yield* untilSo(() => clears.counted() === 0, "the fetch or the keeping still watches the workspace's clears");
       })
     )
   ).then((counted) => assert.deepEqual(counted, { "alasio.node_agent.parent.outcome=ClearedMeanwhile": 1 })));
@@ -4242,51 +4258,95 @@ test("a fetch of a restored snapshot's image that fails leaves nothing of it sta
     })
   ));
 
-test("a fetch of an image whose workspace's cache is cleared before room is made for it makes none, evicting nothing for what it would not keep", () =>
+test("a fetch of a restored snapshot's image stopped as its agent stops leaves what it staged to the next agent's clean, waiting on no holder of the workspace", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
       const workspace = { environment: "main", workspace: "fs-abc" };
-      const taker = yield* node("node-1");
-      const base = yield* taker.agent.checkpoint(request("fs-abc"));
-      yield* taker.agent.checkpoint(request("fs-other"));
+      const base = yield* (yield* node("node-1")).agent.checkpoint(request("fs-abc"));
       const [image] = base.layers;
       assert.ok(image);
-      // As the fetch looks at the marks of the pages its restore wrote through, which say they are not whole, the workspace
-      // is copied over: the fetch, which then downloads the image whole, makes room for it only after that.
-      let there: Node | null = null;
-      let cleared = false;
-      let copying: Fiber.Fiber<Manifest, unknown> | null = null;
-      const roomsAfterClear: number[] = [];
-      there = yield* node("node-2", {
-        restoresWithPagesCacheSince: RELEASE,
-        cache: (cache) => ({
-          ...cache,
-          clear: (environment, name) => cache.clear(environment, name).pipe(Effect.tap(() => Effect.sync(() => void (cleared = cleared || name === "fs-abc")))),
-          room: (bytes, spared) => Effect.sync(() => void (cleared && roomsAfterClear.push(bytes))).pipe(Effect.andThen(cache.room(bytes, spared))),
-          pagesMarks: (pages) =>
-            Effect.gen(function*() {
-              if (copying === null && there !== null) {
-                copying = yield* Effect.forkDetach(there.agent.copy({ environment: "main", workspace: "fs-other" }, workspace));
-                yield* untilSo(() => cleared, "the workspace was not copied over");
-              }
-              return yield* cache.pagesMarks(pages);
-            }),
-        }),
-      });
-      const here = there;
-      const runscDir = here.releases.dirOf(RELEASE);
-      writeFileSync(join(runscDir, "hold-wait"), "");
-      const { logged, exit } = yield* logging(preparing(here.agent, workspace));
-      assert.ok(Exit.isSuccess(exit));
-      writtenByGofer(join(exit.value.imagePath, "pages-cache", "pages.img"), s3.objects.get(`main/fs-abc/layers/${image.digest}/pages.img`)!, image.digest, { complete: false });
-      yield* here.agent.resume(resumeRequest(base.snapshot));
-      rmSync(join(runscDir, "hold-wait"));
-      yield* untilLogged(logged, `the node's cache of main/fs-abc was cleared as the images of its snapshot ${base.snapshot} were fetched into it: they are not kept`);
-      assert.deepEqual(roomsAfterClear, []);
-      assert.ok(copying !== null);
-      yield* Fiber.join(copying);
+      const there = yield* node("node-2", { quietMs: 100 });
+      const runscDir = there.releases.dirOf(RELEASE);
+      // The first get of its image's files held, as one of a large image takes its time.
+      let gotten = () => {};
+      const held = new Promise<void>((resolve) => (gotten = resolve));
+      let holding = 0;
+      s3.holdGet = (key) => (key.startsWith(`main/fs-abc/layers/${image.digest}/`) && holding === 0 ? ((holding += 1), held) : null);
+      // An agent of the node's, stopped as its fetch downloads and a checkpoint of the workspace's sandbox holds the workspace,
+      // its runsc held.
+      let stoppingAt = 0;
+      const stopping = yield* Effect.forkDetach(Effect.scoped(Effect.gen(function*() {
+        const agent = yield* there.restarted;
+        const { exit } = yield* logging(preparing(agent, workspace));
+        assert.ok(Exit.isSuccess(exit));
+        yield* agent.resume(resumeRequest(exit.value.manifest.snapshot));
+        yield* untilSo(() => holding > 0, "its image was not fetched");
+        writeFileSync(join(runscDir, "hold-checkpoint"), "");
+        yield* Effect.forkDetach(agent.checkpoint(request("fs-abc")));
+        yield* untilSo(() => there.releases.calls(RELEASE).some((args) => args.includes("checkpoint")), "its sandbox was not checkpointed");
+        stoppingAt = Date.now();
+      })));
+      const stopped = yield* Effect.sync(() => stopping.pollUnsafe() !== undefined).pipe(
+        Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (done) => done || (stoppingAt > 0 && Date.now() - stoppingAt > 10_000) }),
+      );
+      const stoppedMs = Date.now() - stoppingAt;
+      // The checkpoint, and the fetch's get, let go, whatever came of the stop.
+      rmSync(join(runscDir, "hold-checkpoint"), { force: true });
+      gotten();
+      yield* Fiber.join(stopping);
+      assert.ok(stopped, `the agent had not stopped ${stoppedMs} ms after it was asked to, its fetch waiting on the checkpoint that held the workspace`);
     })
   ));
+
+test("a fetch of an image whose workspace's cache is cleared before room is made for it makes none, evicting nothing for what it would not keep: neither for the image downloaded whole, its pages not written whole by its restore, nor for its other files, beside the pages its restore wrote whole", async () => {
+  for (const complete of [false, true]) {
+    await withBucket(({ s3, node }) =>
+      Effect.gen(function*() {
+        const workspace = { environment: "main", workspace: "fs-abc" };
+        const taker = yield* node("node-1");
+        const base = yield* taker.agent.checkpoint(request("fs-abc"));
+        yield* taker.agent.checkpoint(request("fs-other"));
+        const [image] = base.layers;
+        assert.ok(image);
+        // As the fetch looks at the marks of the pages its restore wrote through, the workspace is copied over: the fetch, which
+        // then downloads the image whole, or the other files beside its pages, makes room for them only after that.
+        let there: Node | null = null;
+        let cleared = false;
+        let copying: Fiber.Fiber<Manifest, unknown> | null = null;
+        const roomsAfterClear: number[] = [];
+        there = yield* node("node-2", {
+          restoresWithPagesCacheSince: RELEASE,
+          cache: (cache) => ({
+            ...cache,
+            clear: (environment, name) => cache.clear(environment, name).pipe(Effect.tap(() => Effect.sync(() => void (cleared = cleared || name === "fs-abc")))),
+            room: (bytes, spared) => Effect.sync(() => void (cleared && roomsAfterClear.push(bytes))).pipe(Effect.andThen(cache.room(bytes, spared))),
+            pagesMarks: (pages) =>
+              Effect.gen(function*() {
+                const marks = yield* cache.pagesMarks(pages);
+                if (copying === null && there !== null) {
+                  copying = yield* Effect.forkDetach(there.agent.copy({ environment: "main", workspace: "fs-other" }, workspace));
+                  yield* untilSo(() => cleared, "the workspace was not copied over");
+                }
+                return marks;
+              }),
+          }),
+        });
+        const here = there;
+        const runscDir = here.releases.dirOf(RELEASE);
+        writeFileSync(join(runscDir, "hold-wait"), "");
+        const { logged, exit } = yield* logging(preparing(here.agent, workspace));
+        assert.ok(Exit.isSuccess(exit));
+        writtenByGofer(join(exit.value.imagePath, "pages-cache", "pages.img"), s3.objects.get(`main/fs-abc/layers/${image.digest}/pages.img`)!, image.digest, { complete });
+        yield* here.agent.resume(resumeRequest(base.snapshot));
+        rmSync(join(runscDir, "hold-wait"));
+        yield* untilLogged(logged, `the node's cache of main/fs-abc was cleared as the images of its snapshot ${base.snapshot} were fetched into it: they are not kept`);
+        assert.deepEqual(roomsAfterClear, [], JSON.stringify({ complete }));
+        assert.ok(copying !== null);
+        yield* Fiber.join(copying);
+      })
+    );
+  }
+});
 
 test("a forget of the workspace, or a copy over it, stops its compaction, as a restore's prepare does", () =>
   added("alasio.node_agent.compactions", () =>
@@ -5031,22 +5091,54 @@ test("the node's cache clears a workspace once it has moved it aside, whatever o
   }
 });
 
-test("the node's cache clears a workspace it cannot move aside, as one that is a mount's, where it is", async () => {
+test("the node's cache clears a workspace it cannot move aside where it is: whole, where its environment's directory is a mount of its own (EXDEV); all it holds, the directory kept, where it is a mount point itself (EBUSY)", async () => {
+  for (const [code, kept] of [["EXDEV", false], ["EBUSY", true]] as const) {
+    const root = mkdtempSync(join(tmpdir(), "alasio-node-cache-"));
+    try {
+      const cache = makeSnapshotCache({
+        root,
+        budget: 1024 ** 3,
+        graceMs: 0,
+        move: () => Promise.reject(Object.assign(new Error(`${code}: the directory cannot be moved`), { code })),
+      });
+      await Effect.runPromise(Effect.gen(function*() {
+        yield* cacheImage(cache, "fs-abc", D1, 0);
+        yield* cache.clear("main", "fs-abc");
+      }));
+      const directory = join(root, "main", "fs-abc");
+      assert.deepEqual(existsSync(directory) ? readdirSync(directory) : null, kept ? [] : null, code);
+      assert.deepEqual(readdirSync(root).filter((name) => name.startsWith(".")), [], code);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the node's cache stages pages metadata whatever removes the workspace's directory of them meanwhile while it holds nothing, as a prune of a discarded write does", async () => {
   const root = mkdtempSync(join(tmpdir(), "alasio-node-cache-"));
+  const parents = join(root, "main", "fs-abc", "parents");
+  // Another process removing it as soon as it holds nothing, again and again, a tenth of a millisecond apart, as a prune
+  // does once: the window between its making and the staging's is hit, but not every time.
+  const remover = spawn(process.execPath, ["-e", `
+    const { rmdirSync } = require("node:fs");
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      try {
+        rmdirSync(process.argv[1]);
+      } catch {}
+      Atomics.wait(pause, 0, 0, 0.1);
+    }
+  `, parents], { stdio: "ignore" });
   try {
-    const cache = makeSnapshotCache({
-      root,
-      budget: 1024 ** 3,
-      graceMs: 0,
-      move: () => Promise.reject(Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" })),
-    });
-    await Effect.runPromise(Effect.gen(function*() {
-      yield* cacheImage(cache, "fs-abc", D1, 0);
-      yield* cache.clear("main", "fs-abc");
-    }));
-    assert.equal(existsSync(join(root, "main", "fs-abc")), false);
-    assert.deepEqual(readdirSync(root).filter((name) => name.startsWith(".")), []);
+    const cache = makeSnapshotCache({ root, budget: 1024 ** 3, graceMs: 0 });
+    for (let round = 0; round < 200; round++) {
+      const staged = await Effect.runPromise(cache.stageParent("main", "fs-abc", D1));
+      assert.ok(existsSync(staged), staged);
+      rmSync(staged, { recursive: true, force: true });
+    }
   } finally {
+    remover.kill();
+    await new Promise((resolve) => remover.once("exit", resolve));
     rmSync(root, { recursive: true, force: true });
   }
 });
