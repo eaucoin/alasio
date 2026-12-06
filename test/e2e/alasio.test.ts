@@ -2711,6 +2711,16 @@ if (inShard("snapshots")) {
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
       const agents = await nodeAgents();
       for (const pod of agents.values()) await kube.execOk(NAMESPACE, pod, ["rm", "-rf", `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${big}`], { container: "node-agent" });
+      // By URLs, each node reading its store slowly until the agent stopped is gone, as one far away, so that the agent is
+      // stopped while it follows the restore's reads, never after it has seen them read every page: as through the proxy,
+      // whose restore the agent that comes back serves the rest of.
+      const throttled = RESTORE_READS === "presigned" ? await Promise.all([...agents].map(async ([node, pod]) => ({ node, pod, store: await storeThrottled(pod) }))) : [];
+      let slowed = throttled.length > 0;
+      const unslowed = async () => {
+        if (!slowed) return;
+        slowed = false;
+        await undoThrottles(throttled);
+      };
       // Every node agent's log followed from its start, for the one that resumes the sandbox.
       const resuming = [...agents.entries()].map(([node, pod]) => ({ node, pod, log: following(NAMESPACE, pod, "node-agent", new RegExp(`resumed the sandbox of ${SESSIONS}/${big} in `, "u")) }));
       const answered = turn(`hello with ${BIG_REPL_MEBIBYTES} MiB, its node's agent stopped`);
@@ -2727,6 +2737,9 @@ if (inShard("snapshots")) {
         }
       }).finally(() => {
         for (const { log } of resuming) log.stop();
+      }).catch(async (error: unknown) => {
+        await unslowed();
+        throw error;
       });
       // What it says before and as it stops, followed from its start and from before its stop:
       // once its container is gone, its log can no more be read, though its pod is still
@@ -2744,16 +2757,16 @@ if (inShard("snapshots")) {
         : `the restore of ${SESSIONS}/${big} has been served all [1-9]\\d* bytes of its pages through the node agent`, "u"));
       const unsaid = following(NAMESPACE, agent, "node-agent", new RegExp(`runsc does not say how many bytes of pages the restore of ${SESSIONS}/${big} reads`, "u"));
       const log = { stop: () => [waits, servedAll, unsaid].forEach((each) => each.stop()) };
-      let readAllBefore: string | undefined;
       await Promise.all([waits.started, servedAll.started, unsaid.started]);
       const stoppedAt = Date.now();
       await kube.remove(ref("Pod", agent, NAMESPACE));
       try {
         await until(`the node agent ${agent} gone`, async () => ((await kube.get(ref("Pod", agent, NAMESPACE))) === null ? true : undefined), 1_800_000);
         t.diagnostic(`the node agent ${agent} was gone ${Date.now() - stoppedAt} ms after it was stopped`);
+        // The rest of its pages read as fast as its store gives them.
+        await unslowed();
         const within = <A>(said: Promise<A>) => Promise.race([said, sleep(30_000).then(() => undefined)]);
         const [waited, all, warned] = await Promise.all([within(waits.said), within(servedAll.said), within(unsaid.said)]);
-        readAllBefore = all;
         assert.equal(warned, undefined, `the node agent ${agent} said runsc did not tell the bytes of pages of ${big}'s image: ${warned}`);
         if (throughSocket) {
           assert.equal(waited, undefined, `the node agent ${agent} waited on a restore through its socket: ${waited}`);
@@ -2775,11 +2788,12 @@ if (inShard("snapshots")) {
         assert.match(summed.notice ?? "", CAME_BACK_WHOLE);
       } finally {
         log.stop();
+        await unslowed();
         await until(`a node agent ready again on ${node}`, async () => ((await nodeAgents()).has(node) ? true : undefined), 300_000);
       }
       // The agent that came back took the restore's token back, as the one stopped kept it on the node; or, by URLs, the
-      // following of its reads, where the one stopped followed them still, as it does until it has seen them read every page.
-      if (throughSocket && (RESTORE_READS !== "presigned" || readAllBefore === undefined)) {
+      // following of its reads, which the one stopped followed still.
+      if (throughSocket) {
         const again = (await nodeAgents()).get(node) ?? "";
         const tookBack = RESTORE_READS === "presigned"
           ? /the node agent took back the following of [1-9]\d* restores reading the snapshots bucket by URLs/u

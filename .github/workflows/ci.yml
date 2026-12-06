@@ -98,9 +98,10 @@ jobs:
   # how alasio is scaled, sized and drained, sessions' whole-sandbox snapshots, conversations'
   # harnesses in pools of their own, and, on the
   # host target alone, as the box's, alasio upgraded from the release before
-  # (test/e2e/harness.ts). The snapshots shard runs once more in Docker on one node, its
-  # restores reading the bucket through the node agents' proxy, as an operator may have them,
-  # rather than by URLs straight from the store, as they do unless said: docker/0/snapshots/proxy.
+  # (test/e2e/harness.ts). The snapshots shard runs once more in Docker, on one node and on two,
+  # its restores reading the bucket through the node agents' proxy, as an operator may have
+  # them, rather than by URLs straight from the store, as they do unless said:
+  # docker/0/snapshots/proxy and docker/2/snapshots/proxy.
   # All of them, or those the run's shards input names, each word of it a shard on every
   # cluster, target/shard on its target's, target/agents/shard on one, or that and how its
   # restores read, so that a word names the proxy's job with the rest of its shard's; a word
@@ -128,7 +129,7 @@ jobs:
               | $cluster + {shard: $shard}
               | select(.shard != "upgrade" or .target == "host")
               | if .target == "host" and .shard == "sessions" then . + {firewall: "ufw"} else . end]
-            + [{target: "docker", agents: 0, shard: "snapshots", reads: "proxy"}]
+            + [{target: "docker", agents: (0, 2), shard: "snapshots", reads: "proxy"}]
             | . as $jobs
             | [$shards | splits("[\\s,]+") | select(. != "")] as $words
             | [$words[] | select(. as $word | $jobs | any(named($word)) | not)] as $unnamed
