@@ -403,9 +403,14 @@ const workloadsOf = (objects: readonly KubernetesObject[]): ObjectRef[] =>
 /**
  * Applies `objects` in the order of PHASES, as the module says, without waiting for their
  * workloads but those others wait for, within the timeout those waits share (sharedAfter): how
- * many milliseconds they waited.
+ * many milliseconds they waited. `beforeWorkloads` runs once what the workloads need is
+ * applied, before the room they ask is weighed and any of them is applied.
  */
-const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObject[], options: WaitOptions): Effect.fn.Return<number, ApplyError, KubeApi> {
+const applyPhases = Effect.fnUntraced(function*(
+  objects: readonly KubernetesObject[],
+  options: WaitOptions,
+  beforeWorkloads: Effect.Effect<void, never, KubeApi> = Effect.void,
+): Effect.fn.Return<number, ApplyError, KubeApi> {
   const kube = yield* KubeApi;
   const unplaced = objects.filter((object) => !MADE_KINDS.some((each) => each.kind === object.kind && each.apiVersion === object.apiVersion));
   if (unplaced.length > 0) return yield* Effect.die(new Error(`alasio does not apply ${unplaced.map((object) => describeRef(refOf(object))).join(", ")}`));
@@ -426,6 +431,7 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
     }
     if (phase.includes("PriorityClass")) yield* replaceChangedClasses(batch, options);
     if (phase.includes("Deployment")) {
+      yield* beforeWorkloads;
       // Each Deployment given the hash of its template, which says whether the apply rolls it (./room.ts). No pod of the
       // platform's rolled before the nodes have room for what they ask more, their surge pods among it, as none takes another
       // pod's place; another rolled without a surge pod where what is left has no room for it.
@@ -487,16 +493,20 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
   return spent;
 });
 
-/** Applies the installation `objects` are, deletes what it no longer has, and waits until its workloads run. */
+/**
+ * Applies the installation `objects` are, deletes what it no longer has, and waits until its
+ * workloads run; `beforeWorkloads` run before any workload is applied (applyPhases).
+ */
 export const applyInstallation = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   options: WaitOptions,
+  { beforeWorkloads }: { readonly beforeWorkloads?: Effect.Effect<void, never, KubeApi> } = {},
 ): Effect.fn.Return<void, ApplyError, KubeApi> {
   const desired = objects.map(labelled);
   // A scaler no longer wanted goes before the workloads are applied, as it would set the
   // replicas they are given back to its own.
   yield* removeFinalized(yield* staleOf(desired, FINALIZED_KINDS), options);
-  const spent = yield* applyPhases(desired, options);
+  const spent = yield* applyPhases(desired, options, beforeWorkloads);
   yield* prune(desired, options);
   yield* awaitReady(workloadsOf(desired), yield* sharedAfter(options, spent));
 });

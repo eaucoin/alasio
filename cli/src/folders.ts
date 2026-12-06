@@ -4,6 +4,9 @@
  * `alasio folder restart`, which lets a conversation's instances go, saved whole, so its next
  * message makes them anew. Each asked by main's token, signed by main's own key.
  */
+import { isDeepStrictEqual } from "node:util";
+
+import type { KubernetesObject, V1ConfigMap } from "@kubernetes/client-node";
 import { Effect, Schema } from "effect";
 
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
@@ -11,6 +14,8 @@ import { folderKey } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
 import type { KubeApi, KubeApiError } from "./kube/api.ts";
+import { NAMESPACE } from "./manifests/common.ts";
+import { GATEWAY } from "./manifests/sandbox-gateway.ts";
 
 /** A folder instance, as the gateway lists it. */
 const FolderInstance = Schema.Struct({
@@ -63,6 +68,49 @@ export function describeFolders(listing: FolderListing, now: number): string[] {
     return `${of}: ${bound}${failed}`;
   })];
 }
+
+/**
+ * Whether the folder instances' pod template the sandbox gateway's configuration of `objects`
+ * gives differs from the one of `liveGateway`, the configuration the cluster's gateway runs
+ * (its ConfigMap's config.json), where that has folder instances: those bound hold the template
+ * they were made of, its memory's request among it, until they are let go. Pure, for tests.
+ */
+export function folderTemplateChanged(liveGateway: string | undefined, objects: readonly KubernetesObject[]): boolean {
+  const templateOf = (config: string | undefined): unknown => {
+    try {
+      return (JSON.parse(config ?? "null") as { readonly folders?: { readonly template?: unknown } | null } | null)?.folders?.template ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const live = templateOf(liveGateway);
+  if (live === null) return false;
+  const gateway = objects.find(({ kind, metadata }) => kind === "ConfigMap" && metadata?.namespace === NAMESPACE && metadata.name === GATEWAY) as V1ConfigMap | undefined;
+  return !isDeepStrictEqual(live, templateOf(gateway?.data?.["config.json"]));
+}
+
+/**
+ * Lets every folder instance bound go, saved whole as it stops, as `alasio folder restart`
+ * does, so the next message makes it anew, of the template the gateway then has: what an
+ * upgrade runs before it applies the workloads where the folder template changes
+ * (folderTemplateChanged), so an instance holds what it requests by the old template no longer,
+ * through the rest of the upgrade. One the gateway does not let go, or a listing it does not
+ * answer, is said, and the upgrade goes on.
+ */
+export const releaseFolders: Effect.Effect<void, never, KubeApi> = Effect.gen(function*() {
+  const listing = yield* folderInstances;
+  if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
+  for (const { key, conversation, harness, pod } of listing.listed) {
+    if (pod === null) continue;
+    const said = yield* asMain(key, "POST", "/release").pipe(
+      Effect.map(({ status, text }) =>
+        status === 204 ? `let ${conversation}'s folder instance under ${harness} go, saved, before applying the workloads, as its template changes` : `the sandbox gateway did not let ${conversation}'s folder instance under ${harness} go (${status}): ${text}`
+      ),
+      Effect.catch((error) => Effect.succeed(`${conversation}'s folder instance under ${harness} could not be let go: ${error.message}`)),
+    );
+    yield* Effect.logInfo(said);
+  }
+});
 
 /**
  * Lets the folder instances of `conversation` go, each harness's, saved whole as each stops,

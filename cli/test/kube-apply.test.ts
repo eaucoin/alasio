@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KubeConfig, type KubernetesObject, type V1Deployment, type V1Node } from "@kubernetes/client-node";
+import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1Deployment, type V1Node, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
+import { folderTemplateChanged } from "../src/folders.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation } from "../src/kube/apply.ts";
@@ -668,6 +669,48 @@ test("an apply rolls a Deployment without a surge pod where the node has no room
   setUp(short.kube, platform.added);
   await assert.rejects(short.run(applyInstallation(objects, WAIT)), /the platform's pods ask .* more memory than they hold/u);
   assert.equal(short.kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/statefulsets/alasio-seaweedfs-master")), false);
+});
+
+test("what an apply runs before its workloads, as an upgrade lets the folder instances go, runs once what they need is applied, before any of them is, and before the room they ask is weighed", async (t) => {
+  const objects = objectsOf();
+  const GIB = 2 ** 30;
+  const { kube, progress, run } = await rig(t);
+  kube.put("nodes", machineOf(platformAsks(objects) + GIB));
+  // A folder instance bound, holding 2 GiB, which leaves a GiB less than the platform asks.
+  const folder = { apiVersion: "v1", kind: "Pod", metadata: { name: "bayma-0123456789abcdef-a1b2c", namespace: "alasio-host" }, spec: { nodeName: "machine", containers: [{ name: "bayma", image: "bayma", resources: { requests: { memory: `${2 * GIB}` } } }] }, status: { phase: "Running" } };
+  kube.put("pods", folder);
+  let at = -1;
+  const released = Effect.sync(() => {
+    at = kube.changes.length;
+    kube.drop("/api/v1/namespaces/alasio-host/pods/bayma-0123456789abcdef-a1b2c");
+  });
+  await run(applyInstallation(objects, WAIT, { beforeWorkloads: released }));
+  const workload = ({ method, path }: { readonly method: string; readonly path: string }) => method === "PATCH" && /\/(?:deployments|statefulsets|daemonsets)\//u.test(path);
+  assert.ok(at > 0);
+  // What the workloads need, the Jobs that make it among it, applied before; no workload.
+  assert.ok(kube.changes.slice(0, at).some(({ method, path }) => method === "PATCH" && path.includes("/jobs/")));
+  assert.equal(kube.changes.slice(0, at).some(workload), false);
+  assert.ok(kube.changes.slice(at).some(workload));
+  // The room weighed after: what the folder instance held, freed, waited for by none.
+  assert.ok(!progress.some((line) => line.includes("waiting for room")), progress.join("\n"));
+});
+
+test("an upgrade lets the folder instances go before the workloads where the gateway's configuration gives them another template than the one its gateway runs, and only then", () => {
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } });
+  const gateway = objects.find(({ kind: of, metadata }) => of === "ConfigMap" && metadata?.name === "alasio-sandbox-gateway") as V1ConfigMap | undefined;
+  const config = JSON.parse(gateway?.data?.["config.json"] ?? "{}") as { folders: { template: V1PodTemplateSpec } | null };
+  assert.ok(config.folders);
+  const live = (change: (template: V1PodTemplateSpec) => void) => {
+    const before = structuredClone(config);
+    if (before.folders) change(before.folders.template);
+    return JSON.stringify(before);
+  };
+  assert.equal(folderTemplateChanged(JSON.stringify(config), objects), false);
+  // The release before's template, which requested more memory.
+  assert.equal(folderTemplateChanged(live((template) => void (template.spec!.containers[0]!.resources = { requests: { memory: "4Gi" } })), objects), true);
+  // No folder instance runs where the gateway has none, nor where no gateway runs yet.
+  assert.equal(folderTemplateChanged(JSON.stringify({ ...config, folders: null }), objects), false);
+  assert.equal(folderTemplateChanged(undefined, objects), false);
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {

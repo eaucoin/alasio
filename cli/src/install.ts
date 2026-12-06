@@ -13,6 +13,7 @@ import { Effect, Result, Schema } from "effect";
 import { type ApiServer, readApiServer } from "./api-server.ts";
 import { gvisorReleases as gvisorReleasesOf, NODE_PINS } from "./cluster/node.ts";
 import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind } from "./config.ts";
+import { folderTemplateChanged, releaseFolders } from "./folders.ts";
 import { type BaselineDecision, decideCpuBaseline, recordedBaseline, sameBaseline, surveyCpu } from "./cpu-baseline.ts";
 import { clusterReleases } from "./kept-releases.ts";
 import { describeRef, hasStatus, kind, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
@@ -193,7 +194,8 @@ export const checkInstallation = Effect.fnUntraced(function*(
 
 /**
  * Applies the installation `config` describes, once its bot is set, waits until it runs,
- * and has Telegram deliver main's bot's updates to it. It holds sessions, which are
+ * and has Telegram deliver main's bot's updates to it. Where the folder instances' template
+ * changes, the bound ones are let go, saved, before any workload is applied. It holds sessions, which are
  * snapshotted, to the CPU baseline it recorded before, then to the one the node agents' pods
  * then say (./cpu-baseline.ts), applied again where that differs.
  */
@@ -208,7 +210,9 @@ export const install = Effect.fnUntraced(function*(
   yield* ensureBotChecksumKey;
   const { bot, settings, objects, liveGateway, recorded, gvisorReleases, checksum, apiServer, mountServices } = yield* checkInstallation(config, options);
   const route = yield* ensureRoute("main", bot.allowedUserIds);
-  yield* applyInstallation(objects, options);
+  // The folder instances let go, saved, before the workloads are applied where their template changes, so none holds the
+  // memory the old one requests while the workloads roll beside it (./folders.ts releaseFolders).
+  yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders } : {});
   yield* registerBot(settings, "main", bot, route, options);
   const installed = { bot, claude: settings.alasio.claude.existingSecret !== "", apiServerUnconfined: apiServerUnconfined(settings, apiServer) };
   const decision = decideCpuBaseline(yield* surveyCpu, recorded);

@@ -48,9 +48,10 @@
 # that reads all of its input (FILENAME == ARGV[1]), a match in a string by a here-string or
 # [[ =~ ]], and a mount by its type whole (fuse is neither fusectl nor fuse.rawBridge).
 #
-# The upgrade takes an installation of 10.0.30 to this release, rolling the platform's
-# Deployments only once the nodes have room for their surge pods too, and each other
-# Deployment without a surge pod where they have no room for it. What the release before the
+# The upgrade takes an installation of 10.0.30 to this release, letting the folder instances
+# go, saved, before it applies the workloads where their template changes; rolling the
+# platform's Deployments only once the nodes have room for their surge pods too, and each
+# other Deployment without a surge pod where they have no room for it. What the release before the
 # last left, which the cut-over from it deleted and which may have been written again as that
 # cut-over ran, one section deletes again after it.
 #
