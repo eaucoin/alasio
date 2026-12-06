@@ -375,6 +375,15 @@ const QUOTA_REPAIRS = 5;
 const CLONE_WITHIN_MS = OPERATION_LIMIT_SECONDS * 1000 - 15_000;
 
 /**
+ * How long ago another node's agent must have marked a clone's target (CLONING_FILE) for this
+ * one to take that clone for abandoned, its agent gone: past the most a clone may run, the bound
+ * of the API's change that runs it (./server.ts CHANGE_BOUNDS operation, OPERATION_LIMIT_SECONDS),
+ * not CLONE_WITHIN_MS, which bounds its quota's repairs alone, the copy before them running to
+ * that bound; and a minute more, as the mark is of the other node's clock.
+ */
+export const ABANDONED_CLONE_AFTER_MS = OPERATION_LIMIT_SECONDS * 1000 + 60_000;
+
+/**
  * How long an attach waits for a workspace's quota to be held by the node's mount once it is
  * set: two of JuiceFS's heartbeats, at which its client loads quotas anew (12 s each, and as
  * much as a twentieth more, pkg/meta base.go refresh, pkg/utils JitterIt), under the 30 s the
@@ -553,8 +562,8 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
    * Why `target`, of the workspace `key` (`<environment>/<workspace>`), is a clone's half, which a
    * clone of it removes and makes again: one left empty; or marked (CLONING_FILE) by this node's
    * agent and cloned by none of this agent's now, as one an agent killed as it cloned leaves; or
-   * by another node's agent longer ago than a clone may take (WorkspacesOptions cloneWithinMs),
-   * whose agent is gone. Null for a workspace, and for a clone another node's agent may run still.
+   * by another node's agent longer ago than a clone may run (ABANDONED_CLONE_AFTER_MS), whose
+   * agent is gone. Null for a workspace, and for a clone another node's agent may run still.
    */
   const halfMadeClone = (target: string, key: string): Effect.Effect<string | null> =>
     Effect.promise(async () => {
@@ -565,7 +574,7 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
       const marked: { readonly node?: unknown; readonly atMs?: unknown } = await readFile(join(target, CLONING_FILE), "utf8").then((text) => JSON.parse(text) as object, () => ({}));
       const atMs = typeof marked.atMs === "number" ? marked.atMs : 0;
       if (marked.node === node) return cloning.has(key) ? null : "begun by this node's agent before it stopped";
-      return Date.now() - atMs > cloneWithinMs ? `begun by ${String(marked.node)} ${Math.round((Date.now() - atMs) / 60_000)} min ago` : null;
+      return Date.now() - atMs > ABANDONED_CLONE_AFTER_MS ? `begun by ${String(marked.node)} ${Math.round((Date.now() - atMs) / 60_000)} min ago` : null;
     });
   /** Workspace storage mounted at the workspaces' root, as the module says; refused, saying `what` cannot be done, where it is not. */
   const storage = (what: string) =>

@@ -10,9 +10,10 @@ import { Effect, Fiber } from "effect";
 import pins from "../cluster/node/pins.json" with { type: "json" };
 import { containerdFiles } from "../cli/src/cluster/k3s.ts";
 import type { Manifest } from "../src/node-agent/agent.ts";
-import { ATTACH_MOUNT, CONTAINERD, OPERATION_LIMIT_SECONDS } from "../src/node-agent/names.ts";
+import { ATTACH_MOUNT, CONTAINERD } from "../src/node-agent/names.ts";
+import { CHANGE_BOUNDS } from "../src/node-agent/server.ts";
 import { runscFlags } from "../src/node-agent/runsc.ts";
-import { CLONING_FILE, holdsQuota, lookOnNode, mountPoints, reaching, WorkspaceRefused } from "../src/node-agent/workspaces.ts";
+import { ABANDONED_CLONE_AFTER_MS, CLONING_FILE, holdsQuota, lookOnNode, mountPoints, reaching, WorkspaceRefused } from "../src/node-agent/workspaces.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
 import { workspacesNode } from "./support/node-workspaces.ts";
 import { childrenOf, endedSpan } from "./support/spans.ts";
@@ -675,7 +676,7 @@ test("a clone's target an agent left half-made, as one killed as it cloned leave
       assert.equal(existsSync(join(target, CLONING_FILE)), false);
       assert.equal((await Effect.runPromise(at.workspaces.quota({ environment: "main", workspace })))?.capacityBytes, 1024 ** 3);
     };
-    const longAgo = Date.now() - OPERATION_LIMIT_SECONDS * 1000 - 60_000;
+    const longAgo = Date.now() - ABANDONED_CLONE_AFTER_MS - 1_000;
     // Left empty, as an agent killed as it began leaves it.
     left("fs-empty", null);
     await cloned("fs-empty");
@@ -685,10 +686,14 @@ test("a clone's target an agent left half-made, as one killed as it cloned leave
     // Marked by another node's agent longer ago than a clone may take: that agent is gone.
     left("fs-gone", { node: "node-other", atMs: longAgo });
     await cloned("fs-gone");
-    // Marked by another node's agent lately, which may clone it still: refused, and left as it is.
-    const other = left("fs-other", { node: "node-other", atMs: Date.now() });
-    assert.equal(await refusal(at.workspaces.clone(source, { environment: "main", workspace: "fs-other" }, 1024 ** 3)), 409);
-    assert.equal(readFileSync(join(other, "files", "workspace", "half"), "utf8"), "half of it");
+    // Marked by another node's agent lately, which may clone it still: refused, and left as it is; so too one in its last
+    // seconds, its copy running to its change's bound, past the bound its quota's repairs are cut to.
+    assert.ok(ABANDONED_CLONE_AFTER_MS > CHANGE_BOUNDS.operation);
+    for (const [workspace, atMs] of [["fs-other", Date.now()], ["fs-other-late", Date.now() - CHANGE_BOUNDS.operation + 5_000]] as const) {
+      const other = left(workspace, { node: "node-other", atMs });
+      assert.equal(await refusal(at.workspaces.clone(source, { environment: "main", workspace }, 1024 ** 3)), 409, workspace);
+      assert.equal(readFileSync(join(other, "files", "workspace", "half"), "utf8"), "half of it");
+    }
     // A workspace, whole, unmarked: refused, as one there already.
     assert.equal(await refusal(at.workspaces.clone(source, { environment: "main", workspace: "fs-killed" }, 1024 ** 3)), 409);
     // Cloned by this agent now: refused, as another's clone of it runs.
