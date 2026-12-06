@@ -1308,10 +1308,12 @@ describe("object store", () => {
     assert.equal(refused.failure.message, "objectStore.bundled.filerStore.resources.limits.memory must be at least 1.4 GiB, twice what its entries take, for the fork that writes its snapshots");
   });
 
-  test("runs three masters in Raft when asked, each naming the others, and never two", () => {
+  test("runs three masters in Raft when asked, each naming the others, electing a leader within seconds of the last one's end, and never two", () => {
     const objects = install({ objectStore: { bundled: { masters: { scaling: { min: 3, max: 3 } } } } });
     const peers = [0, 1, 2].map((ordinal) => `alasio-seaweedfs-master-${ordinal}.alasio-seaweedfs-master.alasio.svc.cluster.local:9333`).join(",");
     assert.ok(args(objects, "StatefulSet", "alasio-seaweedfs-master").includes(`-peers=${peers}`));
+    // A leader that ends is followed by another within 3 to 6 s, not SeaweedFS's 10 to 20, the store taking no object meanwhile.
+    assert.ok(args(objects, "StatefulSet", "alasio-seaweedfs-master").includes("-electionTimeout=3s"));
     assert.ok(args(objects, "StatefulSet", "alasio-seaweedfs-volume").includes(`-master=${peers}`));
     assert.ok(one<KubernetesObject>(objects, "PodDisruptionBudget", "alasio-seaweedfs-master"));
     const refused = decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } }, objectStore: { bundled: { masters: { scaling: { min: 2, max: 2 } } } } });

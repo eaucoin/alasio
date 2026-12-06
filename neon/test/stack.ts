@@ -28,6 +28,7 @@ import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE } from "../../cli/src/manifests/common.ts";
 import { HARNESS_POOLS } from "../../cli/src/manifests/harness-pools.ts";
 import { pageserverName, REPLICA_NAME } from "../../cli/src/manifests/neon.ts";
+import { MASTER_ELECTION_TIMEOUT_S } from "../../cli/src/manifests/object-store.ts";
 import { GATEWAY, GATEWAY_COMPONENT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { FREE_LABEL, POOL_LABEL } from "../../src/binder/names.ts";
 import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "../../src/gateway/names.ts";
@@ -1478,27 +1479,47 @@ export function neonStack(): void {
         }
       });
 
-      test("the object store's three masters elect another leader when theirs is killed, and the store takes and serves objects through it", { skip: AGENTS < 2 && "three masters, on three nodes" }, async () => {
+      test("the object store's three masters elect another leader within seconds of theirs being killed, and the store takes and serves objects through it as soon", { skip: AGENTS < 2 && "three masters, on three nodes" }, async () => {
         const running = await masters();
         assert.equal(running.length, 3);
-        const leaderAsSaidBy = async (master: string) => podOfAddress((JSON.parse(await onMaster("/cluster/status", master)) as { Leader?: string }).Leader ?? "");
-        const leader = await leaderAsSaidBy(running[0] ?? "");
-        assert.ok(running.includes(leader), `the masters' leader is ${leader}`);
-        const other = running.find((master) => master !== leader) ?? "";
-        // A leader is a pod's instance: the killed one's pod is made anew, which may be elected.
+        /** What `master` says of the masters' Raft: whether it leads, and the leader it last heard of, which a master that follows says until it stands for election. */
+        const statusOf = async (master: string) => {
+          const { IsLeader, Leader } = JSON.parse(await onMaster("/cluster/status", master)) as { IsLeader?: boolean; Leader?: string };
+          return { leads: IsLeader === true, leader: podOfAddress(Leader ?? "") };
+        };
+        // A leader is a pod's instance: the killed one's pod is made anew, under its name, which may be elected.
         const instance = async (pod: string) => (await kube.get<V1Pod>(ref("Pod", pod, NAMESPACE)))?.metadata?.uid ?? "";
+        /** The master that leads, as it says of itself and another says of it, and that is not the instance `not`; or null. */
+        const elected = async (not: string) => {
+          const now = await masters();
+          const said = await Promise.all(now.map(async (master) => ({ master, ...(await statusOf(master).catch(() => ({ leads: false, leader: "" }))) })));
+          for (const { master, leads } of said) {
+            if (leads && said.some((other) => other.master !== master && other.leader === master) && (await instance(master)) !== not) return master;
+          }
+          return null;
+        };
+        const leader = (await elected("")) ?? assert.fail("the masters agree on no leader");
         const killed = await instance(leader);
         await kube.kill(NAMESPACE, leader);
-        for (const deadline = Date.now() + 120_000;; await sleep(2000)) {
-          const elected = await leaderAsSaidBy(other).catch(() => "");
-          if (elected !== "" && (elected !== leader || (await instance(elected)) !== killed)) break;
-          if (Date.now() > deadline) assert.fail(`the masters elected no leader but the one killed, ${leader}: ${elected || "none"} as ${other} says`);
-        }
+        const killedAt = Date.now();
+        // Another elected once the masters that follow have heard nothing from it for their election timeout, twice it
+        // at most, not as a master that follows still names the one killed, its pod made anew under its name.
+        let next: string | null = null;
+        for (; next === null && Date.now() - killedAt < 60_000; await sleep(250)) next = await elected(killed);
+        const electedMs = Date.now() - killedAt;
+        assert.ok(next !== null, "the masters elected no leader within 60 s of theirs being killed");
+        assert.ok(electedMs <= 2 * MASTER_ELECTION_TIMEOUT_S * 1000 + 2000, `the masters elected ${next} ${electedMs} ms after ${leader} was killed`);
+        // The store takes objects through it once its parts have heard of it: within seconds, a write refused meanwhile asked again.
         const gateway = (await gateways())[0] ?? assert.fail("no gateway runs");
         const bucket = `leader-${Date.now()}`;
         try {
-          const said = await onGateway(gateway, `s3api 127.0.0.1:8333 create-bucket --bucket ${bucket} >/dev/null; head -c 65536 /dev/urandom > /tmp/led; s3api 127.0.0.1:8333 put-object --bucket ${bucket} --key led --body /tmp/led >/dev/null; s3api 127.0.0.1:8333 get-object --bucket ${bucket} --key led /tmp/back >/dev/null; cmp -s /tmp/led /tmp/back && echo same`);
-          assert.match(said, /^same$/mu);
+          let said = "";
+          for (const deadline = Date.now() + 15_000; !/^same$/mu.test(said); await sleep(500)) {
+            said = await onGateway(gateway, `s3api 127.0.0.1:8333 create-bucket --bucket ${bucket} >/dev/null 2>&1 || s3api 127.0.0.1:8333 head-bucket --bucket ${bucket}; head -c 65536 /dev/urandom > /tmp/led; s3api 127.0.0.1:8333 put-object --bucket ${bucket} --key led --body /tmp/led >/dev/null; s3api 127.0.0.1:8333 get-object --bucket ${bucket} --key led /tmp/back >/dev/null; cmp -s /tmp/led /tmp/back && echo same`).catch((error: unknown) => {
+              if (Date.now() > deadline) throw error;
+              return "";
+            });
+          }
         } finally {
           await onGateway(gateway, `aws s3 --endpoint-url http://127.0.0.1:8333 rb --force s3://${bucket} >/dev/null`).catch(() => {});
           await kube.awaitReady([ref("StatefulSet", componentName("seaweedfs-master"), NAMESPACE)], "10 minutes");
