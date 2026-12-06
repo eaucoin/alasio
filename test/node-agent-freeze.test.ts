@@ -20,7 +20,7 @@ import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerW
 import { Effect, Exit, Fiber, Scope } from "effect";
 
 import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
-import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes } from "../src/node-agent/freeze.ts";
+import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, RESUME_TRIES } from "../src/node-agent/freeze.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
@@ -92,10 +92,10 @@ const envelope = (topic: string, id: string, type: string): Buffer =>
  * stand-in of containerd on a socket, which pauses and resumes a task as runsc's state says it, and tells the events of each
  * to those subscribed to their topic, unless `silent`. A pause of a container in `failing` fails, refused, pausing nothing; one
  * in `late` pauses it, then answers past the agent's call's bound; one in `held` pauses it, then answers once `release` is
- * called; a resume answers after `resumeMs`. Whether the agent's record of the pod was there as each pause was asked is kept
+ * called, and a resume of one in `resumeHeld` so too; one of one in `resumeFailing` is refused, resuming nothing; a resume answers after `resumeMs`. Whether the agent's record of the pod was there as each pause was asked is kept
  * (`recordedAtPause`).
  */
-async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster } = {}) {
+async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeHeld = new Set<string>(), resumeFailing = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeHeld?: Set<string>; resumeFailing?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-freeze-"));
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
@@ -118,6 +118,7 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
     asked.push(`${name} ${id} in ${String(call.metadata.get("containerd-namespace")[0])}`);
     if (name === "Pause") recordedAtPause.push(existsSync(join(dir, `${NAMESPACE}_${POD}.json`)));
     if (name === "Pause" && failing.has(id)) return answer({ code: 2, details: `runsc could not pause ${id}` });
+    if (name === "Resume" && resumeFailing.has(id)) return answer({ code: 2, details: `runsc could not resume ${id}` });
     // A resume of a task not paused refused, as runsc refuses it through the shim: NOT_FOUND where it is gone, FAILED_PRECONDITION where it runs.
     if (name === "Resume") {
       const now = releases.statusOf(id);
@@ -126,7 +127,7 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
     releases.held(id, status);
     if (!silent) for (const { call: each, filters } of subscribed) if (filters.includes(`topic=="${topic}"`)) each.write(envelope(topic, id, type));
     if (name === "Pause" && late.has(id)) return void setTimeout(() => answer(null, Buffer.alloc(0)), 1_000);
-    if (name === "Pause" && held.has(id)) return void answers.push(() => answer(null, Buffer.alloc(0)));
+    if ((name === "Pause" && held.has(id)) || (name === "Resume" && resumeHeld.has(id))) return void answers.push(() => answer(null, Buffer.alloc(0)));
     if (name === "Resume" && resumeMs > 0) return void setTimeout(() => answer(null, Buffer.alloc(0)), resumeMs);
     answer(null, Buffer.alloc(0));
   };
@@ -206,7 +207,8 @@ test("a freeze pauses each task of the pod's sandbox once, through containerd's 
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
   assert.equal(node.lists(), listedBefore, "the thaw listed runsc's containers before it resumed them");
-  assert.deepEqual(node.asked.slice(2), ["Resume bayma in k8s.io", "Resume pause in k8s.io"]);
+  // The sandbox's own container first, which resumes the whole sandbox; then its other.
+  assert.deepEqual(node.asked.slice(2), ["Resume pause in k8s.io", "Resume bayma in k8s.io"]);
   assert.deepEqual(thawed, { "alasio.node_agent.freeze.action=thaw,alasio.node_agent.freeze.events=seen": 1 });
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
   assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), []);
@@ -225,6 +227,41 @@ test("a thaw resumes the tasks of the pod's sandbox all at once, so it takes as 
   assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
   // One after the other, they would take 2 s at least.
   assert.ok(thawedMs < 1_800, `the thaw of two tasks, each resumed in 1 s, took ${thawedMs} ms`);
+});
+
+test("a thaw is through once the sandbox's own container is resumed, which resumes the whole sandbox; its others are resumed after, its record kept and its lock held until they are, so a freeze asked meanwhile waits", async () => {
+  const node = await freezingNode({ resumeHeld: new Set(["bayma"]), callTimeoutMs: 5_000 });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  // Through while bayma's resume is held: the pause container's resumed first, the sandbox's own.
+  await Effect.runPromise(node.freezes.thaw(asked).pipe(Effect.timeout("2 seconds")));
+  assert.deepEqual(node.asked.slice(2, 3), ["Resume pause in k8s.io"]);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(node.asked.includes("Resume bayma in k8s.io"), node.asked.join(", "));
+  assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), ["pause", "bayma"]);
+  // A freeze asked while bayma's resume is under way waits for it.
+  const freezing = Effect.runPromise(node.freezes.freeze(asked));
+  let froze = false;
+  void freezing.then(() => void (froze = true));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(froze, false, "a freeze ran while the thaw's other resumes were under way");
+  node.answerHeld();
+  await freezing;
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
+});
+
+test("a thaw whose sandbox's other containers cannot be resumed after its own, RESUME_TRIES times, ends the sandbox outright rather than leave it half paused, its record let go", async () => {
+  const ended: string[] = [];
+  const node = await freezingNode({
+    resumeFailing: new Set(["bayma"]),
+    cluster: { leases: () => Effect.succeed([{ name: "binding-a", version: "7", holder: POD, frozen: true }]), deleting: () => Effect.succeed("running" as const), end: (namespace, pod) => Effect.sync(() => void ended.push(`${namespace}/${pod}`)) },
+  });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  await Effect.runPromise(node.freezes.thaw(asked));
+  for (const deadline = Date.now() + 5_000; ended.length === 0 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(ended, [`${NAMESPACE}/${POD}`]);
+  assert.equal(node.asked.filter((each) => each === "Resume bayma in k8s.io").length, RESUME_TRIES);
+  for (const deadline = Date.now() + 2_000; (await frozenOf(node.dir, NAMESPACE, POD)).length > 0 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), []);
 });
 
 test("a sandbox paused as a restore's is until its resume, which the agent froze none of, is neither frozen nor thawed; and a pod with no sandbox here is none to freeze", async () => {
