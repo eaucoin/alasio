@@ -97,7 +97,7 @@ import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { nodesAdmittedToStore, STORE_FROM_NODES_POLICY } from "./node-agent.ts";
 import { boundBudget } from "./disruption.ts";
 import { FILER_STORE } from "./object-store.ts";
-import { priority } from "./priorities.ts";
+import { priority, priorityClassName } from "./priorities.ts";
 import { type ScaledObject, scaledObject } from "./scalers.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
 import { JUICEFS_ADMIN, VALKEY, VALKEY_ADDRESS, WORKSPACES_CREDENTIALS, workspacesBucketUrl } from "./workspace-storage.ts";
@@ -358,6 +358,8 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     harnesses: harnessesConfig(config),
     // The policy that admits the nodes to the bundled store, which it writes, where restores read the store from the nodes' networks.
     storeFromNodes: nodesAdmittedToStore(config) ? { namespace: NAMESPACE, name: STORE_FROM_NODES_POLICY, storeLabels: selectorLabels("seaweedfs") } : null,
+    // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
+    room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor") },
   };
 }
 
@@ -438,6 +440,42 @@ function storeAdmitter(): KubernetesObject[] {
   return [role, binding, nodes, nodesBinding];
 }
 
+/**
+ * What the gateway may read and do to make room for the platform's pods on the node their
+ * claims hold them to (src/gateway/room.ts): list the cluster's nodes and pods, which are what
+ * each node has and holds, read the volumes and alasio's claims, which hold a pod to its node,
+ * delete a component of the floor in alasio's namespace, of those that may run on another node
+ * alone (./admission.ts harnessPodPolicy), and give a pod there an event of what it did or why
+ * the pod waits. A pool's pods it deletes as its pools' Roles let it.
+ */
+function roomKeeper(): KubernetesObject[] {
+  const name = `${GATEWAY}-room`;
+  const metadata = { name, labels: labels(GATEWAY_COMPONENT) };
+  const subjects = [{ kind: "ServiceAccount", name: GATEWAY, namespace: NAMESPACE }];
+  const cluster: V1ClusterRole = {
+    apiVersion: "rbac.authorization.k8s.io/v1",
+    kind: "ClusterRole",
+    metadata,
+    rules: [
+      { apiGroups: [""], resources: ["nodes", "pods"], verbs: ["list"] },
+      { apiGroups: [""], resources: ["persistentvolumes"], verbs: ["get"] },
+    ],
+  };
+  const clusterBinding: V1ClusterRoleBinding = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata, subjects, roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name } };
+  const role: V1Role = {
+    apiVersion: "rbac.authorization.k8s.io/v1",
+    kind: "Role",
+    metadata: { ...metadata, namespace: NAMESPACE },
+    rules: [
+      { apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
+      { apiGroups: [""], resources: ["events"], verbs: ["get", "create", "patch"] },
+    ],
+  };
+  const binding: V1RoleBinding = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: { ...metadata, namespace: NAMESPACE }, subjects, roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name } };
+  return [cluster, clusterBinding, role, binding];
+}
+
 /** The gateway's Deployment, its configuration's ConfigMap, and its Services. */
 function gatewayObjects(config: InstallConfig, carried: Carried): KubernetesObject[] {
   const rendered = JSON.stringify(gatewayConfig(config, carried), null, 2);
@@ -477,6 +515,8 @@ function gatewayObjects(config: InstallConfig, carried: Carried): KubernetesObje
               key(BINDING_KEY_VARIABLE, "binding-key"),
               { name: NODE_AGENT_TOKEN_VARIABLE, valueFrom: { secretKeyRef: { name: componentName("node-agent"), key: "token" } } },
               { name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } },
+              // Its own pod, which it never deletes to make room (src/gateway/room.ts).
+              { name: "POD_NAME", valueFrom: { fieldRef: { fieldPath: "metadata.name" } } },
               // Every environment's events topic, which it writes as its principal on the log (src/events/).
               { name: EVENTS_BROKERS_VARIABLE, value: LOG_BROKERS },
               { name: EVENTS_USERNAME_VARIABLE, valueFrom: { secretKeyRef: { name: logPrincipalSecret("sandbox-gateway"), key: "username" } } },
@@ -902,6 +942,7 @@ export function sandboxServiceObjects(config: InstallConfig, carried: Carried): 
   const pools = poolsOf(config, MAIN_ENVIRONMENT);
   return [
     ...gatewayIdentity(),
+    ...roomKeeper(),
     // Where restores read the bundled store from the nodes' networks, what lets it admit them.
     ...(nodesAdmittedToStore(config) ? storeAdmitter() : []),
     ...gatewayObjects(config, carried),

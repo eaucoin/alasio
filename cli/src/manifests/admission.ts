@@ -41,6 +41,7 @@ import { BUSY_ANNOTATIONS, BUSY_LABEL } from "../../../src/kube/busy-label.ts";
 import { RESTORE_ANNOTATION, RESTORE_PAUSED_ANNOTATION, RESUMED_CONDITION, SNAPSHOT_CACHE_DIR, SNAPSHOT_ID, STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS } from "../../../src/kube/sandbox-shape.ts";
 import { ATTACH_ROOT, RESTORE_POD } from "../../../src/node-agent/names.ts";
 import { componentName, labels, NAMESPACE, neonName, RELEASE } from "./common.ts";
+import { priorityClassName } from "./priorities.ts";
 
 /** A field's test, beyond its being a rendered value: given the field's CEL expression and how deep it is, the CEL that holds where it passes. */
 class Check {
@@ -575,8 +576,10 @@ export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sess
  * and write Leases to bind and release its harness pools' (./harness-pools.ts): a pod of one
  * of `pools` alone, which it makes none of, of no other workload beside it; and a Lease of a
  * binding of one of them alone, by its pool's label, as it was and as it is to be, of none of
- * what else keeps Leases there (KEDA's, VPA's, their leaders'). How a pool's pod may change, by
- * anyone, its pool's own policy says (harnessPoolPodPolicy).
+ * what else keeps Leases there (KEDA's, VPA's, their leaders'). And, in alasio's namespace, it
+ * may delete a component of the floor that may run on another node, to make room for a pod of the
+ * platform's on the node its claims hold it to (src/gateway/room.ts): a Deployment's, of no claim.
+ * How a pool's pod may change, by anyone, its pool's own policy says (harnessPoolPodPolicy).
  */
 export function harnessPodPolicy(gateway: string, pools: readonly string[]): KubernetesObject[] {
   // An environment's own namespace, main's or a branch's: not a branch's sessions' namespace,
@@ -584,13 +587,20 @@ export function harnessPodPolicy(gateway: string, pools: readonly string[]): Kub
   const environments = `request.namespace == ${JSON.stringify(NAMESPACE)} || request.namespace.startsWith(${JSON.stringify(branchNamespace(""))})`;
   const ofNoSessions = { matchExpressions: [{ key: "app.kubernetes.io/component", operator: "NotIn", values: ["session"] }] };
   const ofPools = (labels: string) => `${JSON.stringify(POOL_LABEL)} in ${labels} && ${labels}[${JSON.stringify(POOL_LABEL)}] in ${JSON.stringify(pools)}`;
+  const movableFloor = [
+    "request.operation == 'DELETE'",
+    `request.namespace == ${JSON.stringify(NAMESPACE)}`,
+    `oldObject.spec.?priorityClassName.orValue('') == ${JSON.stringify(priorityClassName("floor"))}`,
+    "oldObject.metadata.?ownerReferences.orValue([]).exists(owner, owner.kind == 'ReplicaSet' && owner.?controller.orValue(false))",
+    "!oldObject.spec.?volumes.orValue([]).exists(volume, has(volume.persistentVolumeClaim))",
+  ].join(" && ");
   return admissionPolicy(componentName("harness-pods"), [
     { apiGroups: [""], resources: ["pods"], operations: ["UPDATE", "DELETE"] },
     { apiGroups: ["coordination.k8s.io"], resources: ["leases"], operations: ["CREATE", "UPDATE", "DELETE"] },
   ], `request.userInfo.username == ${JSON.stringify(gateway)} && (${environments})`, [
     {
-      expression: `request.resource.resource != 'pods' || (${ofPools("variables.oldLabels")})`,
-      message: "the sandbox gateway changes and deletes no pod of an environment's namespace but its harness pools'",
+      expression: `request.resource.resource != 'pods' || (${ofPools("variables.oldLabels")}) || (${movableFloor})`,
+      message: "the sandbox gateway changes and deletes no pod of an environment's namespace but its harness pools', and deletes, in alasio's, a component of the floor that may run on another node",
     },
     {
       expression: `request.resource.resource != 'leases' || ((request.operation == 'CREATE' || (${ofPools("variables.oldLabels")})) && (request.operation == 'DELETE' || (${ofPools("variables.newLabels")})))`,

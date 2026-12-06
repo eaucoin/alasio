@@ -3328,6 +3328,28 @@ describe("scaling", () => {
     assert.deepEqual(["alasio", "alasio-lake-loader", "alasio-neon-compute"].map((name) => branch.get(name)), ["alasio-turn", "alasio-component", "alasio-component"]);
   });
 
+  test("has the sandbox gateway make room for the platform's pods on the node their claims hold them to, told their class and the floor's, its own pod, and what it may read and delete for it", () => {
+    const objects = install();
+    const config = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}");
+    assert.deepEqual(config.room, { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" });
+    assert.deepEqual(container(one<V1Deployment>(objects, "Deployment", "alasio-sandbox-gateway")).env?.find(({ name }) => name === "POD_NAME"), { name: "POD_NAME", valueFrom: { fieldRef: { fieldPath: "metadata.name" } } });
+    const gatewayAccount = [{ kind: "ServiceAccount", name: "alasio-sandbox-gateway", namespace: "alasio" }];
+    // The nodes and pods it weighs, listed; the volumes and claims that hold a pod to its node, read.
+    assert.deepEqual(one<V1ClusterRole>(objects, "ClusterRole", "alasio-sandbox-gateway-room").rules, [
+      { apiGroups: [""], resources: ["nodes", "pods"], verbs: ["list"] },
+      { apiGroups: [""], resources: ["persistentvolumes"], verbs: ["get"] },
+    ]);
+    // In alasio's namespace, a pod deleted, which its pods' policy holds to a component of the floor that may move, and the events it gives the pod it makes room for.
+    const role = one<V1Role>(objects, "Role", "alasio-sandbox-gateway-room");
+    assert.equal(role.metadata?.namespace, "alasio");
+    assert.deepEqual(role.rules, [
+      { apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
+      { apiGroups: [""], resources: ["events"], verbs: ["get", "create", "patch"] },
+    ]);
+    for (const kind of ["RoleBinding", "ClusterRoleBinding"]) assert.deepEqual(one<V1RoleBinding>(objects, kind, "alasio-sandbox-gateway-room").subjects, gatewayAccount);
+  });
+
   test("has the platform's pods and the floor's that keep the stack up request at least the memory each was seen to use on a box, every container something", () => {
     const objects = install({ host: { enabled: true } });
     const specs = new Map(podSpecs(objects));
@@ -4036,6 +4058,8 @@ describe("the sandbox service", () => {
         })),
         templates: Object.fromEntries((["none", "full"] as const).map((mode) => [mode, { current: JSON.parse(JSON.stringify(one<V1Deployment>(objects, "Deployment", `sandboxes-${mode}`).spec?.template)), previous: null }])),
       },
+      // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
+      room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor" },
     });
     // Not snapshotted without the nodes' CPU baseline.
     assert.equal(JSON.parse(one<V1ConfigMap>(install({}, null), "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").snapshots, null);

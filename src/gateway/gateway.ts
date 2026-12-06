@@ -13,8 +13,10 @@
  * one ending though the gateway did not end it, released as it ends (./sessions.ts drain); the
  * pools' refusals by the sandbox pods' policy are counted every REFUSALS_MS (./refusals.ts);
  * what of main's snapshots no workspace has a use for is collected every COLLECT_MS
- * (./snapshots.ts collect); and, where restores read the bundled store from the nodes' networks,
- * the policy that admits the nodes to it is kept to the cluster's nodes (./store-admission.ts).
+ * (./snapshots.ts collect); the platform's pods waiting for room on the node their claims hold
+ * them to are given it every ROOM_MS (./room.ts); and, where restores read the bundled store from
+ * the nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
+ * (./store-admission.ts).
  * What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
@@ -48,6 +50,7 @@ import {
 } from "./names.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
+import { makeRoomKeeper, ROOM_MS } from "./room.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 import { keepNodesAdmitted } from "./store-admission.ts";
 
@@ -161,6 +164,16 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       Schedule.spaced(SWEEP_MS),
     ));
     yield* Effect.forkScoped(Effect.repeat(sessions.collect, Schedule.spaced(COLLECT_MS)));
+    // Room made for the platform's pods on the node their claims hold them to, of what there is cheapest to make again (./room.ts).
+    const room = makeRoomKeeper({
+      ...config.room,
+      own: process.env["POD_NAME"] ?? null,
+      pools: Effect.map(Effect.all([sessions.pools, harnesses.pools]), ([workspaces, harnessed]) => [...workspaces, ...(folders ? [folders.pool] : []), ...harnessed]),
+    });
+    yield* Effect.forkScoped(Effect.repeat(
+      room.round.pipe(Effect.catch((error) => Effect.logWarning(`looking at the platform's pods waiting for room failed: ${error.message}`))),
+      Schedule.spaced(ROOM_MS),
+    ));
     // The cluster's nodes admitted to the bundled store, which restores read from the nodes' networks, where they do (./store-admission.ts).
     if (config.storeFromNodes) yield* Effect.forkScoped(keepNodesAdmitted(yield* KubeClient, config.storeFromNodes.namespace, config.storeFromNodes.name, config.storeFromNodes.storeLabels));
     // The folder instances', as often: each idle one released, and each whose bayma ended.

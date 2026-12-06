@@ -48,6 +48,13 @@ export function templateHash(template: object): string {
   return createHash("sha256").update(JSON.stringify(template, sorted)).digest("hex");
 }
 
+/**
+ * The reasons of the events the gateway gives a platform's pod it makes room for (./room.ts):
+ * room freed for it on its node, and why it waits for room there, which `alasio status` says.
+ */
+export const FREED_ROOM_REASON = "FreedRoom";
+export const WAITS_FOR_ROOM_REASON = "WaitsForRoom";
+
 /** Each sandbox pool's name, by its sessions' internet: every environment's the same, in its sessions' namespace. */
 export const POOLS = { none: "sandboxes-none", full: "sandboxes-full" } as const;
 
@@ -283,5 +290,11 @@ export const GatewayConfig = Schema.Struct({
     drainSeconds: Schema.Number,
     folders: Schema.NullOr(Schema.Struct({ pools: Schema.Record(Schema.Literals(HARNESS_NAMES), Schema.String), owner: PodOwner })),
   }),
+  /**
+   * The platform's pods the gateway makes room for on the node their claims hold them to
+   * (./room.ts): the namespace they and the floor's components run in, and the PriorityClasses
+   * of each, by their names.
+   */
+  room: Schema.Struct({ namespace: Schema.String, platformClass: Schema.String, floorClass: Schema.String }),
 });
 export type GatewayConfig = typeof GatewayConfig.Type;
