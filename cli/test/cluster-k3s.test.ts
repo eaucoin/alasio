@@ -144,6 +144,22 @@ test("a release at or past the first that evicts and reopens files outside the p
   assert.equal(pins.gvisor.evictsAndReopensFilesSince, since);
 });
 
+test("a release at or past the first that takes copy-on-write checkpoints takes them where the installation asks, and none else does", () => {
+  const since = "20261102.0-eaucoin.13";
+  const flags = (release: string, copiesOnWriteSince?: string) =>
+    runscFlags(containerdFiles([release], { systemd: false, ...(copiesOnWriteSince === undefined ? {} : { copiesOnWriteSince }) }).get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "");
+  for (const release of [since, "20261102.0-eaucoin.14", "20261109.0-eaucoin.1"]) {
+    assert.ok(flags(release, since).includes("--cow=on"), release);
+    // Not asked for: the default names no release.
+    assert.ok(!flags(release).some((flag) => flag.startsWith("--cow")), release);
+  }
+  for (const release of ["20261102.0-eaucoin.12", "20261102.0-eaucoin.11", "20990101.0"]) {
+    assert.ok(!flags(release, since).some((flag) => flag.startsWith("--cow")), release);
+  }
+  // As pinned: the first release that takes them is past the releases alasio keeps until it is pinned.
+  assert.equal(pins.gvisor.copiesOnWriteSince, since);
+});
+
 test("a release at or past the first that spares chosen files from a restore's checks has runsc check none of the files an attach writes, and one before it, which knows no such flag, checks every file", () => {
   const since = "20261102.0-eaucoin.11";
   const options = (release: string) => containerdFiles([release], { systemd: false, excludesFromRestoreValidationSince: since }).get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "";

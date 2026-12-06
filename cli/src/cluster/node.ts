@@ -51,6 +51,13 @@ export type NodePins = typeof pins & {
 /** This version's pins, cluster/node/pins.json's. */
 export const NODE_PINS: NodePins = pins;
 
+/**
+ * The first gVisor release that takes copy-on-write checkpoints, as this version's pins name it,
+ * where the installation's target asks for them (`asked`); none otherwise, so that no release
+ * takes them.
+ */
+export const copiesOnWriteSinceOf = (asked: boolean): string => (asked ? NODE_PINS.gvisor.copiesOnWriteSince : "");
+
 /** The gVisor releases `pins` pins, the current first. */
 export const gvisorReleases = ({ gvisor }: NodePins): string[] => gvisor.releases.map(({ release }) => release);
 
@@ -150,6 +157,8 @@ export const NodeConfig = Schema.Struct({
   gvisor: Schema.Array(Schema.String),
   /** Whether its stargz-snapshotter serves the session image's files through FUSE passthrough (./stargz.ts). */
   imagePassthrough: Schema.Boolean,
+  /** Whether the gVisor releases that take copy-on-write checkpoints take them (./k3s.ts containerdFiles); none unless asked. */
+  copyOnWriteSaves: Schema.optionalKey(Schema.Boolean),
 });
 export type NodeConfig = typeof NodeConfig.Type;
 
@@ -176,7 +185,7 @@ export function nodeFiles(config: NodeConfig): ReadonlyMap<string, string> {
     [CONFIG_YAML, `# k3s as alasio's cluster runs it: alasio up writes this file.\n${JSON.stringify(k3s)}\n`],
     [KUBELET_CONFIG_PATH, KUBELET_CONFIG],
     ...(config.registries ? [[REGISTRIES_YAML, `${registriesYaml(config.registries)}\n`] as const] : []),
-    ...containerdFiles(config.gvisor, { systemd: true }),
+    ...containerdFiles(config.gvisor, { systemd: true, copiesOnWriteSince: copiesOnWriteSinceOf(config.copyOnWriteSaves === true) }),
     [STARGZ_CONFIG, stargzConfig(config.registries, config.imagePassthrough)],
     [STARGZ_UNIT, [
       "# stargz-snapshotter's daemon, the snapshotter of k3s's containerd: alasio up writes this file.",

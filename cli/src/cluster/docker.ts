@@ -55,7 +55,7 @@ import {
   WAITS,
   writeKubeconfig,
 } from "./k3s.ts";
-import { gvisorReleases, NODE_PINS } from "./node.ts";
+import { copiesOnWriteSinceOf, gvisorReleases, NODE_PINS } from "./node.ts";
 import { STARGZ_MEMORY_LIMIT, STARGZ_ROOT, stargzConfig } from "./stargz.ts";
 import { tarArchive, type TarEntry } from "./tar.ts";
 
@@ -87,6 +87,8 @@ export interface DockerClusterOptions {
   readonly registries?: Registries;
   /** Whether their stargz-snapshotter serves the session image's files through FUSE passthrough (./stargz.ts); it does unless told not to. */
   readonly imagePassthrough?: boolean;
+  /** Whether the gVisor releases that take copy-on-write checkpoints take them (./k3s.ts containerdFiles); none unless told to. */
+  readonly copyOnWriteSaves?: boolean;
   /** How long each wait for the cluster may take, and how often it looks. */
   readonly readyTimeout?: Duration.Input;
   readonly poll?: Duration.Input;
@@ -292,6 +294,7 @@ const makeDockerCluster = Effect.fnUntraced(function*({
   agents = 0,
   registries,
   imagePassthrough = true,
+  copyOnWriteSaves = false,
   readyTimeout = WAITS.readyTimeout,
   poll = WAITS.poll,
 }: DockerClusterOptions): Effect.fn.Return<DockerCluster["Service"], never, DockerEngine | FileSystem.FileSystem> {
@@ -307,7 +310,7 @@ const makeDockerCluster = Effect.fnUntraced(function*({
    * containerd's files, which pull through stargz-snapshotter's daemon and make each gVisor
    * release the node image holds a runtime, and kubelet's config file, in every node.
    */
-  const files = new Map([...containerdFiles(gvisor, { systemd: false }), [KUBELET_CONFIG_PATH, KUBELET_CONFIG]]);
+  const files = new Map([...containerdFiles(gvisor, { systemd: false, copiesOnWriteSince: copiesOnWriteSinceOf(copyOnWriteSaves) }), [KUBELET_CONFIG_PATH, KUBELET_CONFIG]]);
 
   /**
    * The container of `node`, with what every node has: privileged, as k3s in Docker needs,

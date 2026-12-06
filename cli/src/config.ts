@@ -97,6 +97,15 @@ const HostTarget = Schema.Struct({
    * mounts after the daemon starts with it.
    */
   imagePassthrough: defaulted(Schema.Boolean, true),
+  /**
+   * Whether sessions' sandboxes take copy-on-write checkpoints, from the first gVisor release that
+   * takes them on (cluster/node/pins.json gvisor.copiesOnWriteSince): a save pauses a sandbox only
+   * to take its save point, and writes its memory while it runs; a release keeps it paused until
+   * its memory is written, unless a bind of its session aborts the release, and the session then
+   * runs on in the same pod. Off unless set on. It applies to the sandboxes started after the node
+   * is made with it.
+   */
+  copyOnWriteSaves: defaulted(Schema.Boolean, false),
 });
 
 /** The cluster alasio makes on this machine in Docker, its DockerClusterOptions. */
@@ -119,6 +128,15 @@ const DockerTarget = Schema.Struct({
    * mounts after the daemon starts with it.
    */
   imagePassthrough: defaulted(Schema.Boolean, true),
+  /**
+   * Whether sessions' sandboxes take copy-on-write checkpoints, from the first gVisor release that
+   * takes them on (cluster/node/pins.json gvisor.copiesOnWriteSince): a save pauses a sandbox only
+   * to take its save point, and writes its memory while it runs; a release keeps it paused until
+   * its memory is written, unless a bind of its session aborts the release, and the session then
+   * runs on in the same pod. Off unless set on. It applies to the sandboxes started after the node
+   * is made with it.
+   */
+  copyOnWriteSaves: defaulted(Schema.Boolean, false),
 });
 
 /** A cluster a kubeconfig reaches: the default kubeconfig and its current context unless they are given. */

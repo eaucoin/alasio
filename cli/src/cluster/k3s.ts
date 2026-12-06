@@ -13,7 +13,7 @@ import { type Cluster, KubeConfig, type User, type V1Node, type V1Pod, type V1Ru
 import { Duration, Effect, FileSystem, type PlatformError, Schedule, Schema } from "effect";
 
 import pins from "../../../cluster/node/pins.json" with { type: "json" };
-import { ATTACH_MOUNT, ATTACHED_FILES, CONTAINERD, evictsAndReopensFiles, excludesFromRestoreValidation, gvisorDirectory, gvisorHandler, gvisorRuntimeClass, recordsWorkingSetAfterSave } from "../../../src/node-agent/names.ts";
+import { ATTACH_MOUNT, ATTACHED_FILES, CONTAINERD, copiesOnWrite, evictsAndReopensFiles, excludesFromRestoreValidation, gvisorDirectory, gvisorHandler, gvisorRuntimeClass, recordsWorkingSetAfterSave } from "../../../src/node-agent/names.ts";
 import type { KubeApi } from "../kube/api.ts";
 import { SNAPSHOTTER, STARGZ_ROOT, STARGZ_SOCKET } from "./stargz.ts";
 
@@ -180,8 +180,11 @@ const GVISOR_POD_ANNOTATIONS = ["dev.gvisor.internal.restore.*", "dev.gvisor.int
  * `evictsAndReopensFilesSince` (cluster/node/pins.json's) evicts its gofer's cached files
  * before a checkpoint's pause and reopens a restore's in parallel, and one at or past
  * `excludesFromRestoreValidationSince` (pins.json's too) checks none of the files an attach
- * writes anew at every restore. alasio writes them on the machine (the host target), and puts
- * them into each node's container (the cluster in Docker). Pure, for tests.
+ * writes anew at every restore; and, where `copiesOnWriteSince` names a release (the
+ * installation's target asks for copy-on-write saves, and pins.json names the first release
+ * that takes them), one at or past it takes copy-on-write checkpoints. alasio writes them on
+ * the machine (the host target), and puts them into each node's container (the cluster in
+ * Docker). Pure, for tests.
  */
 export function containerdFiles(
   releases: readonly string[],
@@ -189,7 +192,8 @@ export function containerdFiles(
     systemd,
     evictsAndReopensFilesSince = pins.gvisor.evictsAndReopensFilesSince,
     excludesFromRestoreValidationSince = pins.gvisor.excludesFromRestoreValidationSince,
-  }: { readonly systemd: boolean; readonly evictsAndReopensFilesSince?: string; readonly excludesFromRestoreValidationSince?: string },
+    copiesOnWriteSince = "",
+  }: { readonly systemd: boolean; readonly evictsAndReopensFilesSince?: string; readonly excludesFromRestoreValidationSince?: string; readonly copiesOnWriteSince?: string },
 ): ReadonlyMap<string, string> {
   const optionsPath = (release: string) => `${CONTAINERD}/${gvisorHandler(release)}.toml`;
   const runtime = (release: string) => {
@@ -256,6 +260,15 @@ export function containerdFiles(
     "  # its pod's network policies are in force (src/node-agent/agent.ts resume); one restored keeps none anyway,",
     "  # as its pod has another address.",
     `  allow-live-tcp-migration = "false"`,
+    ...(copiesOnWrite(release, copiesOnWriteSince)
+      ? [
+          "  # A checkpoint pauses the sandbox only to take its save point, and writes its memory while the sandbox runs,",
+          "  # each page copied before the sandbox's first write to it; a release keeps it paused until its memory is",
+          "  # written, unless the node agent aborts the release for a bind of its session (runsc checkpoint",
+          "  # --abort-release), and the sandbox then runs on, its image a live checkpoint's (src/node-agent/agent.ts).",
+          `  cow = "on"`,
+        ]
+      : []),
     "  # A sandbox's memory is backed by small pages alone. Linux's folio_split() (00527733d0dc8, v6.15), which",
     "  # truncation uses since 7460b470a131, races folio_try_get() over the page cache's xarray until v7.0 and stable",
     "  # 6.18.20 (577a1f495fd7, \"mm/huge_memory: fix a folio_split() race condition with folio_try_get()\"): on a",

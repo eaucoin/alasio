@@ -411,6 +411,17 @@ export const SAVES_SUMMARY_SINCE_VARIABLE = "ALASIO_GVISOR_SAVES_SUMMARY_SINCE";
  */
 export const hooksOverSocket = (release: string, since: string): boolean => releaseAtOrPast(release, since);
 
+/**
+ * Whether gVisor's `release` takes copy-on-write checkpoints (runsc --cow=on): a checkpoint pauses
+ * the sandbox only to take its save point, and writes its memory while it runs, each page copied
+ * before the sandbox's first write to it; a release (a checkpoint that does not leave it running)
+ * keeps it paused until its memory is written, unless aborted (runsc checkpoint
+ * --abort-release), and the sandbox then runs on. One at or past `since`, the first release that
+ * does, as cluster/node/pins.json says it (gvisor.copiesOnWriteSince); none where `since` names
+ * none. One before it knows no such flag, and its runsc refuses it.
+ */
+export const copiesOnWrite = (release: string, since: string): boolean => releaseAtOrPast(release, since);
+
 /** The variable that gives the node agent the first gVisor release that asks bayma's hook over its socket (hooksOverSocket). */
 export const HOOKS_OVER_SOCKET_SINCE_VARIABLE = "ALASIO_GVISOR_HOOKS_OVER_SOCKET_SINCE";
 
