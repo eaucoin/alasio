@@ -496,7 +496,7 @@ const applyPhases = Effect.fnUntraced(function*(
 /**
  * Applies the installation `objects` are, deletes what it no longer has, and waits until its
  * workloads run, `beforeWorkloads` run before any workload is applied (applyPhases): nothing,
- * or, where those it still waits for wait for room alone, none of the platform's, why each waits,
+ * or, where those it still waits for wait for room alone, each cheap to make again, why each waits,
  * as it then ends degraded rather than failing (./rollout.ts awaitRunning), once they have for
  * `roomWaitSettlesMs` (ROOM_WAIT_SETTLES_MS but for tests).
  */

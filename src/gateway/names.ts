@@ -56,10 +56,14 @@ export const FREED_ROOM_REASON = "FreedRoom";
 export const WAITS_FOR_ROOM_REASON = "WaitsForRoom";
 
 /**
- * The label, "true", of the pods the gateway may delete to make room for a platform's pod
- * (./room.ts), and of no other: its pools' pods, deleted while free or standing by, and the
- * components of the floor that are cheap to make again on another node. Neither the gateway's
- * own replicas nor main's database carry it.
+ * The label, "true", of the pods cheap to make again, and of no other: the pools' pods, and the
+ * components alasio does without a while, Grafana, the telemetry's collectors, the lake's query
+ * and intake, and the floor's controllers. Such a pod the gateway may delete to make room for a
+ * platform's pod (./room.ts), of the floor's class alone, a pool's while free or standing by; an
+ * apply may roll its Deployment without a surge pod where the nodes have no room for one, and
+ * ends degraded, not failed, where it waits for room (cli/src/kube/room.ts, rollout.ts). Neither
+ * the gateway's own replicas, nor Neon's proxy, compute or control, nor anything of the
+ * platform's carries it.
  */
 export const MOVABLE_LABEL = "alasio.dev/movable";
 

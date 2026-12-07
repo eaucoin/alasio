@@ -3286,6 +3286,7 @@ const MOVABLE_WORKLOADS = [
   "alasio-collector-scraper",
   "alasio-grafana",
   "alasio-keda-admission-webhooks",
+  "alasio-lake-intake",
   "alasio-lake-query",
   "alasio-vpa-admission-controller",
   "alasio-vpa-recommender",

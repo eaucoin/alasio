@@ -85,7 +85,7 @@ export const installConfig = Effect.fnUntraced(function*(config: OperatorConfig)
  * What an installation came to: its bot, whether Claude Code has a token, where sessions are
  * snapshotted their CPU baseline, whether what is to reach the API server alone reaches any
  * address, as where the API server is could not be read, and, where it runs degraded, the
- * workloads that wait for room alone, none of the platform's, why each waits (./kube/rollout.ts
+ * workloads that wait for room alone, each cheap to make again, why each waits (./kube/rollout.ts
  * awaitRunning).
  */
 export interface Installed {

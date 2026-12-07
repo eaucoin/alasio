@@ -82,7 +82,7 @@ export const announce = (target: ResolvedTarget, { bot, claude, cpuBaseline, api
   Console.log(
     [
       `alasio ${VERSION} runs in ${describeTarget(target)}${waitsForRoom.length > 0 ? ", degraded" : ""}.`,
-      // What waits for room alone, none of the platform's, each a line the upgrade's cut-over reads (DEGRADED_PREFIX).
+      // What waits for room alone, each cheap to make again, each a line the upgrade's cut-over reads (DEGRADED_PREFIX).
       ...waitsForRoom.map((why) => `${DEGRADED_PREFIX}${why}`),
       // What keeps sessions from being snapshotted, or restored on a node, if anything.
       ...(cpuBaseline ? baselineShortfalls(cpuBaseline) : []),

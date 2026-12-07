@@ -12,7 +12,7 @@
  * runs a pod on, those not Ready left be (readyApartFromNotReady); and one a workload is held for is
  * waited for to have rolled so for a while, and gone on from where it has not (awaitRolled). An
  * apply's last wait, for its workloads to run, ends degraded rather than failed where those still
- * waited for, none of the platform's, wait for room alone (awaitRunning), saying why each does.
+ * waited for, each cheap to make again, wait for room alone (awaitRunning), saying why each does.
  */
 import type {
   CoreV1Event,
@@ -31,9 +31,9 @@ import type {
 } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect";
 
+import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
 import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
-import { priorityClassName } from "../manifests/priorities.ts";
 import { describeRef, kind, KubeApi, type KubeApiError, type ObjectRef } from "./api.ts";
 
 /**
@@ -267,7 +267,9 @@ export const diagnose = Effect.fnUntraced(function*(ref: ObjectRef): Effect.fn.R
       .slice(0, 3);
   if (pods.length === 0) return [...(matchLabels ? ["no pods"] : []), ...about([ref.name])];
   const notReady = pods.filter((pod) => podProblems(pod).length > 0);
-  return [...notReady.flatMap(podProblems), ...about(notReady.map((pod) => pod.metadata?.name ?? ""))];
+  // Of a pod not scheduled for room, whether any node could hold it at all.
+  const nodes = notReady.some(unschedulableForRoom) ? yield* kube.list<V1Node>(NODE).pipe(Effect.orElseSucceed((): V1Node[] => [])) : [];
+  return [...notReady.flatMap(podProblems), ...notReady.flatMap((pod) => neverFits(pod, nodes) ?? []), ...about(notReady.map((pod) => pod.metadata?.name ?? ""))];
 });
 
 /**
@@ -399,30 +401,61 @@ const unschedulableForRoom = (pod: V1Pod): boolean => {
   return !pod.spec?.nodeName && unscheduled?.reason === "Unschedulable" && /\bInsufficient (?:memory|cpu)\b/u.test(unscheduled.message ?? "");
 };
 
+/** The Ready nodes that take pods and say what memory they have for them. */
+const takingPods = (nodes: readonly V1Node[]): V1Node[] =>
+  nodes.filter((node) => isReady(node) && node.spec?.unschedulable !== true && node.status?.allocatable?.["memory"] !== undefined);
+
+/** What `node` has for pods: bytes of memory, and millicores of CPU, null where it says nothing of its CPU. */
+const allocatableOf = (node: V1Node): { readonly memory: number; readonly cpu: number | null } => {
+  const cpu = node.status?.allocatable?.["cpu"];
+  return { memory: memoryBytes(node.status?.allocatable?.["memory"] ?? "0"), cpu: cpu === undefined ? null : cpuMillis(cpu) };
+};
+
+/**
+ * Why `pod` is never scheduled as it is, where it asks more memory or CPU than any of `nodes`
+ * that takes pods has for pods at all, as no room freed there makes up: what it asks, and the
+ * most a node has; null where a node could hold it, or none takes pods. Pure, for tests.
+ */
+export function neverFits(pod: V1Pod, nodes: readonly V1Node[]): string | null {
+  const taking = takingPods(nodes);
+  if (taking.length === 0) return null;
+  const asks = requestsOf(pod.spec);
+  const most = taking.map(allocatableOf).reduce((a, b) => ({ memory: Math.max(a.memory, b.memory), cpu: a.cpu === null || b.cpu === null ? null : Math.max(a.cpu, b.cpu) }));
+  const over = [
+    ...(asks.memory > most.memory ? [`${memoryText(asks.memory)} of memory, where a node has ${memoryText(most.memory)} at most`] : []),
+    ...(most.cpu !== null && asks.cpu > most.cpu ? [`${cpuText(asks.cpu)}, where a node has ${cpuText(most.cpu)} at most`] : []),
+  ];
+  return over.length === 0 ? null : `pod ${pod.metadata?.name} asks ${over.join(", and ")} for pods: no node will ever take it as it is`;
+}
+
 /**
  * Why `pod` waits for room, where that is all it waits for: not scheduled, as no node has the
  * memory or CPU it requests unrequested (the scheduler's Insufficient), said of the Ready node
  * that takes pods it is least short on, and of what it is short there beside `pods`, the
- * cluster's; null for any other pod. Pure, for tests.
+ * cluster's. Null for any other pod: one a node holds now, unless pods ending there are to free
+ * its room first; and one no node could ever hold (neverFits), which waits for nothing. Pure,
+ * for tests.
  */
 export function waitsForRoom(pod: V1Pod, nodes: readonly V1Node[], pods: readonly V1Pod[]): string | null {
-  if (!unschedulableForRoom(pod)) return null;
+  if (!unschedulableForRoom(pod) || neverFits(pod, nodes) !== null) return null;
   const asks = requestsOf(pod.spec);
-  const short = nodes.filter((node) => isReady(node) && node.spec?.unschedulable !== true && node.status?.allocatable?.["memory"] !== undefined).map((node) => {
-    const held = pods.filter(({ spec, status }) => spec?.nodeName === node.metadata?.name && status?.phase !== "Succeeded" && status?.phase !== "Failed")
-      .map(({ spec }) => requestsOf(spec)).reduce((sum, each) => ({ memory: sum.memory + each.memory, cpu: sum.cpu + each.cpu }), { memory: 0, cpu: 0 });
-    const memory = memoryBytes(node.status?.allocatable?.["memory"] ?? "0");
-    // A node that says nothing of its CPU is short of none.
-    const cpu = node.status?.allocatable?.["cpu"];
+  const live = pods.filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed");
+  const short = takingPods(nodes).map((node) => {
+    const there = live.filter(({ spec }) => spec?.nodeName === node.metadata?.name);
+    const held = there.map(({ spec }) => requestsOf(spec)).reduce((sum, each) => ({ memory: sum.memory + each.memory, cpu: sum.cpu + each.cpu }), { memory: 0, cpu: 0 });
+    const has = allocatableOf(node);
     return {
       node: node.metadata?.name ?? "",
-      memory: Math.max(0, asks.memory - (memory - held.memory)),
-      cpu: cpu === undefined ? 0 : Math.max(0, asks.cpu - (cpuMillis(cpu) - held.cpu)),
+      memory: Math.max(0, asks.memory - (has.memory - held.memory)),
+      // A node that says nothing of its CPU is short of none.
+      cpu: has.cpu === null ? 0 : Math.max(0, asks.cpu - (has.cpu - held.cpu)),
+      ending: there.some(({ metadata }) => metadata?.deletionTimestamp !== undefined),
     };
   }).toSorted((a, b) => a.memory - b.memory || a.cpu - b.cpu || a.node.localeCompare(b.node))[0];
-  if (!short) return `${pod.metadata?.name} waits for room on a node, and no Ready node takes pods`;
+  if (!short) return null;
   const lacking = [...(short.memory > 0 ? [`${memoryText(short.memory)} of memory`] : []), ...(short.cpu > 0 ? [cpuText(short.cpu)] : [])];
-  return `${pod.metadata?.name} waits for room on ${short.node}: ${lacking.length > 0 ? `${lacking.join(" and ")} short` : "short of what pods ending there free"}`;
+  if (lacking.length > 0) return `${pod.metadata?.name} waits for room on ${short.node}: ${lacking.join(" and ")} short`;
+  return short.ending ? `${pod.metadata?.name} waits for room on ${short.node}, as the pods ending there free it` : null;
 }
 
 /** How long every workload still waited for waits for room alone before an apply ends degraded (awaitRunning): two minutes, as the scheduler places a pod once room frees. */
@@ -430,8 +463,10 @@ export const ROOM_WAIT_SETTLES_MS = 2 * 60_000;
 
 /**
  * Why each of `refs`, workloads not ready, waits, where it is only for room: each a Deployment,
- * StatefulSet or DaemonSet not of the platform's class, each of whose pods not ready, not ending,
- * waits for room (waitsForRoom), said with its workload; null where any waits for anything else.
+ * StatefulSet or DaemonSet whose pods say they are cheap to make again (MOVABLE_LABEL), each of
+ * whose pods not ready, not ending, waits for room (waitsForRoom), said with its workload; null
+ * where any waits for anything else, or is one alasio cannot do without a while: the platform's,
+ * and the floor's that carry no such label, the sandbox gateway, Neon's proxy and compute among them.
  */
 const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] | null, KubeApiError, KubeApi> =>
   Effect.gen(function*() {
@@ -439,7 +474,7 @@ const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] 
     const waiting: { readonly ref: ObjectRef; readonly pods: readonly V1Pod[] }[] = [];
     for (const ref of refs) {
       const object = yield* kube.get<V1Deployment | V1StatefulSet | V1DaemonSet>(ref);
-      if (!object || object.spec?.template.spec?.priorityClassName === priorityClassName("platform")) return null;
+      if (!object || object.spec?.template.metadata?.labels?.[MOVABLE_LABEL] !== "true") return null;
       const pods = yield* kube.list<V1Pod>(POD, { namespace: ref.namespace, labelSelector: podSelectorOf(object.spec?.selector.matchLabels ?? {}) });
       const notReady = pods.filter((pod) => pod.metadata?.deletionTimestamp === undefined && podProblems(pod).length > 0);
       if (notReady.length === 0 || notReady.some((pod) => !unschedulableForRoom(pod))) return null;
@@ -453,10 +488,11 @@ const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] 
 
 /**
  * Waits until every ref is ready, as awaitReady does; but where every workload still waited for
- * waits for room alone, none of the platform's (roomWaits), for `settlesMs` together, or
- * as the timeout runs out, ends degraded rather than failed: why each waits, nothing where each is
- * ready. A pod of the platform's that waits is the sandbox gateway's to make room for, on the node
- * its claims hold it to (src/gateway/room.ts), and fails the wait as any other not ready.
+ * waits for room alone, each cheap to make again (roomWaits), for `settlesMs` together, or as the
+ * timeout runs out, ends degraded rather than failed: why each waits, nothing where each is ready.
+ * Any other that waits fails it as any not ready: a pod of the platform's, which the sandbox
+ * gateway makes room for on the node its claims hold it to (src/gateway/room.ts), and one of the
+ * rest alasio cannot do without a while, the gateway itself among them.
  */
 export const awaitRunning = (refs: readonly ObjectRef[], options: WaitOptions, settlesMs = ROOM_WAIT_SETTLES_MS): Effect.Effect<readonly string[], KubeApiError | NotReadyInTime | RolloutFailed, KubeApi> =>
   awaitAll(refs, (ref) => Effect.flatMap(current(ref), (object) => (object ? workloadReadiness(object) : Effect.succeed(waiting("not found")))), diagnose, options, {

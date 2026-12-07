@@ -385,7 +385,7 @@ function intakeObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(INTAKE_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(INTAKE_COMPONENT) },
+        metadata: { labels: { ...stackLabels(INTAKE_COMPONENT), ...MOVABLE } },
         spec: {
           ...priority("component"),
           ...stackPodSpec(config),

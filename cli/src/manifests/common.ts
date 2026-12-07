@@ -142,11 +142,7 @@ export function labels(component: string): Labels {
   };
 }
 
-/**
- * The label of a pod the sandbox gateway may delete to make room for a platform's pod
- * (src/gateway/room.ts): of a pool's pods, deleted while free or standing by, and of the
- * components of the floor cheap to make again on another node, and of no other.
- */
+/** The label of a pod cheap to make again (src/gateway/names.ts MOVABLE_LABEL says what it lets be done to it), and of no other. */
 export const MOVABLE: Labels = { [MOVABLE_LABEL]: "true" };
 
 /** The labels of a pod of the data stack (Neon, the object store, the lake), which its NetworkPolicy admits each other by. */
