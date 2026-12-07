@@ -778,6 +778,13 @@ test("a pod waits for room where the scheduler finds no node with the memory or 
   // Short of nothing but what a pod ending there frees: it waits for that.
   const ending = { ...holding("ending", "node1", 13_300), metadata: { name: "ending", deletionTimestamp: new Date() } } as V1Pod;
   assert.equal(waitsForRoom(pending("0/1 nodes are available: 1 Insufficient memory."), [node("node1", 14_100)], [ending]), "alasio-lake-intake-0 waits for room on node1, as the pods ending there free it");
+  // Of the nodes it may be scheduled onto alone: pinned to a full node, it waits there, and never fits where it asks more than that
+  // node has, however much room another node has.
+  const labelled = (name: string, memory: number) => ({ ...node(name, memory), metadata: { name, labels: { "kubernetes.io/hostname": name } } }) as V1Node;
+  const pinned = (memory: string): V1Pod => ({ ...pending("0/2 nodes are available: 1 Insufficient memory, 1 node(s) didn't match Pod's node affinity/selector."), spec: { nodeSelector: { "kubernetes.io/hostname": "full" }, containers: [{ name: "intake", resources: { requests: { memory } } }] } }) as V1Pod;
+  const two = [labelled("full", 4_096), labelled("roomy", 16_384)];
+  assert.equal(waitsForRoom(pinned("700Mi"), two, [holding("held", "full", 4_000)]), "alasio-lake-intake-0 waits for room on full: 604 MiB of memory short");
+  assert.equal(neverFits(pinned("8Gi"), two), "pod alasio-lake-intake-0 asks 8.0 GiB of memory, where a node has 4.0 GiB at most for pods: no node will ever take it as it is");
   // Not for room: a taint, a claim's node, or scheduled.
   assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu}."), nodes, pods), null);
   assert.equal(waitsForRoom({ ...pending("1 Insufficient memory"), spec: { ...pending("").spec!, nodeName: "node1" } }, nodes, pods), null);

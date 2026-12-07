@@ -32,6 +32,7 @@ import type {
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect";
 
 import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
+import { takes } from "../../../src/gateway/room.ts";
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
 import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
@@ -402,9 +403,13 @@ const unschedulableForRoom = (pod: V1Pod): boolean => {
   return !pod.spec?.nodeName && unscheduled?.reason === "Unschedulable" && /\bInsufficient (?:memory|cpu)\b/u.test(unscheduled.message ?? "");
 };
 
-/** The Ready nodes that take pods and say what memory they have for them. */
-const takingPods = (nodes: readonly V1Node[]): V1Node[] =>
-  nodes.filter((node) => isReady(node) && node.spec?.unschedulable !== true && node.status?.allocatable?.["memory"] !== undefined);
+/**
+ * The nodes of `nodes` `pod` may be scheduled onto, as the scheduler reads them (src/gateway/room.ts takes): Ready, not
+ * cordoned, of its node selector and required affinity, and of no taint it does not tolerate; each saying what memory it
+ * has for pods.
+ */
+const takingPods = (nodes: readonly V1Node[], pod: V1Pod): V1Node[] =>
+  nodes.filter((node) => takes(node, pod) && node.status?.allocatable?.["memory"] !== undefined);
 
 /** What `node` has for pods: bytes of memory, and millicores of CPU, null where it says nothing of its CPU. */
 const allocatableOf = (node: V1Node): { readonly memory: number; readonly cpu: number | null } => {
@@ -414,11 +419,11 @@ const allocatableOf = (node: V1Node): { readonly memory: number; readonly cpu: n
 
 /**
  * Why `pod` is never scheduled as it is, where it asks more memory or CPU than any of `nodes`
- * that takes pods has for pods at all, as no room freed there makes up: what it asks, and the
- * most a node has; null where a node could hold it, or none takes pods. Pure, for tests.
+ * it may be scheduled onto has for pods at all, as no room freed there makes up: what it asks,
+ * and the most such a node has; null where one could hold it, or none takes it. Pure, for tests.
  */
 export function neverFits(pod: V1Pod, nodes: readonly V1Node[]): string | null {
-  const taking = takingPods(nodes);
+  const taking = takingPods(nodes, pod);
   if (taking.length === 0) return null;
   const asks = requestsOf(pod.spec);
   const most = taking.map(allocatableOf).reduce((a, b) => ({ memory: Math.max(a.memory, b.memory), cpu: a.cpu === null || b.cpu === null ? null : Math.max(a.cpu, b.cpu) }));
@@ -432,7 +437,7 @@ export function neverFits(pod: V1Pod, nodes: readonly V1Node[]): string | null {
 /**
  * Why `pod` waits for room, where that is all it waits for: not scheduled, as no node has the
  * memory or CPU it requests unrequested (the scheduler's Insufficient), said of the Ready node
- * that takes pods it is least short on, and of what it is short there beside `pods`, the
+ * it may be scheduled onto it is least short on, and of what it is short there beside `pods`, the
  * cluster's. Null for any other pod: one a node holds now, unless pods ending there are to free
  * its room first; and one no node could ever hold (neverFits), which waits for nothing. Pure,
  * for tests.
@@ -441,7 +446,7 @@ export function waitsForRoom(pod: V1Pod, nodes: readonly V1Node[], pods: readonl
   if (!unschedulableForRoom(pod) || neverFits(pod, nodes) !== null) return null;
   const asks = requestsOf(pod.spec);
   const live = pods.filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed");
-  const short = takingPods(nodes).map((node) => {
+  const short = takingPods(nodes, pod).map((node) => {
     const there = live.filter(({ spec }) => spec?.nodeName === node.metadata?.name);
     const held = there.map(({ spec }) => requestsOf(spec)).reduce((sum, each) => ({ memory: sum.memory + each.memory, cpu: sum.cpu + each.cpu }), { memory: 0, cpu: 0 });
     const has = allocatableOf(node);
