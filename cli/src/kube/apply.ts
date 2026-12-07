@@ -37,7 +37,7 @@ import {
   ROLLS_WITH_CONFIG_ANNOTATION,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
-import { awaitPlatformRoom, makeRollPlan, type NoRoomForPlatform, withTemplateHash } from "./room.ts";
+import { awaitPlatformRoom, makeRollPlan, type NoRoomForPlatform, type RoomPlan, roomPlanOf, STAMPED, withTemplateHash } from "./room.ts";
 import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
@@ -393,6 +393,22 @@ const withConfigRead = Effect.fnUntraced(function*(object: KubernetesObject): Ef
   return annotated;
 });
 
+/** `objects`, each Deployment and DaemonSet given the hash of its template, which says whether an apply rolls it (./room.ts). */
+const stamped = (objects: readonly KubernetesObject[]): readonly KubernetesObject[] =>
+  objects.map((object) => ((STAMPED as readonly string[]).includes(object.kind ?? "") ? withTemplateHash(object as V1Deployment | V1DaemonSet) : object));
+
+/**
+ * The room an apply of the installation `objects` would weigh as it rolls its workloads, as the
+ * cluster is now: of its workloads as the apply gives them, labelled, given the checksum of what
+ * they read as it is now and the hash of their templates, and of the cluster's of the installation
+ * (./room.ts roomPlanOf); null where it is not known. What `alasio upgrade --check` weighs
+ * before anything is changed, as the apply does again as it rolls them.
+ */
+export const roomForInstallation = Effect.fnUntraced(function*(objects: readonly KubernetesObject[]): Effect.fn.Return<RoomPlan | null, KubeApiError, KubeApi> {
+  const workloads = objects.map(labelled).filter((object) => PHASES.some((phase) => phase.includes("Deployment") && phase.some((name) => name === object.kind)));
+  return yield* roomPlanOf(stamped(yield* Effect.forEach(workloads, withConfigRead)), yield* installed(STAMPED.map(kind)));
+});
+
 /** Whether `object` is applied before the rest of its phase (APPLIED_FIRST_ANNOTATION). */
 const appliedFirst = (object: KubernetesObject): boolean => object.metadata?.annotations?.[APPLIED_FIRST_ANNOTATION] === "true";
 
@@ -445,8 +461,8 @@ const applyPhases = Effect.fnUntraced(function*(
       // Each Deployment given the hash of its template, which says whether the apply rolls it (./room.ts). No pod of the
       // platform's rolled before the nodes have room for what they ask more, their surge pods among it, as none takes another
       // pod's place, nor any other rolled with a surge pod that is not cheap to make again.
-      batch = batch.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
-      const live = yield* installed([kind("Deployment")]);
+      batch = stamped(batch);
+      const live = yield* installed(STAMPED.map(kind));
       const began = yield* Clock.currentTimeMillis;
       yield* awaitPlatformRoom(batch, live, yield* sharedAfter(options, spent));
       spent += (yield* Clock.currentTimeMillis) - began;

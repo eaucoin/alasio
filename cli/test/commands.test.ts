@@ -2388,6 +2388,25 @@ test("up applies nothing where objects the cluster has cannot take this release'
   assert.deepEqual(kube.changes.filter(({ method }) => method !== "GET"), []);
 });
 
+test("upgrade --check weighs the room the workloads ask as they roll, printing its plan, and refuses where the nodes have not that much unrequested, having changed nothing", async (t) => {
+  const { alasio, kube } = await installed(t);
+  const node = (memory: string) => kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory }, conditions: [{ type: "Ready", status: "True" }] } });
+  node("64Gi");
+  const roomy = await alasio(["upgrade", "--check"]);
+  succeeded(roomy);
+  const plan = roomy.printed.join("\n");
+  assert.match(plan, /^room on machine: 64\.0 GiB for pods, [0-9.]+ [GM]iB requested, [0-9.]+ [GM]iB unrequested$/mu);
+  assert.match(plan, /^ {2}StatefulSet alasio\/alasio-seaweedfs-master: grows by [0-9.]+ [GM]iB, of [0-9.]+ [GM]iB a pod, asking [0-9.]+ [GM]iB at its peak: [0-9.]+ [GM]iB unrequested → [0-9.]+ [GM]iB unrequested$/mu);
+  assert.match(plan, /^fits: asks [0-9.]+ [GM]iB of [0-9.]+ [GM]iB unrequested, [0-9.]+ [GM]iB left$/mu);
+  // Short: refused, the plan printed, nothing changed.
+  node("1Gi");
+  kube.changes.length = 0;
+  const short = await alasio(["upgrade", "--check"]);
+  assert.match(failure(short), /^the upgrade's workloads ask [0-9.]+ [GM]iB more memory than they hold, their surge pods among it, and the nodes have [0-9.]+ [GM]iB unrequested: [0-9.]+ [GM]iB short, as the plan above says, so nothing was changed/u);
+  assert.match(short.printed.join("\n"), /^short: asks [0-9.]+ [GM]iB of [0-9.]+ [GM]iB unrequested, [0-9.]+ [GM]iB short$/mu);
+  assert.deepEqual(kube.changes.filter(({ method }) => method !== "GET"), []);
+});
+
 test("up runs afresh a Job a run before left, whose pod template cannot change, rather than refuse it as one the cluster cannot take this release's of", async (t) => {
   const { alasio, kube } = await branchable(t);
   // Neon's setup, as a run before that stopped left it, of another pod template.

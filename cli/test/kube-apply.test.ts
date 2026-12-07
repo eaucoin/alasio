@@ -15,16 +15,16 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1Deployment, type V1Node, type V1Pod, type V1PodTemplateSpec } from "@kubernetes/client-node";
+import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1DaemonSet, type V1Deployment, type V1Node, type V1Pod, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
 import { folderTemplateChanged, releaseFolders } from "../src/folders.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
-import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation } from "../src/kube/apply.ts";
+import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
-import { platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
+import { describeRoomPlan, makeRollPlan, platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
 import { awaitRolled, neverFits, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
@@ -610,8 +610,8 @@ test("the room for the platform's pods counts a folder instance as it is, by its
 });
 
 /** `objects`' Deployments as the cluster runs them, applied of another template than theirs, as before an upgrade: each the apply rolls. */
-const runningBefore = (objects: readonly KubernetesObject[]): KubernetesObject[] =>
-  objects.filter(({ kind: of }) => of === "Deployment").map((object) => ({ ...object, metadata: { ...object.metadata, annotations: { ...object.metadata?.annotations, [TEMPLATE_HASH_ANNOTATION]: "of-the-release-before" } } }));
+const runningBefore = (objects: readonly KubernetesObject[], kinds: readonly string[] = ["Deployment"]): KubernetesObject[] =>
+  objects.filter(({ kind: of }) => kinds.includes(of ?? "")).map((object) => ({ ...object, metadata: { ...object.metadata, annotations: { ...object.metadata?.annotations, [TEMPLATE_HASH_ANNOTATION]: "of-the-release-before" } } }));
 
 /** A Ready node, `machine`, of `bytes` of memory for pods. */
 const machineOf = (bytes: number) => ({ apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${bytes}` }, conditions: [{ type: "Ready", status: "True" }] } });
@@ -622,7 +622,7 @@ const surgeOf = (objects: readonly KubernetesObject[], names: readonly string[])
     .reduce((sum, { spec }) => sum + (spec?.template.spec?.containers ?? []).reduce((all, { resources }) => all + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0), 0);
 
 test("the room an apply waits for counts the surge pod of each of the platform's Deployments it rolls, and rolls each of the host profile's others without one where what is left has no room for it, those asking least keeping theirs; none it does not roll", () => {
-  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } }).map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } }).map((object) => (object.kind === "Deployment" || object.kind === "DaemonSet" ? withTemplateHash(object as V1Deployment) : object));
   const before = runningBefore(objects);
   const GIB = 2 ** 30;
   const platform = platformRoom(objects, [machineOf(64 * GIB) as V1Node], []);
@@ -645,7 +645,8 @@ test("the room an apply waits for counts the surge pod of each of the platform's
   assert.deepEqual(one?.unsurged, tight.unsurged.filter((name) => name !== least[0]));
   // As the cluster runs them already: nothing rolls, so no surge pod is counted, nor given up.
   const unchanged = rollRoom(objects, [machineOf(platform.added) as V1Node], [], objects);
-  assert.deepEqual(unchanged, { added: platform.added, room: platform.added, unsurged: [] });
+  assert.ok(unchanged);
+  assert.deepEqual([unchanged.room, unchanged.unsurged, unchanged.asks.filter(({ rolls }) => rolls).map(({ name }) => name)], [platform.added, [], []]);
 });
 
 test("an apply rolls a Deployment without a surge pod where the node has no room for it beside the platform's, and waits for room for the platform's surge pods, failing once its timeout runs out", async (t) => {
@@ -793,7 +794,8 @@ test("a pod waits for room where the scheduler finds no node with the memory or 
 test("an apply whose workloads still waited for, each cheap to make again, wait for room alone ends degraded, saying why each waits, once they have for a while or as its timeout runs out; the gateway, Neon's proxy or one of the platform's that waits fails it, as does a pod no node could hold, or one short of nothing", async (t) => {
   const objects = objectsOf();
   const MIB = 2 ** 20;
-  const asks = platformAsks(objects);
+  // What the room waited for counts of a cluster that runs none of it yet: the platform's, and the DaemonSets'.
+  const asks = rollRoom(objects, [machineOf(64 * 2 ** 30) as V1Node], [], [])?.added ?? 0;
   /**
    * Once `workload`'s pod is made, it is not scheduled, as the scheduler finds no node with the memory it asks, `memory`, 700Mi
    * unless given; the node then left 100 MiB beside what the other pods there hold, or, `held` false, a GiB.
@@ -880,6 +882,66 @@ test("the room for a rolled Deployment counts its peak once: its surge pod besid
   assert.equal(room(deploymentOf("four", 4, "1Gi"), podsOf("four", 4, "512Mi")), 2.5 * GIB);
   // Shrinking, from 1 GiB to 512 MiB: its surge pod alone.
   assert.equal(room(deploymentOf("less", 1, "512Mi"), podsOf("less", 1, "1Gi")), 512 * MIB);
+});
+
+test("the room for a rolled DaemonSet counts its surge pods, as its maxSurge says, and what it grows by on each node it runs a pod on", () => {
+  const MIB = 2 ** 20;
+  const GIB = 2 ** 30;
+  /** A DaemonSet, `name`, its pods asking `memory`, rolled with `maxSurge` where given, as the apply gives it its template's hash. */
+  const setOf = (name: string, memory: string, maxSurge?: number) =>
+    withTemplateHash({
+      apiVersion: "apps/v1",
+      kind: "DaemonSet",
+      metadata: { name, namespace: "alasio" },
+      spec: {
+        selector: { matchLabels: { app: name } },
+        ...(maxSurge === undefined ? {} : { updateStrategy: { type: "RollingUpdate", rollingUpdate: { maxSurge, maxUnavailable: 0 } } }),
+        template: { metadata: { labels: { app: name } }, spec: { priorityClassName: "alasio-floor", containers: [{ name: "main", resources: { requests: { memory } } }] } },
+      },
+    } as V1DaemonSet);
+  /** Its pods as the cluster runs them, of the template before, one on each of `nodes`, asking `memory` each. */
+  const podsOf = (name: string, nodes: readonly string[], memory: string) =>
+    nodes.map((node) => ({ metadata: { name: `${name}-${node}`, namespace: "alasio", labels: { app: name } }, spec: { nodeName: node, containers: [{ name: "main", resources: { requests: { memory } } }] }, status: { phase: "Running" } }) as V1Pod);
+  const nodes = ["one", "two"].map((name) => ({ ...machineOf(64 * GIB), metadata: { name } }) as V1Node);
+  const room = (set: V1DaemonSet, pods: V1Pod[]) => rollRoom([set], nodes, pods, runningBefore([set], ["DaemonSet"]))?.added;
+  // Surging on one node at a time, from 128 MiB to 256 MiB on two nodes: the new pod beside the old one on one node, the other
+  // node's grown, 384 MiB; not its growth alone, 256 MiB.
+  assert.equal(room(setOf("mount", "256Mi", 1), podsOf("mount", ["one", "two"], "128Mi")), 384 * MIB);
+  // Of no surge, as a DaemonSet's default: what it grows by on each node, 256 MiB.
+  assert.equal(room(setOf("agent", "256Mi"), podsOf("agent", ["one", "two"], "128Mi")), 256 * MIB);
+});
+
+test("two parts of an apply decided at once are decided against each other: of room for one surge pod, one keeps it and the other rolls without", async (t) => {
+  const MIB = 2 ** 20;
+  const deploymentOf = (name: string): KubernetesObject => withTemplateHash({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name, namespace: "alasio" },
+    spec: { replicas: 1, selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name, [MOVABLE_LABEL]: "true" } }, spec: { containers: [{ name: "main", image: "main", resources: { requests: { memory: "300Mi" } } }] } } },
+  } as V1Deployment);
+  const [a, b] = [deploymentOf("a"), deploymentOf("b")] as const;
+  const { kube, run } = await rig(t);
+  kube.put("nodes", machineOf(500 * MIB));
+  const plan = makeRollPlan([a, b], runningBefore([a, b]));
+  const [first, second] = await run(Effect.all([plan.plan([a]), plan.plan([b])], { concurrency: 2 }));
+  const strategies = [first?.[0], second?.[0]].map((object) => (object as V1Deployment | undefined)?.spec?.strategy);
+  assert.deepEqual(strategies.toSorted((x, y) => JSON.stringify(x ?? null).localeCompare(JSON.stringify(y ?? null))), [UNSURGED, undefined].toSorted((x, y) => JSON.stringify(x ?? null).localeCompare(JSON.stringify(y ?? null))));
+});
+
+test("an apply weighs the room as alasio upgrade --check weighs it, of the same plan, logged as it begins to roll the workloads", async (t) => {
+  const objects = objectsOf();
+  const GIB = 2 ** 30;
+  const { kube, progress, run } = await rig(t);
+  kube.put("nodes", machineOf(64 * GIB));
+  for (const deployment of runningBefore(objects.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object)))) kube.put("deployments", labelled(deployment) as never);
+  const checked = await run(roomForInstallation(objects));
+  assert.ok(checked);
+  const lines = describeRoomPlan(checked);
+  assert.ok(lines.some((line) => line.startsWith("  Deployment alasio/alasio-sandbox-gateway: rolls with 1 surge pod of ")), lines.join("\n"));
+  await run(applyInstallation(objects, WAIT));
+  const at = progress.indexOf(lines[0]!);
+  assert.ok(at >= 0, progress.join("\n"));
+  assert.deepEqual(progress.slice(at, at + lines.length), lines);
 });
 
 test("a Deployment cheap to make again is rolled with or without its surge pod as the room is as it is applied, not as it was when the apply began: one held for a DaemonSet to roll is decided once it has, as the node agent holds the gateway", async (t) => {

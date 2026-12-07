@@ -14,8 +14,11 @@
 # UPGRADE runs the release's upgrade as the configuration's owner, which replaces alasio,
 # ending the turn it runs, with this release's: started at its count where that is fixed, or,
 # where KEDA scales it, once an update, event or bound harness wakes it. UPGRADE_CHECK proves,
-# before the upgrade, that it can, and that the release accepts the installation as it is. On
-# a machine whose node is on the owner's PATH alone, as sudo's secure_path drops it:
+# before the upgrade, that it can, and that the release accepts the installation as it is, the
+# room its workloads would ask as they roll among it: `alasio upgrade --check` prints that plan,
+# a line a workload with the room before and after it, which upgrade-check.log keeps, and refuses
+# where the nodes are short, before the point of no return. On a machine whose node is on the
+# owner's PATH alone, as sudo's secure_path drops it:
 #
 #   as='sudo -u <owner> env HOME=/home/<owner> PATH=<node bin>:/usr/local/bin:/usr/bin:/bin'
 #   UPGRADE="$as npx --yes alasio@<v> upgrade --timeout 30m"
