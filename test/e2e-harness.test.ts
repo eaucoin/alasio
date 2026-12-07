@@ -2,7 +2,8 @@
  * The shard of the end-to-end run's suites (test/e2e/harness.ts) its environment selects,
  * and where it makes its cluster, as CI's end-to-end jobs select each; the lines of a node's
  * logs its failure dump keeps as errors; the configuration the
- * upgrade shard upgrades with; how each shard's installations scale alasio; and the Telegram
+ * upgrade shard upgrades with; how each shard's installations scale alasio, and how the upgrade
+ * shard wakes the release before's; and the Telegram
  * stand-in's reading of what is sent it as a form, as Grafana sends its alerts; and the credentials
  * a failed command's error hides.
  */
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { alasioScaleOf, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
+import { alasioScaleOf, alasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
 import { overlaid } from "./e2e/release-config.ts";
 import { createTelegramStub } from "./e2e/telegram-stub.ts";
 
@@ -86,6 +87,17 @@ test("alasio runs under every suite that reaches its pod: fixed at one, or, at t
   assert.ok((previous.cooldownSeconds ?? 300) >= 24 * 60 * 60, `the release before's alasio sleeps ${previous.cooldownSeconds ?? 300} s after its last update`);
   // Back to none within the run where a suite lets it sleep.
   assert.deepEqual([alasioScaleOf("release", "agents").cooldownSeconds, alasioScaleOf("release", "wake").cooldownSeconds], [30, 30]);
+});
+
+test("the release before's alasio is woken where KEDA has put it to sleep, and waited for until KEDA has seen it active and a pod of it runs, as KEDA puts one never seen active to sleep whatever its cooldown", () => {
+  // Asleep, as KEDA's first look put it: whether it ever saw it active or not.
+  assert.equal(alasioWaking({ seenActive: false, replicas: 0, running: false }), "wake");
+  assert.equal(alasioWaking({ seenActive: true, replicas: 0, running: false }), "wake");
+  // Running, but never seen active: asleep at KEDA's next look, unless it sees it active then.
+  assert.equal(alasioWaking({ seenActive: false, replicas: 1, running: true }), "wait");
+  // Woken, its pod starting.
+  assert.equal(alasioWaking({ seenActive: true, replicas: 1, running: false }), "wait");
+  assert.equal(alasioWaking({ seenActive: true, replicas: 1, running: true }), "awake");
 });
 
 test("ALASIO_E2E_TARGET makes the cluster in Docker unless it names the host, and refuses another", () => {

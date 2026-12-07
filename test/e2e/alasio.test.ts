@@ -32,6 +32,7 @@ import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, WORKSPACE_MOUNT } from "../..
 import { pageserverName } from "../../cli/src/manifests/neon.ts";
 import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
+import type { ScaledObject } from "../../cli/src/manifests/scalers.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
 import { neonStack } from "../../neon/test/stack.ts";
 import { BINDING_LABEL, FREE_LABEL, keyHash, POOL_LABEL } from "../../src/binder/names.ts";
@@ -74,6 +75,7 @@ import type { FolderReplsRead, FolderReplsSet, FolderRunaway } from "./folder-re
 import {
   AGENTS,
   alasio,
+  alasioWaking,
   BIG_REPL_MEBIBYTES,
   alasioOk,
   alasioOkWith,
@@ -247,6 +249,22 @@ if (inShard("upgrade")) {
       branchTelegram = await forward(TELEGRAM_BRANCH);
       tg = operator(telegram.base);
       await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      // The release before's alasio running for its seeds and the cut-overs, which reach its pod, KEDA having seen it active.
+      let woken = false;
+      await until("KEDA to have seen the release before's alasio active, and a pod of it running", async () => {
+        const scaled = await kube.get<ScaledObject>(ref("ScaledObject", RELEASE, NAMESPACE));
+        const replicas = (await kube.get<V1Deployment>(ref("Deployment", RELEASE, NAMESPACE)))?.spec?.replicas ?? 0;
+        const running = await kube.runningPod(NAMESPACE, RELEASE).then(() => true, () => false);
+        const next = alasioWaking({ seenActive: scaled === null || scaled.status?.lastActiveTime !== undefined, replicas, running });
+        if (next === "wake" && !woken) {
+          // As the operator wakes it: an update KEDA sees waiting, which alasio answers with its panel once it runs.
+          await tg.say("/service");
+          woken = true;
+        }
+        return next === "awake" ? true : undefined;
+      }, 600_000);
+      // Its panel answered, so no wait of a seed's takes it for an answer of its own.
+      if (woken) await tg.waitFor((call) => /^Service$/mu.test(call.payload.text ?? ""));
     });
 
     after(() => {

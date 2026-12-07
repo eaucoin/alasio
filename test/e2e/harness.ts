@@ -716,12 +716,32 @@ export const PREVIOUS_COOLDOWN_SECONDS = 24 * 60 * 60;
  * do: so KEDA lets it run for PREVIOUS_COOLDOWN_SECONDS, which the cut-over carries, until
  * alasio is fixed at one. With the default 300 s, it slept under them that long after its last
  * update, as 45870579579's upgrade shard's did, before its seeds ever said a thing to Telegram.
+ * The cooldown runs from when KEDA last saw it active, which it may never have: the shard wakes
+ * it first, as alasioWaking says.
  */
 export function alasioScaleOf(of: "previous" | "release", shard: Shard | undefined): { readonly cooldownSeconds?: number; readonly scaling?: { readonly min: number; readonly max: number } } {
   if (of === "previous") return { cooldownSeconds: PREVIOUS_COOLDOWN_SECONDS };
   if (shard === "upgrade") return {};
   // What KEDA scales of an environment's, its relay of its Codex login among it, back to none within the agents and wake shards' runs.
   return { ...(shard === "agents" || shard === "wake" ? { cooldownSeconds: 30 } : {}), scaling: { min: 1, max: 1 } };
+}
+
+/**
+ * What the upgrade shard does next, before its seeds, to have the release before's alasio, at
+ * the default scale, from none, run under them and the cut-overs: wake it, where KEDA has put it
+ * to sleep, as an operator's message wakes it; wait; or nothing more, once KEDA has seen it
+ * active (`seenActive`, or KEDA scales it not at all) and a pod of it runs. KEDA lets alasio run
+ * its cooldown from when it last saw one of its triggers active, and one it has never seen so it
+ * puts to sleep at its first look, whatever its cooldown: as 47903533452's upgrade shard's, from
+ * 10.0.30, which nothing had woken as it was installed, slept as KEDA first looked at it, before
+ * the seeds, and the first two found no pod of it to reach the gateway from. Once woken, KEDA has
+ * seen it active, and lets it run for PREVIOUS_COOLDOWN_SECONDS.
+ */
+export function alasioWaking({ seenActive, replicas, running }: { readonly seenActive: boolean; readonly replicas: number; readonly running: boolean }): "wake" | "wait" | "awake" {
+  if (seenActive && running) return "awake";
+  if (replicas === 0) return "wake";
+  // Starting, or running unseen, which KEDA puts to sleep at its next look unless it sees it active then.
+  return "wait";
 }
 
 /**
