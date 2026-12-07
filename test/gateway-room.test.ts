@@ -17,7 +17,7 @@ import { ROOM_LEASE } from "../cli/src/manifests/admission.ts";
 import { decodeInstallConfig, manifests, NOTHING_CARRIED } from "../cli/src/manifests/index.ts";
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../src/binder/names.ts";
 import { FREED_ROOM_REASON, MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "../src/gateway/names.ts";
-import { type Freed, heldToNode, makeRoomKeeper, planRoom, ROOM_LEASE_MS, type RoomPlan, type RoomView } from "../src/gateway/room.ts";
+import { type Freed, heldToNode, makeRoomKeeper, planRoom, ROOM_LEASE_MS, ROOM_MS, type RoomPlan, type RoomView } from "../src/gateway/room.ts";
 import { BUSY_LABEL } from "../src/kube/busy-label.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import { makeLeader } from "../src/kube/leader.ts";
@@ -346,7 +346,7 @@ const keeper = ({ identity = "gateway-a", now = Date.now }: { readonly identity?
     floorClass: FLOOR,
     own: identity,
     pools: Effect.succeed([{ namespace: "alasio-sessions", name: "sandboxes-none" }]),
-    leads: makeLeader({ namespace: "alasio", name: ROOM_LEASE, identity, durationMs: ROOM_LEASE_MS, now }).leads,
+    ...((leader) => ({ leads: leader.leads, fresh: leader.fresh }))(makeLeader({ namespace: "alasio", name: ROOM_LEASE, identity, durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS, now })),
   });
 
 /** Runs `round` on `layer`, what it logs kept in `logged`. */
@@ -473,4 +473,54 @@ test("a round where none of the platform's pods waits lists alasio's namespace's
   state.pods = [...state.pods, waiting("pageserver", 500)];
   await runRound(room.round, layer, logged);
   assert.deepEqual(state.listed.slice(3), ["Pod of alasio where status.phase=Pending", "Node of every namespace", "Pod of every namespace where status.phase!=Succeeded,status.phase!=Failed"]);
+});
+
+test("the replica that leads lets the room's Lease go as it stops, so another takes it at once, and holds it fresh only within the Lease's duration less a round, by a clock no change of the machine's time moves", async () => {
+  const { stored, layer } = fakeKube([nodeOf("node-1", 2000)], [], []);
+  const holder = () => (stored.get(`Lease/alasio/${ROOM_LEASE}`) as V1Lease | undefined)?.spec?.holderIdentity;
+  const lead = <A>(effect: Effect.Effect<A, KubeApiError, KubeClient>) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
+  let now = 1_000_000;
+  const options = { namespace: "alasio", name: ROOM_LEASE, durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS, now: () => now };
+  const a = makeLeader({ ...options, identity: "gateway-a" });
+  const b = makeLeader({ ...options, identity: "gateway-b" });
+  assert.equal(await lead(a.leads), true);
+  assert.equal(await lead(b.leads), false);
+  // Fresh until a round's spacing short of the Lease's duration since its last renewal.
+  now += ROOM_LEASE_MS - ROOM_MS - 1;
+  assert.equal(await lead(a.fresh), true);
+  now += 1;
+  assert.equal(await lead(a.fresh), false);
+  assert.equal(await lead(a.leads), true);
+  assert.equal(await lead(a.fresh), true);
+  // Let go as it stops: the other takes it at the next ask, not a duration later.
+  await lead(a.release);
+  assert.equal(holder(), "");
+  assert.equal(await lead(a.fresh), false);
+  assert.equal(await lead(b.leads), true);
+  assert.equal(holder(), "gateway-b");
+  // Of the default clock, the machine's time moved an hour on lets no follower take a Lease its leader renews.
+  const wall = Date.now;
+  let moved = 0;
+  try {
+    Date.now = () => wall() + moved;
+    const c = makeLeader({ namespace: "alasio", name: `${ROOM_LEASE}-clock`, identity: "gateway-c", durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS });
+    const d = makeLeader({ namespace: "alasio", name: `${ROOM_LEASE}-clock`, identity: "gateway-d", durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS });
+    assert.equal(await lead(c.leads), true);
+    assert.equal(await lead(d.leads), false);
+    moved = 3_600_000;
+    assert.equal(await lead(d.leads), false);
+  } finally {
+    Date.now = wall;
+  }
+});
+
+test("a round deletes nothing more once its replica's hold of the room's Lease is no longer fresh", async () => {
+  const node = nodeOf("node-1", 2000);
+  // 2000m less 1300m held: 700m; asked 950m, it lacks 250m, which the two free pods, of 100m and 200m, make up only together.
+  const { state, layer } = fakeKube([node], [podOf("base", { node: "node-1", cpu: 1000, priorityClassName: TURN }), freePod("free-a", "node-1", 100), freePod("free-b", "node-1", 200), waiting("safekeeper", 950)], claimOn("safekeeper", "node-1"));
+  const room = makeRoomKeeper({ namespace: "alasio", platformClass: PLATFORM, floorClass: FLOOR, own: null, pools: Effect.succeed([{ namespace: "alasio-sessions", name: "sandboxes-none" }]), leads: Effect.succeed(true), fresh: Effect.sync(() => state.removed.length === 0) });
+  const logged: string[] = [];
+  await runRound(room.round, layer, logged);
+  assert.equal(state.removed.length, 1);
+  assert.ok(logged.some((line) => line.startsWith("stopped making room for alasio/safekeeper midway")), logged.join("\n"));
 });

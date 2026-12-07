@@ -170,11 +170,14 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     // by the replica that holds the room's Lease alone.
     const { lease, ...roomConfig } = config.room;
     const own = process.env["POD_NAME"] ?? null;
-    const leader = makeLeader({ namespace: roomConfig.namespace, name: lease, identity: own ?? hostname(), durationMs: ROOM_LEASE_MS });
+    const leader = makeLeader({ namespace: roomConfig.namespace, name: lease, identity: own ?? hostname(), durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS });
+    // Let go as the gateway stops, so the replica that follows it, a roll's among them, makes room at once.
+    yield* Effect.addFinalizer(() => leader.release);
     const room = makeRoomKeeper({
       ...roomConfig,
       own,
       leads: leader.leads,
+      fresh: leader.fresh,
       pools: Effect.map(Effect.all([sessions.pools, harnesses.pools]), ([workspaces, harnessed]) => [...workspaces, ...(folders ? [folders.pool] : []), ...harnessed]),
     });
     yield* Effect.forkScoped(Effect.repeat(

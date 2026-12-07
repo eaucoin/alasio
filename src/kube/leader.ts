@@ -13,34 +13,47 @@ import { Effect } from "effect";
 
 import { hasStatus, type KubeApiError, KubeClient } from "./client.ts";
 
-/** Which Lease, of which namespace, the replica `identity` asks for, held for `durationMs` after each renewal; `now` its clock, in milliseconds. */
+/**
+ * Which Lease, of which namespace, the replica `identity` asks for, held for `durationMs` after
+ * each renewal, renewed every `renewEveryMs` at least; `now` the replica's clock, in
+ * milliseconds, a monotonic one, which no change of the machine's time moves (performance.now),
+ * but for tests.
+ */
 export interface LeaderOptions {
   readonly namespace: string;
   readonly name: string;
   readonly identity: string;
   readonly durationMs: number;
+  readonly renewEveryMs: number;
   readonly now?: () => number;
 }
 
 /**
  * The replica's leadership, as the module says: `leads` asks for the Lease, renewing it where
  * the replica holds it, taking it where no one does or where its holder let it lapse, and
- * answers whether the replica is the leader now. Asked once each time before what only the
- * leader does, more often than the Lease's duration.
+ * answers whether the replica is the leader now, asked once each time before what only the
+ * leader does, more often than the Lease's duration; `fresh`, whether it still is, of its last
+ * renewal by its own clock, asked before each step of that, as one that took longer than the
+ * Lease's duration less a renewal's spacing may have let another take it; and `release`, on
+ * the replica's stop, which lets the Lease go where it holds it, so another takes it at once.
  */
-export const makeLeader = ({ namespace, name, identity, durationMs, now = Date.now }: LeaderOptions) => {
+export const makeLeader = ({ namespace, name, identity, durationMs, renewEveryMs, now = () => performance.now() }: LeaderOptions) => {
   /** The version of the Lease last seen, and when, by this replica's clock. */
   let seen: { readonly version: string; readonly at: number } | null = null;
+  /** When this replica last wrote the Lease, holding it, by its clock; null where it holds it not. */
+  let renewed: number | null = null;
 
-  const spec = (at: number, held: V1Lease["spec"] | undefined): NonNullable<V1Lease["spec"]> => {
+  const spec = (held: V1Lease["spec"] | undefined): NonNullable<V1Lease["spec"]> => {
     const taken = held?.holderIdentity !== identity;
+    // The machine's time, which whoever reads the Lease reads; never read here.
+    const wall = Date.now();
     return {
       ...held,
       holderIdentity: identity,
       leaseDurationSeconds: Math.ceil(durationMs / 1000),
       // Of microseconds, as the API server reads a Lease's times: one of a Date's milliseconds alone it refuses, 400.
-      renewTime: new V1MicroTime(at),
-      ...(taken ? { acquireTime: new V1MicroTime(at), leaseTransitions: (held?.leaseTransitions ?? -1) + 1 } : {}),
+      renewTime: new V1MicroTime(wall),
+      ...(taken ? { acquireTime: new V1MicroTime(wall), leaseTransitions: (held?.leaseTransitions ?? -1) + 1 } : {}),
     };
   };
 
@@ -49,9 +62,10 @@ export const makeLeader = ({ namespace, name, identity, durationMs, now = Date.n
     write.pipe(
       Effect.map((lease) => {
         seen = { version: lease.metadata?.resourceVersion ?? "", at };
+        renewed = at;
         return true;
       }),
-      Effect.catchIf(hasStatus(409), () => Effect.succeed(false)),
+      Effect.catchIf(hasStatus(409), () => Effect.sync(() => (renewed = null, false))),
     );
 
   const leads: Effect.Effect<boolean, KubeApiError, KubeClient> = Effect.gen(function*() {
@@ -59,15 +73,29 @@ export const makeLeader = ({ namespace, name, identity, durationMs, now = Date.n
     const lease = (yield* kube.read("coordination.k8s.io/v1", "Lease", namespace, name)) as V1Lease | null;
     const at = now();
     if (lease === null) {
-      return yield* wrote(kube.create<V1Lease>({ apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { name, namespace }, spec: spec(at, undefined) }), at);
+      return yield* wrote(kube.create<V1Lease>({ apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { name, namespace }, spec: spec(undefined) }), at);
     }
     const version = lease.metadata?.resourceVersion ?? "";
     if (seen?.version !== version) seen = { version, at };
     const holder = lease.spec?.holderIdentity;
     const lapsed = holder === undefined || holder === "" || at - seen.at >= durationMs;
-    if (holder !== identity && !lapsed) return false;
-    return yield* wrote(kube.replace<V1Lease>({ ...lease, spec: spec(at, lease.spec) }), at);
+    if (holder !== identity && !lapsed) {
+      renewed = null;
+      return false;
+    }
+    return yield* wrote(kube.replace<V1Lease>({ ...lease, spec: spec(lease.spec) }), at);
   });
 
-  return { leads };
+  const fresh: Effect.Effect<boolean> = Effect.sync(() => renewed !== null && now() - renewed < durationMs - renewEveryMs);
+
+  const release: Effect.Effect<void, never, KubeClient> = Effect.gen(function*() {
+    if (renewed === null) return;
+    renewed = null;
+    const kube = yield* KubeClient;
+    const lease = (yield* kube.read("coordination.k8s.io/v1", "Lease", namespace, name)) as V1Lease | null;
+    if (lease?.spec?.holderIdentity !== identity) return;
+    yield* kube.replace<V1Lease>({ ...lease, spec: { ...lease.spec, holderIdentity: "" } });
+  }).pipe(Effect.catch((error) => Effect.logWarning(`the Lease ${namespace}/${name} could not be let go: ${error.message}`)));
+
+  return { leads, fresh, release };
 };

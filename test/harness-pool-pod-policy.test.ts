@@ -329,7 +329,7 @@ test("the gateway deletes, of alasio's namespace, a component of the floor that 
 });
 
 test("a replica takes the Lease its leader election names, and renews it, and another takes it not while it is renewed, as the API server takes a Lease's times, of microseconds", async () => {
-  const lease = { namespace: "alasio", name: "alasio-leader-probe", durationMs: 30_000 };
+  const lease = { namespace: "alasio", name: "alasio-leader-probe", durationMs: 30_000, renewEveryMs: 10_000 };
   const a = makeLeader({ ...lease, identity: "gateway-a" });
   const b = makeLeader({ ...lease, identity: "gateway-b" });
   assert.equal(await run(a.leads), true);

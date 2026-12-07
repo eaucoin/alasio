@@ -338,6 +338,8 @@ export interface RoomOptions {
   readonly own: string | null;
   readonly pools: Effect.Effect<readonly Pool[]>;
   readonly leads: Effect.Effect<boolean, KubeApiError, KubeClient>;
+  /** Whether this replica still holds the Lease, of its last renewal, asked before each deletion of a round, which stops where it does not. */
+  readonly fresh: Effect.Effect<boolean>;
   readonly frozen?: FrozenSessions;
 }
 
@@ -419,7 +421,9 @@ export const makeRoomKeeper = (options: RoomOptions) => {
     const done = new Map<string, { readonly freed: readonly string[] } | { readonly waits: string }>();
     const planned = new Set<string>();
     const looked = new Set<string>();
+    let stale = false;
     for (const pod of waiting) {
+      if (stale) break;
       const uid = pod.metadata?.uid ?? "";
       looked.add(uid);
       const node = yield* heldToNode(pod, nodes);
@@ -445,6 +449,11 @@ export const makeRoomKeeper = (options: RoomOptions) => {
       said.delete(uid);
       const freed: string[] = [];
       for (const each of plan.freed) {
+        // A round that has run so long another replica may have taken the Lease deletes nothing more: the next one asks again.
+        if (!(yield* options.fresh)) {
+          stale = true;
+          break;
+        }
         const deleted = each.as === "frozen"
           ? frozen.release(each.pod).pipe(Effect.as(true))
           : kube.remove("v1", "Pod", each.pod.metadata?.namespace ?? "", each.pod.metadata?.name ?? "", each.pod.metadata?.resourceVersion).pipe(Effect.as(true));
@@ -454,6 +463,7 @@ export const makeRoomKeeper = (options: RoomOptions) => {
         if (!ok) continue;
         freed.push(describeFreed(each));
       }
+      if (stale) yield* Effect.logWarning(`stopped making room for ${nameOf(pod)} midway, as this replica's hold of the room's Lease is no longer fresh`);
       if (freed.length === 0) continue;
       const message = `made room for ${nameOf(pod)} on ${node}, the node its claims hold it to: ${freed.join(", ")}`;
       done.set(nameOf(pod), { freed });
