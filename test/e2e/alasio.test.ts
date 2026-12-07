@@ -214,20 +214,26 @@ const WRITERS: Record<(typeof PROBED_BUCKETS)[number], readonly [secret: string,
  */
 const PROBE_PUT = 'head -c 6291456 /dev/urandom >"/tmp/probe-$1" && aws s3api --endpoint-url http://127.0.0.1:8333 put-object --bucket "$1" --key .alasio-e2e/upgrade-probe --body "/tmp/probe-$1" >/dev/null && sha256sum "/tmp/probe-$1" | cut -c1-64';
 const PROBE_GET = 'aws s3api --endpoint-url http://127.0.0.1:8333 get-object --bucket "$1" --key .alasio-e2e/upgrade-probe "/tmp/probe-$1" >/dev/null && sha256sum "/tmp/probe-$1" | cut -c1-64';
-/** `script` run of each probed bucket, in a gateway's pod beside it, as the bucket's writer, with the aws CLI of its lifecycle container: what it printed of each, trimmed. */
+/**
+ * `script` run of each probed bucket, in a gateway's pod beside it, as the bucket's writer, with the aws CLI of its lifecycle
+ * container: what it printed of each, trimmed. One bucket at a time: each aws CLI, Python with botocore's models loaded, holds
+ * tens of MiB as it runs, charged to the lifecycle container beside what runs there, under its 256Mi limit; four at once
+ * overran it, and the kernel killed one of them (137, the container's OOM event).
+ */
 const inEveryBucket = async (script: string) => {
   const gateway = await kube.runningPod(NAMESPACE, componentName("seaweedfs"));
   const made = (await kube.get<V1Deployment>(ref("Deployment", componentName("seaweedfs"), NAMESPACE)))?.spec?.template.spec?.containers.find(({ name }) => name === "buckets")?.command?.[2] ?? "";
   // The buckets the gateways make, Neon's, the lake's, the backups', workspace storage's and the snapshots', in that order.
   const [neon, , backups, workspaces, snapshots] = /for bucket in ([^;]+); do/u.exec(made)?.[1]?.split(" ") ?? [];
   const names = { neon, backups, workspaces, snapshots };
-  return Promise.all(PROBED_BUCKETS.map(async (probed) => {
+  const said: { readonly bucket: (typeof PROBED_BUCKETS)[number]; readonly said: string }[] = [];
+  for (const probed of PROBED_BUCKETS) {
     const bucket = names[probed] ?? assert.fail(`the gateways make no ${probed} bucket: ${made}`);
     const [secret, id, key] = WRITERS[probed];
     const keys = [`AWS_ACCESS_KEY_ID=${await kube.secret(NAMESPACE, secret, id)}`, `AWS_SECRET_ACCESS_KEY=${await kube.secret(NAMESPACE, secret, key)}`];
-    const said = await kube.execOk(NAMESPACE, gateway, ["env", ...keys, "sh", "-c", script, "probe", bucket], { container: "lifecycle" });
-    return { bucket: probed, said: said.trim() };
-  }));
+    said.push({ bucket: probed, said: (await kube.execOk(NAMESPACE, gateway, ["env", ...keys, "sh", "-c", script, "probe", bucket], { container: "lifecycle" })).trim() });
+  }
+  return said;
 };
 /** The object put in each bucket on the release before, by the upgrade shard. */
 let probes: Awaited<ReturnType<typeof inEveryBucket>>;
