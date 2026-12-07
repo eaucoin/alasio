@@ -382,6 +382,15 @@ function partContainer(
   };
 }
 
+/**
+ * How long, in seconds, a master that follows hears nothing from its leader before it stands
+ * for election, as SeaweedFS's Raft waits between it and twice it: until a leader is elected,
+ * every master refuses to place an object ("Not current leader"), and the store takes none.
+ * SeaweedFS's 10 s, the default, kept the store from taking objects for 10 to 20 s after its
+ * leader's end; 3 s, ten of the leader's heartbeats (300 ms), keeps it to 3 to 6 s.
+ */
+export const MASTER_ELECTION_TIMEOUT_S = 3;
+
 /** The masters: of their state, a volume each; of three, in Raft, each naming the others. */
 function masterObjects(config: InstallConfig): KubernetesObject[] {
   const { bundled } = config.objectStore;
@@ -393,6 +402,7 @@ function masterObjects(config: InstallConfig): KubernetesObject[] {
     "-ip.bind=0.0.0.0",
     // One alone needs no quorum: none, it is the leader as it starts.
     `-peers=${scaling.min > 1 ? masters(config) : "none"}`,
+    `-electionTimeout=${MASTER_ELECTION_TIMEOUT_S}s`,
     "-volumeSizeLimitMB=1024",
     `-defaultReplication=${bundled.replication}`,
     // A volume is compacted once a tenth of it is deleted, not a third as by default:

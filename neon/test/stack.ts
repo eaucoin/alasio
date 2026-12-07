@@ -28,6 +28,7 @@ import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE } from "../../cli/src/manifests/common.ts";
 import { HARNESS_POOLS } from "../../cli/src/manifests/harness-pools.ts";
 import { pageserverName, REPLICA_NAME } from "../../cli/src/manifests/neon.ts";
+import { MASTER_ELECTION_TIMEOUT_S } from "../../cli/src/manifests/object-store.ts";
 import { GATEWAY, GATEWAY_COMPONENT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { FREE_LABEL, POOL_LABEL } from "../../src/binder/names.ts";
 import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "../../src/gateway/names.ts";
@@ -1478,27 +1479,86 @@ export function neonStack(): void {
         }
       });
 
-      test("the object store's three masters elect another leader when theirs is killed, and the store takes and serves objects through it", { skip: AGENTS < 2 && "three masters, on three nodes" }, async () => {
+      /**
+       * How long after its leader is killed the store takes an object again, at most, the sum of what its parts wait on:
+       * - the masters' election, which the test bounds at twice MASTER_ELECTION_TIMEOUT_S and 2 s: 8 s;
+       * - a part's dial of the ended master, which a master that follows names its leader until then, sent before that
+       *   master's pod, made anew, answers its address: gRPC's 20 s to connect, its requests meanwhile sent to the master
+       *   that named it, which places nothing;
+       * - the part's next connection, after the 1 s its master client waits between rounds: 1 s;
+       * - the test's write asked again: its 0.5 s pause, then a bucket's creation, a put and a get by the AWS CLI, each
+       *   sent again twice on a refusal: up to 10 s.
+       * 8 + 20 + 1 + 10 = 39 s, so 40 s. Measured: 19 to 32 s.
+       */
+      const TAKEN_AGAIN_WITHIN_MS = 40_000;
+
+      test("the object store's three masters elect another leader within seconds of theirs being killed, and the store takes and serves objects through it again by itself within 40 s", { skip: AGENTS < 2 && "three masters, on three nodes" }, async (t) => {
         const running = await masters();
         assert.equal(running.length, 3);
-        const leaderAsSaidBy = async (master: string) => podOfAddress((JSON.parse(await onMaster("/cluster/status", master)) as { Leader?: string }).Leader ?? "");
-        const leader = await leaderAsSaidBy(running[0] ?? "");
-        assert.ok(running.includes(leader), `the masters' leader is ${leader}`);
-        const other = running.find((master) => master !== leader) ?? "";
-        // A leader is a pod's instance: the killed one's pod is made anew, which may be elected.
+        /** What `master` says of the masters' Raft: whether it leads, and the leader it last heard of, which a master that follows says until it stands for election. */
+        const statusOf = async (master: string) => {
+          const { IsLeader, Leader } = JSON.parse(await onMaster("/cluster/status", master)) as { IsLeader?: boolean; Leader?: string };
+          return { leads: IsLeader === true, leader: podOfAddress(Leader ?? "") };
+        };
+        // A leader is a pod's instance: the killed one's pod is made anew, under its name, which may be elected.
         const instance = async (pod: string) => (await kube.get<V1Pod>(ref("Pod", pod, NAMESPACE)))?.metadata?.uid ?? "";
+        /** The master that leads, as it says of itself and another says of it, and that is not the instance `not`; or null. */
+        const elected = async (not: string) => {
+          const now = await masters();
+          const said = await Promise.all(now.map(async (master) => ({ master, ...(await statusOf(master).catch(() => ({ leads: false, leader: "" }))) })));
+          for (const { master, leads } of said) {
+            if (leads && said.some((other) => other.master !== master && other.leader === master) && (await instance(master)) !== not) return master;
+          }
+          return null;
+        };
+        const leader = (await elected("")) ?? assert.fail("the masters agree on no leader");
         const killed = await instance(leader);
+        /** The store's pods but the leader, each as its instance and its containers' restarts, which nothing is to change as the store finds its next leader. */
+        const others = async () => {
+          const pods = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf({ "app.kubernetes.io/instance": RELEASE }) });
+          return pods
+            .filter(({ metadata }) => /^seaweedfs(-master|-filer)?$/u.test(metadata?.labels?.["app.kubernetes.io/component"] ?? "") && metadata?.name !== leader)
+            .map(({ metadata, status }) => `${metadata?.name} ${metadata?.uid} ${(status?.containerStatuses ?? []).map(({ restartCount }) => restartCount).join(",")}`)
+            .toSorted();
+        };
+        const before = await others();
         await kube.kill(NAMESPACE, leader);
-        for (const deadline = Date.now() + 120_000;; await sleep(2000)) {
-          const elected = await leaderAsSaidBy(other).catch(() => "");
-          if (elected !== "" && (elected !== leader || (await instance(elected)) !== killed)) break;
-          if (Date.now() > deadline) assert.fail(`the masters elected no leader but the one killed, ${leader}: ${elected || "none"} as ${other} says`);
-        }
+        const killedAt = Date.now();
+        // Another elected once the masters that follow have heard nothing from it for their election timeout, twice it
+        // at most, not as a master that follows still names the one killed, its pod made anew under its name.
+        let next: string | null = null;
+        for (; next === null && Date.now() - killedAt < 60_000; await sleep(250)) next = await elected(killed);
+        const electedMs = Date.now() - killedAt;
+        assert.ok(next !== null, "the masters elected no leader within 60 s of theirs being killed");
+        assert.ok(electedMs <= 2 * MASTER_ELECTION_TIMEOUT_S * 1000 + 2000, `the masters elected ${next} ${electedMs} ms after ${leader} was killed`);
+        // The store takes objects through it once its parts have heard of it, by themselves, a write refused meanwhile asked
+        // again. A part whose master ended asks the others, which name it the leader they last heard of until they elect
+        // another; it dials that ended master, its requests meanwhile sent to the master that named it, which places
+        // nothing ("Not current leader"); and a dial sent before the ended master's pod, made anew, answers its address
+        // waits gRPC's 20 s to connect (SeaweedFS 4.54's wdclient): 19 to 32 s from the kill, as measured.
         const gateway = (await gateways())[0] ?? assert.fail("no gateway runs");
         const bucket = `leader-${Date.now()}`;
+        /** What the masters, the filers and the gateway logged since the leader was killed, as they found their next one. */
+        const loggedSinceKilled = async () => {
+          const parts = [...(await masters()).map((pod) => [pod, "master"] as const), ...[0, 1].map((ordinal) => [`${componentName("seaweedfs-filer")}-${ordinal}`, "filer"] as const), [gateway, "s3"] as const];
+          const logged = await Promise.all(parts.map(async ([pod, container]) => {
+            const lines = (await kube.logs(NAMESPACE, pod, container, { timestamps: true }).catch(String)).split("\n");
+            return `--- ${pod} ${container}:\n${lines.filter((line) => Date.parse(line.split(" ")[0] ?? "") >= killedAt - 2000).join("\n")}`;
+          }));
+          return logged.join("\n");
+        };
         try {
-          const said = await onGateway(gateway, `s3api 127.0.0.1:8333 create-bucket --bucket ${bucket} >/dev/null; head -c 65536 /dev/urandom > /tmp/led; s3api 127.0.0.1:8333 put-object --bucket ${bucket} --key led --body /tmp/led >/dev/null; s3api 127.0.0.1:8333 get-object --bucket ${bucket} --key led /tmp/back >/dev/null; cmp -s /tmp/led /tmp/back && echo same`);
-          assert.match(said, /^same$/mu);
+          let said = "";
+          while (!/^same$/mu.test(said)) {
+            if (Date.now() - killedAt > TAKEN_AGAIN_WITHIN_MS) assert.fail(`the store took no object within ${TAKEN_AGAIN_WITHIN_MS / 1000} s of ${leader} being killed, ${next} elected ${electedMs} ms after\n${await loggedSinceKilled()}`);
+            said = await onGateway(gateway, `s3api 127.0.0.1:8333 create-bucket --bucket ${bucket} >/dev/null 2>&1 || s3api 127.0.0.1:8333 head-bucket --bucket ${bucket}; head -c 65536 /dev/urandom > /tmp/led; s3api 127.0.0.1:8333 put-object --bucket ${bucket} --key led --body /tmp/led >/dev/null; s3api 127.0.0.1:8333 get-object --bucket ${bucket} --key led /tmp/back >/dev/null; cmp -s /tmp/led /tmp/back && echo same`).catch(() => "");
+            if (!/^same$/mu.test(said)) await sleep(500);
+          }
+          const takenMs = Date.now() - killedAt;
+          t.diagnostic(`the masters elected ${next} ${electedMs} ms after ${leader} was killed, and the store took an object ${takenMs} ms after`);
+          assert.ok(takenMs <= TAKEN_AGAIN_WITHIN_MS, `the store took an object ${takenMs} ms after ${leader} was killed\n${await loggedSinceKilled()}`);
+          // By itself: no other part of the store's was made anew or restarted for it.
+          assert.deepEqual(await others(), before);
         } finally {
           await onGateway(gateway, `aws s3 --endpoint-url http://127.0.0.1:8333 rb --force s3://${bucket} >/dev/null`).catch(() => {});
           await kube.awaitReady([ref("StatefulSet", componentName("seaweedfs-master"), NAMESPACE)], "10 minutes");
