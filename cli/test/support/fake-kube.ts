@@ -162,6 +162,8 @@ export interface FakeKube {
   readonly execs: KubeExec[];
   /** How the test answers a command run in a container; exit 0, saying nothing, unless it says. */
   onExec: (exec: KubeExec) => KubeExecResult;
+  /** Whether a workload's pod requests what its template's containers do, as room is weighed of it; none unless the test asks. */
+  podsRequest: boolean;
   readonly forwards: KubeForward[];
   /** Where a pod's port leads, by `<pod>:<port>`: a port of the loopback, which a forward of it connects to. */
   readonly forwarded: Map<string, number>;
@@ -371,7 +373,7 @@ export async function serveFakeKube(): Promise<FakeKube> {
         readyReplicas: blocked ? 0 : replicas,
       };
     const template = object.spec?.["template"] as
-      | { metadata?: { labels?: Record<string, string> }; spec?: { containers?: { name: string; image: string }[]; initContainers?: { name: string; image: string }[] } }
+      | { metadata?: { labels?: Record<string, string> }; spec?: { containers?: { name: string; image: string; resources?: unknown }[]; initContainers?: { name: string; image: string }[] } }
       | undefined;
     const container = template?.spec?.containers?.[0];
     const pod = `${name}-0`;
@@ -399,7 +401,8 @@ export async function serveFakeKube(): Promise<FakeKube> {
       kind: "Pod",
       metadata: { name: pod, ...(namespace ? { namespace } : {}), labels: { ...template?.metadata?.labels, ...revision }, creationTimestamp: new Date().toISOString() },
       // On the cluster's one node, a pod stuck pulling its image as one that runs is.
-      spec: { nodeName: "machine" },
+      // Requesting what its template's containers request, where the test asks, as the scheduler counts what it holds of its node.
+      spec: { nodeName: "machine", ...(fake.podsRequest ? { containers: (template?.spec?.containers ?? []).map(({ name: container, resources }) => ({ name: container, ...(resources ? { resources } : {}) })) } : {}) },
       status: blocked
         ? {
           phase: "Pending",
@@ -719,6 +722,7 @@ export async function serveFakeKube(): Promise<FakeKube> {
     drop: (path) => void objects.delete(path),
     execs,
     onExec: () => ({ exitCode: 0 }),
+    podsRequest: false,
     forwards,
     forwarded,
     get: (path) => objects.get(path),

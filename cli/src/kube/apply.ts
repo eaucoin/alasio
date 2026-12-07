@@ -37,7 +37,7 @@ import {
   ROLLS_WITH_CONFIG_ANNOTATION,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
-import { awaitPlatformRoom, type NoRoomForPlatform, withTemplateHash } from "./room.ts";
+import { awaitPlatformRoom, makeRollPlan, type NoRoomForPlatform, withTemplateHash } from "./room.ts";
 import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
@@ -430,15 +430,19 @@ const applyPhases = Effect.fnUntraced(function*(
       continue;
     }
     if (phase.includes("PriorityClass")) yield* replaceChangedClasses(batch, options);
+    // How each part of the workloads is rolled, decided as it is applied (./room.ts makeRollPlan); as its manifest has it but for them.
+    let rollPlan: { readonly plan: (part: readonly KubernetesObject[]) => Effect.Effect<readonly KubernetesObject[], KubeApiError, KubeApi> } = { plan: Effect.succeed };
     if (phase.includes("Deployment")) {
       yield* beforeWorkloads;
       // Each Deployment given the hash of its template, which says whether the apply rolls it (./room.ts). No pod of the
       // platform's rolled before the nodes have room for what they ask more, their surge pods among it, as none takes another
-      // pod's place; another rolled without a surge pod where what is left has no room for it.
+      // pod's place, nor any other rolled with a surge pod that is not cheap to make again.
       batch = batch.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
+      const live = yield* installed([kind("Deployment")]);
       const began = yield* Clock.currentTimeMillis;
-      batch = yield* awaitPlatformRoom(batch, yield* installed([kind("Deployment")]), yield* sharedAfter(options, spent));
+      yield* awaitPlatformRoom(batch, live, yield* sharedAfter(options, spent));
       spent += (yield* Clock.currentTimeMillis) - began;
+      rollPlan = makeRollPlan(batch, live);
       // No pod made by a workload before its policy holds it as applied.
       yield* policiesInForce(objects);
       yield* handOverReplicas(batch);
@@ -453,7 +457,8 @@ const applyPhases = Effect.fnUntraced(function*(
       // And, beside them, those held for DaemonSets to roll (APPLIED_ONCE_ROLLED_ANNOTATION), which ROLLED_WAIT bounds, and
       // which fail nothing: neither holds the other, nor does a wait of the first that fails keep the second from being applied.
       const rolledFirst = part.filter((object) => !later.includes(object) && appliedOnceRolled(object, batch).length > 0);
-      yield* Effect.forEach(part.filter((object) => !later.includes(object) && !rolledFirst.includes(object)), (object) => kube.apply(object), { concurrency: 8, discard: true });
+      const now = yield* rollPlan.plan(part.filter((object) => !later.includes(object) && !rolledFirst.includes(object)));
+      yield* Effect.forEach(now, (object) => kube.apply(object), { concurrency: 8, discard: true });
       const afterReady = Effect.forEach(later, (object) =>
         Effect.gen(function*() {
           const before = appliedOnceReady(object, batch);
@@ -461,7 +466,7 @@ const applyPhases = Effect.fnUntraced(function*(
           const began = yield* Clock.currentTimeMillis;
           yield* awaitReady(before, yield* sharedAfter(options, spent));
           spent += (yield* Clock.currentTimeMillis) - began;
-          yield* kube.apply(object);
+          yield* Effect.forEach(yield* rollPlan.plan([object]), (planned) => kube.apply(planned), { discard: true });
         }), { discard: true });
       const afterRolled = Effect.forEach(rolledFirst, (object) =>
         Effect.gen(function*() {
@@ -470,7 +475,7 @@ const applyPhases = Effect.fnUntraced(function*(
           const rolledWait = Duration.min(Duration.fromInputUnsafe(ROLLED_WAIT), Duration.fromInputUnsafe(options.timeout));
           yield* Effect.logInfo(`applying ${describeRef(refOf(object))} once ${sets.map(describeRef).join(", ")} ${sets.length === 1 ? "has" : "have"} rolled on the Ready nodes ${sets.length === 1 ? "it runs" : "they run"} a pod on, ${Duration.format(rolledWait)} at most`);
           yield* Effect.forEach(sets, (set) => awaitRolled(set, { timeout: rolledWait, poll: options.poll }), { discard: true });
-          yield* kube.apply(object);
+          yield* Effect.forEach(yield* rollPlan.plan([object]), (planned) => kube.apply(planned), { discard: true });
         }), { discard: true });
       const [readied, rolled] = yield* Effect.all([Effect.result(afterReady), Effect.result(afterRolled)], { concurrency: 2 });
       // Both failed, the one failure said, the apply failing with the other.

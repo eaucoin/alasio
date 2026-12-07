@@ -5,14 +5,17 @@
  * Neon, KEDA or the log away meanwhile. alasio up waits before it rolls them until what they ask
  * more than they hold now fits in what the nodes have unrequested beside the pods there, the
  * sessions' and harnesses' bound among them, or fails once its timeout runs out, having rolled
- * none of them. What they ask more counts the surge pod each of the platform's Deployments the
- * apply rolls makes beside its old one (maxSurge), as the old one is held until the new one is
- * ready. A Deployment of any other class the apply rolls keeps its surge pod where the room
- * left beside the platform's holds it, those asking least first, and is rolled without one
- * otherwise (maxSurge 0, maxUnavailable 1): its old pod stops before its new one is made, in
- * its place, rather than the new one waiting for room the rest of the cut-over; decided anew
- * each apply, of the room then. An apply rolls a Deployment where its pod template is not the
- * one the last apply gave it, as TEMPLATE_HASH_ANNOTATION says. The room is summed over the
+ * none of them. What they ask more counts the surge pods each of the platform's Deployments the
+ * apply rolls makes beside its old ones (maxSurge), as an old one is held until a new one is
+ * ready, and so do the surge pods of any other rolled Deployment that is not cheap to make again
+ * (MOVABLE_LABEL), the sandbox gateway, Neon's proxy and the receiver among them: each rolled
+ * counted once, at its peak (Asks). A Deployment cheap to make again the apply rolls keeps its
+ * surge pod where the room left beside what the rest of the apply asks holds it, those asking
+ * least first, and is rolled without one otherwise (maxSurge 0, maxUnavailable 1): its old pod
+ * stops before its new one is made, in its place, rather than the new one waiting for room the
+ * rest of the cut-over; decided as each part of the apply is applied, of the room then
+ * (makeRollPlan). An apply rolls a Deployment where its pod template is not the one the last
+ * apply gave it, as TEMPLATE_HASH_ANNOTATION says. The room is summed over the
  * Ready nodes that take pods, so on a single node it is that node's; it is not known, and
  * nothing is waited for, nor any surge pod given up, where this kubeconfig may not list the
  * nodes or the pods, or no node says what it has for pods. Once rolled, the sandbox gateway
@@ -24,7 +27,7 @@ import { createHash } from "node:crypto";
 import type { CoreV1Event, KubernetesObject, V1Deployment, V1Node, V1Pod, V1PodSpec, V1PodTemplateSpec, V1StatefulSet } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
 
-import { WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
+import { MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
 import { memoryBytes, memoryText } from "../capacity.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
 import { hasStatus, kind, KubeApi, type KubeApiError } from "./api.ts";
@@ -83,14 +86,9 @@ const holds = (pod: V1Pod): boolean => pod.status?.phase !== "Succeeded" && pod.
  */
 export function platformRoom(objects: readonly KubernetesObject[], nodes: readonly V1Node[], pods: readonly V1Pod[]): { readonly added: number; readonly room: number } | null {
   const platform = priorityClassName("platform");
-  const taking = nodes.filter(({ spec, status }) =>
-    !spec?.unschedulable && status?.allocatable?.["memory"] !== undefined && status.conditions?.some(({ type, status: is }) => type === "Ready" && is === "True")
-  );
-  if (taking.length === 0) return null;
-  const names = new Set(taking.map(({ metadata }) => metadata?.name));
+  const room = roomOf(nodes, pods);
+  if (room === null) return null;
   const live = pods.filter(holds);
-  const room = taking.reduce((sum, { status }) => sum + memoryBytes(status?.allocatable?.["memory"] ?? "0"), 0) -
-    live.filter(({ spec }) => names.has(spec?.nodeName)).reduce((sum, { spec }) => sum + requested(spec), 0);
   const added = (objects as readonly (V1Deployment | V1StatefulSet)[])
     .filter(({ kind: of, spec }) => (of === "Deployment" || of === "StatefulSet") && spec?.template.spec?.priorityClassName === platform)
     .reduce((sum, { metadata, spec }) => {
@@ -103,100 +101,164 @@ export function platformRoom(objects: readonly KubernetesObject[], nodes: readon
   return { added, room };
 }
 
-/** A Deployment an apply rolls: `namespace/name`, whether it is the platform's, and the memory its surge pods ask, in bytes. */
-interface Rolled {
+/**
+ * What an apply of a workload of an installation asks of the nodes, as the module says:
+ * `namespace/name`; what it asks more memory at its peak than its pods hold now, which the room
+ * waited for counts, of the platform's, and of another rolled with a surge pod that is not cheap
+ * to make again (MOVABLE_LABEL); and, of a Deployment cheap to make again the apply rolls, what
+ * its surge pods ask, which it gives up where the room left does not hold them.
+ */
+interface Asks {
   readonly name: string;
-  readonly platform: boolean;
+  readonly counted: number;
   readonly surge: number;
 }
 
+const nameOf = ({ metadata }: KubernetesObject): string => `${metadata?.namespace}/${metadata?.name}`;
+
 /**
- * Of the Deployments of `objects`, each given its TEMPLATE_HASH_ANNOTATION, those the apply
- * rolls, as `live`, the cluster's Deployments of the installation, say: those the cluster has
- * of another template's hash, or of none; with the memory each one's surge pods ask, of its
- * replicas as the cluster runs them.
+ * What each Deployment and StatefulSet of `objects`, each Deployment given its
+ * TEMPLATE_HASH_ANNOTATION, asks, as Asks says, beside `pods`, the cluster's, and `live`,
+ * the cluster's Deployments of the installation. A workload's peak is what it grows by, its
+ * replicas times what its pod requests less what its live pods request; and, of a Deployment the
+ * apply rolls (one the cluster has of another template's hash, or of none), as its old pods are
+ * held until each new one is ready, its surge pods' and its growth at once where it is greater:
+ * of replicas r, s surge pods, each new pod asking n and each old one o, s·n + (r − s)·(n − o)
+ * where n is more than o, s·n otherwise, or its growth where that is more.
  */
-function rolledOf(objects: readonly KubernetesObject[], live: readonly KubernetesObject[]): Rolled[] {
+function asksOf(objects: readonly KubernetesObject[], pods: readonly V1Pod[], live: readonly KubernetesObject[]): Asks[] {
   const platform = priorityClassName("platform");
-  const nameOf = ({ metadata }: KubernetesObject) => `${metadata?.namespace}/${metadata?.name}`;
   const running = new Map(live.filter(({ kind: of }) => of === "Deployment").map((deployment) => [nameOf(deployment), deployment as V1Deployment]));
-  return (objects.filter(({ kind: of }) => of === "Deployment") as V1Deployment[]).flatMap((deployment) => {
-    const was = running.get(nameOf(deployment));
-    const hash = deployment.metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION];
-    if (!was || (hash !== undefined && was.metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION] === hash)) return [];
-    const surge = surgePods(deployment, was.spec?.replicas ?? deployment.spec?.replicas ?? 1) * requested(deployment.spec?.template.spec);
-    return surge > 0 ? [{ name: nameOf(deployment), platform: deployment.spec?.template.spec?.priorityClassName === platform, surge }] : [];
+  const held = pods.filter(holds);
+  return (objects as readonly (V1Deployment | V1StatefulSet)[]).filter(({ kind: of }) => of === "Deployment" || of === "StatefulSet").map((workload) => {
+    const { metadata, spec } = workload;
+    const selector = Object.entries(spec?.selector.matchLabels ?? {});
+    const own = held.filter((pod) => pod.metadata?.namespace === metadata?.namespace && selector.every(([key, value]) => pod.metadata?.labels?.[key] === value));
+    const holding = own.reduce((all, pod) => all + requested(pod.spec), 0);
+    const each = requested(spec?.template.spec);
+    const replicas = spec?.replicas ?? 1;
+    const growth = Math.max(0, replicas * each - holding);
+    const was = workload.kind === "Deployment" ? running.get(nameOf(workload)) : undefined;
+    const hash = metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION];
+    const rolled = was !== undefined && (hash === undefined || was.metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION] !== hash);
+    const surging = rolled ? surgePods(workload as V1Deployment, was?.spec?.replicas ?? replicas) : 0;
+    const old = own.length > 0 ? holding / own.length : each;
+    const peak = Math.max(growth, surging * each + Math.max(0, replicas - surging) * Math.max(0, each - old));
+    const movable = spec?.template.metadata?.labels?.[MOVABLE_LABEL] === "true";
+    const ofPlatform = spec?.template.spec?.priorityClassName === platform;
+    return {
+      name: nameOf(workload),
+      counted: ofPlatform || (surging > 0 && !movable) ? peak : 0,
+      surge: movable && !ofPlatform ? surging * each : 0,
+    };
   });
 }
 
-/**
- * The room for an apply of `objects`, as the module says: what the platform's workloads ask more
- * than they hold, its rolling Deployments' surge pods among it, what `nodes` have unrequested
- * beside `pods`, and the Deployments of other classes, `namespace/name`, rolled without a surge
- * pod as what is left beside the platform's does not hold theirs; null where no node says what it
- * has for pods. Pure, for tests.
- */
-export function rollRoom(objects: readonly KubernetesObject[], nodes: readonly V1Node[], pods: readonly V1Pod[], live: readonly KubernetesObject[]): { readonly added: number; readonly room: number; readonly unsurged: readonly string[] } | null {
-  const platform = platformRoom(objects, nodes, pods);
-  if (platform === null) return null;
-  const rolled = rolledOf(objects, live);
-  const added = platform.added + rolled.filter((each) => each.platform).reduce((sum, { surge }) => sum + surge, 0);
-  let left = platform.room - added;
+/** What the Ready nodes that take pods of `nodes` have unrequested beside `pods`, in bytes; null where none says what it has for pods. */
+function roomOf(nodes: readonly V1Node[], pods: readonly V1Pod[]): number | null {
+  const taking = nodes.filter(({ spec, status }) =>
+    !spec?.unschedulable && status?.allocatable?.["memory"] !== undefined && status.conditions?.some(({ type, status: is }) => type === "Ready" && is === "True")
+  );
+  if (taking.length === 0) return null;
+  const names = new Set(taking.map(({ metadata }) => metadata?.name));
+  return taking.reduce((sum, { status }) => sum + memoryBytes(status?.allocatable?.["memory"] ?? "0"), 0) -
+    pods.filter(holds).filter(({ spec }) => names.has(spec?.nodeName)).reduce((sum, { spec }) => sum + requested(spec), 0);
+}
+
+/** Of `asks`, the Deployments whose surge pods `left` does not hold, those asking least kept first: `namespace/name`. */
+function unsurgedOf(asks: readonly Asks[], left: number): string[] {
   const unsurged: string[] = [];
-  for (const { name, surge } of rolled.filter((each) => !each.platform).toSorted((a, b) => a.surge - b.surge || a.name.localeCompare(b.name))) {
-    if (surge <= left) left -= surge;
+  let room = left;
+  for (const { name, surge } of asks.filter((each) => each.surge > 0).toSorted((a, b) => a.surge - b.surge || a.name.localeCompare(b.name))) {
+    if (surge <= room) room -= surge;
     else unsurged.push(name);
   }
-  return { added, room: platform.room, unsurged };
+  return unsurged;
 }
 
 /**
- * Waits, as the module says, until the nodes have room for what the platform's workloads of
- * `objects` ask more than they hold, their rolling Deployments' surge pods among it, of `live`,
- * the cluster's Deployments of the installation, within `options`' timeout, asked every
- * `options.poll`: `objects`, each Deployment of another class whose surge pod the room left
- * does not hold rolled without one (UNSURGED), as it says.
+ * The room for an apply of `objects`, as the module says, beside `pods` and `live`: what its
+ * workloads ask that the room waited for counts (Asks), what `nodes` have unrequested beside
+ * `pods`, and the Deployments cheap to make again, `namespace/name`, whose surge pods what is
+ * left would not hold; null where no node says what it has for pods. Pure, for tests.
+ */
+export function rollRoom(objects: readonly KubernetesObject[], nodes: readonly V1Node[], pods: readonly V1Pod[], live: readonly KubernetesObject[]): { readonly added: number; readonly room: number; readonly unsurged: readonly string[] } | null {
+  const room = roomOf(nodes, pods);
+  if (room === null) return null;
+  const asks = asksOf(objects, pods, live);
+  const added = asks.reduce((sum, { counted }) => sum + counted, 0);
+  return { added, room, unsurged: unsurgedOf(asks, room - added) };
+}
+
+/** The nodes and pods, as `KubeApi` lists them; none where this kubeconfig may not list them. */
+const measured: Effect.Effect<{ readonly nodes: readonly V1Node[]; readonly pods: readonly V1Pod[] } | null, KubeApiError, KubeApi> = Effect.gen(function*() {
+  const kube = yield* KubeApi;
+  const seen = <A>(look: Effect.Effect<A, KubeApiError>) => look.pipe(Effect.map(Option.some), Effect.catchIf(hasStatus(403), () => Effect.succeedNone));
+  const nodes = yield* seen(kube.list<V1Node>(kind("Node")));
+  const pods = yield* seen(kube.list<V1Pod>(kind("Pod")));
+  return Option.isSome(nodes) && Option.isSome(pods) ? { nodes: nodes.value, pods: pods.value } : null;
+});
+
+/**
+ * Waits, as the module says, until the nodes have room for what the workloads of `objects` ask
+ * that it counts (Asks), of `live`, the cluster's Deployments of the installation, within
+ * `options`' timeout, asked every `options.poll`.
  */
 export const awaitPlatformRoom = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   live: readonly KubernetesObject[],
   options: WaitOptions,
-): Effect.fn.Return<readonly KubernetesObject[], KubeApiError | NoRoomForPlatform, KubeApi> {
-  const kube = yield* KubeApi;
-  const seen = <A>(look: Effect.Effect<A, KubeApiError>) => look.pipe(Effect.map(Option.some), Effect.catchIf(hasStatus(403), () => Effect.succeedNone));
-  const measure = Effect.gen(function*() {
-    const nodes = yield* seen(kube.list<V1Node>(kind("Node")));
-    const pods = yield* seen(kube.list<V1Pod>(kind("Pod")));
-    return Option.isSome(nodes) && Option.isSome(pods) ? rollRoom(objects, nodes.value, pods.value, live) : null;
-  });
+): Effect.fn.Return<void, KubeApiError | NoRoomForPlatform, KubeApi> {
   const timeout = Duration.toMillis(Duration.fromInputUnsafe(options.timeout));
   const until = (options.since ?? (yield* Clock.currentTimeMillis)) + timeout;
   let said = false;
   for (;;) {
-    const measured = yield* measure;
-    if (measured === null) return objects;
-    if (measured.added <= measured.room) {
-      const unsurged = new Set(measured.unsurged);
-      for (const name of measured.unsurged) {
-        yield* Effect.logInfo(`rolling ${name} without a surge pod, its old pod stopped before its new one is made, as the nodes have no room for both beside what the platform's pods ask`);
-      }
-      return objects.map((object) =>
-        object.kind === "Deployment" && unsurged.has(`${object.metadata?.namespace}/${object.metadata?.name}`)
-          ? { ...object, spec: { ...(object as V1Deployment).spec, strategy: UNSURGED } } as KubernetesObject
-          : object
-      );
-    }
+    const seen = yield* measured;
+    const room = seen === null ? null : rollRoom(objects, seen.nodes, seen.pods, live);
+    if (room === null || room.added <= room.room) return;
     if (!said) {
       said = true;
       yield* Effect.logWarning(
-        `the platform's pods ask ${memoryText(measured.added)} more memory than they hold, and the nodes have ${memoryText(measured.room)} unrequested beside the pods there, ` +
+        `the platform's pods ask ${memoryText(room.added)} more memory than they hold, with the surge pods of what else rolls, and the nodes have ${memoryText(room.room)} unrequested beside the pods there, ` +
           "the sessions' and harnesses' bound among them: waiting for room before rolling them, as none takes another pod's place",
       );
     }
-    if ((yield* Clock.currentTimeMillis) >= until) return yield* new NoRoomForPlatform({ added: measured.added, room: measured.room, within: Math.round(timeout / 1000) });
+    if ((yield* Clock.currentTimeMillis) >= until) return yield* new NoRoomForPlatform({ added: room.added, room: room.room, within: Math.round(timeout / 1000) });
     yield* Effect.sleep(options.poll);
   }
 });
+
+/**
+ * How the Deployments of `batch`, an apply's workloads, are rolled, each decided as it is
+ * applied, of the room then (`plan`, given each part of the batch just before it is applied): a
+ * Deployment cheap to make again the apply rolls keeps its surge pod where what the nodes have
+ * unrequested, less what the workloads of the batch not yet applied ask that the room counts
+ * (Asks), holds it, and is rolled without one otherwise (UNSURGED), as it says; any other as
+ * its manifest has it. A part applied later, as one held for others to be ready or to roll,
+ * is decided of the room as those have left it.
+ */
+export const makeRollPlan = (batch: readonly KubernetesObject[], live: readonly KubernetesObject[]) => {
+  const pending = new Set(batch.filter(({ kind: of }) => of === "Deployment" || of === "StatefulSet").map(nameOf));
+  const plan = (part: readonly KubernetesObject[]): Effect.Effect<readonly KubernetesObject[], KubeApiError, KubeApi> =>
+    Effect.gen(function*() {
+      const names = part.map(nameOf);
+      const seen = yield* measured;
+      const room = seen === null ? null : roomOf(seen.nodes, seen.pods);
+      if (seen === null || room === null) {
+        for (const name of names) pending.delete(name);
+        return part;
+      }
+      const asks = asksOf(batch, seen.pods, live).filter(({ name }) => pending.has(name));
+      const reserved = asks.reduce((sum, { counted }) => sum + counted, 0);
+      const unsurged = new Set(unsurgedOf(asks.filter(({ name }) => names.includes(name)), room - reserved));
+      for (const name of names) pending.delete(name);
+      for (const name of unsurged) {
+        yield* Effect.logInfo(`rolling ${name} without a surge pod, its old pod stopped before its new one is made, as the nodes have no room for both beside what else the apply asks`);
+      }
+      return part.map((object) => (object.kind === "Deployment" && unsurged.has(nameOf(object)) ? { ...object, spec: { ...(object as V1Deployment).spec, strategy: UNSURGED } } as KubernetesObject : object));
+    });
+  return { plan };
+};
 
 /** When `event` was last said, in milliseconds. */
 const lastSaid = ({ lastTimestamp, eventTime, firstTimestamp }: CoreV1Event): number => Date.parse(String(lastTimestamp ?? eventTime ?? firstTimestamp ?? "")) || 0;
