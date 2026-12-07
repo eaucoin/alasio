@@ -219,19 +219,50 @@ export const frozen = (lease: BindingLease): boolean => lease.metadata?.annotati
 export const FROZEN_BY_ANNOTATION = "alasio.dev/frozen-by";
 
 /**
- * Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version, with `annotations` beside,
- * each one given undefined removed: the Lease, or null where it changed meanwhile.
+ * Writes `annotations` on the Lease `lease`, as read or listed, by an update conditioned on its version, each one given
+ * undefined removed: the Lease, or null where it changed meanwhile, or is gone.
  */
-export const markTier = Effect.fnUntraced(function*(lease: BindingLease, tier: Tier, annotations: Readonly<Record<string, string | undefined>> = {}): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
+const annotated = Effect.fnUntraced(function*(lease: BindingLease, annotations: Readonly<Record<string, string | undefined>>): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
-  // Running, it names no freeze.
-  const merged: Record<string, string | undefined> = { ...lease.metadata?.annotations, ...(tier === "T0" ? { [FROZEN_BY_ANNOTATION]: undefined } : {}), ...annotations, [TIER_ANNOTATION]: tier };
+  const merged: Record<string, string | undefined> = { ...lease.metadata?.annotations, ...annotations };
   const written = Object.fromEntries(Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== undefined));
   // Of a Lease as a list gives it too, which says no kind.
   return yield* kube.replace({ ...lease, apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { ...lease.metadata, annotations: written } }).pipe(
     Effect.catchIf((error) => hasStatus(409)(error) || hasStatus(404)(error), () => Effect.succeed(null)),
   );
 });
+
+/**
+ * Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version, with `annotations` beside,
+ * each one given undefined removed: the Lease, or null where it changed meanwhile.
+ */
+export const markTier = (lease: BindingLease, tier: Tier, annotations: Readonly<Record<string, string | undefined>> = {}): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
+  // Running, it names no freeze.
+  annotated(lease, { ...(tier === "T0" ? { [FROZEN_BY_ANNOTATION]: undefined } : {}), ...annotations, [TIER_ANNOTATION]: tier });
+
+/**
+ * The annotation of a binding's Lease that a promote holds for its session's turn: the stamp of the promote's own bind (Bound
+ * heldAt), which the hold's release reads as unclaimed while the Lease's stamp is still it (../gateway/promotes.ts hold). A bind
+ * of the binding claims it before it is through (claimPromoted), by an update conditioned on its version, so a release, by
+ * the version it read, never ends a session a turn's bind has bound, however late the front's own stamp is written.
+ */
+export const PROMOTED_ANNOTATION = "alasio.dev/promoted";
+
+/**
+ * Marks the Lease of `key`'s binding in `pool` held by a promote whose own bind stamped it at `heldAt`, where nothing stamped it
+ * since, by an update conditioned on the version read: whether it marked it, false where it is gone or a bind claimed it.
+ */
+export const markPromoted = Effect.fnUntraced(function*(pool: Pool, key: string, heldAt: number): Effect.fn.Return<boolean, KubeApiError, KubeClient> {
+  for (;;) {
+    const lease = yield* readLease(pool, key);
+    if (lease === null || activeAt(lease) !== heldAt) return false;
+    if ((yield* annotated(lease, { [PROMOTED_ANNOTATION]: String(heldAt) })) !== null) return true;
+  }
+});
+
+/** Claims the Lease `lease` a promote held, for a bind at `now`: stamped active, unmarked, by an update conditioned on its version; null where it changed meanwhile. */
+export const claimPromoted = (lease: BindingLease, now: number): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
+  annotated(lease, { [ACTIVE_ANNOTATION]: String(now), [PROMOTED_ANNOTATION]: undefined });
 
 /** The bindings of `pool` whose pods are named, as their Leases hold them. */
 export const heldLeases = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<readonly BindingLease[], KubeApiError, KubeClient> {

@@ -46,6 +46,7 @@ import {
   type BindingLease,
   boundPod,
   claim,
+  claimPromoted,
   finished,
   frozen,
   FROZEN_BY_ANNOTATION,
@@ -53,6 +54,7 @@ import {
   markReleased,
   markReleasing,
   markTier,
+  PROMOTED_ANNOTATION,
   readLease,
   RELEASED_ANNOTATION,
   RELEASING_ANNOTATION,
@@ -607,6 +609,12 @@ export class Binder extends Context.Service<Binder, {
                     );
                     // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
                     if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, ...(options.markAfter ? { marking: true as const } : {}) };
+                  }
+                  // A promote's, held for its turn: claimed before the bind is through, by its version, so the hold's release, by the
+                  // version it read, never ends it, however late the front's own stamp; looked at again, reading it, where it moved.
+                  if (taken.lease.metadata?.annotations?.[PROMOTED_ANNOTATION] !== undefined) {
+                    const claimed = yield* provide(claimPromoted(taken.lease, yield* Clock.currentTimeMillis)).pipe(step("alasio.binder.claim", pool, key));
+                    if (claimed === null) continue;
                   }
                   // Running, serving as its caller's watches heard of it: served at once, as a route the front knows is, nothing read.
                   if (said && !frozen(taken.lease) && serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };

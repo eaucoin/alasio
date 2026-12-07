@@ -11,7 +11,7 @@ import { CoreV1Api, KubeConfig, type V1Pod, type V1PodSpec } from "@kubernetes/c
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { activeAt, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, markPromoted, PROMOTED_ANNOTATION, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { type Freezes, makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, keyHash, leaseName, NO_BIND_HEADER, type Pool } from "../src/binder/names.ts";
 import { LiveBindings } from "../src/binder/live.ts";
@@ -395,6 +395,27 @@ test("a bind through the front of a session running, its watches having heard of
   assert.deepEqual(reads.filter(({ call }) => call.endsWith(` ${leaseName(key)}`) || call.endsWith(` ${pod.metadata?.name}`) || call.includes(keyHash(key))), [], JSON.stringify(reads));
   release();
   await eventually("its Lease stamped active", async () => ((activeAt((await run(readLease(env.pool, key)))!) ?? 0) > stampedBefore || undefined));
+});
+
+test("a promote's hold that ends as a turn's bind of its session is through, the front's stamp of the bind held back, releases nothing: the bind claimed it first, and the turn's requests are answered", { timeout: TEST_MS }, async () => {
+  const { env, key, bind, request, holdLeasePatches, live, sessions } = await frontedSession({ watched: true });
+  // Held by a promote, as its own bind stamped it, and the watches have heard so.
+  const lease = (await run(readLease(env.pool, key)))!;
+  const heldAt = activeAt(lease)!;
+  assert.ok(await run(markPromoted(env.pool, key, heldAt)));
+  await eventually("the front's watches to hear it held by its promote", async () => ((await Effect.runPromise(live!.boundOf(key, env.namespace)))?.lease.metadata?.annotations?.[PROMOTED_ANNOTATION] !== undefined || undefined));
+  // The turn's bind, the front's stamp of it held back; then the hold ends, its release asked as the promote asks it.
+  const release = holdLeasePatches();
+  const bound = await bind();
+  assert.equal(bound.status, 200, bound.error);
+  const released = await Effect.runPromise(Effect.provide(sessions.releaseUnclaimed(env.pool, key, lease.spec?.holderIdentity ?? "", heldAt), Layer.fresh(KubeClient.layer)));
+  assert.notEqual(released, "released");
+  release();
+  // Bound still, to the same pod, claimed, and the turn's requests answered.
+  const after = (await run(readLease(env.pool, key)))!;
+  assert.deepEqual([after.spec?.holderIdentity, after.metadata?.annotations?.[RELEASING_ANNOTATION], after.metadata?.annotations?.[PROMOTED_ANNOTATION]], [lease.spec?.holderIdentity, undefined, undefined]);
+  assert.ok((activeAt(after) ?? 0) > heldAt, "the bind did not claim it");
+  assert.equal((await request()).status, 200);
 });
 
 test("a request that comes once a session's pod is frozen, the front's watches having heard of it frozen, binds it as they say of its Lease and its pod, whether or not the front knew its route, reading neither of the API server before it thaws it, and is answered, its Lease marked running after", { timeout: TEST_MS }, async (t) => {

@@ -7,7 +7,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { Binder, type MakePod } from "../src/binder/binder.ts";
-import { ACTIVE_ANNOTATION, activeAt, markTier, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, markTier, PROMOTED_ANNOTATION, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import type { Pool } from "../src/binder/names.ts";
 import { type Placement, serveBinder } from "../src/binder/server.ts";
 import { mintToken, type TokenClaims } from "../src/binder/tokens.ts";
@@ -221,13 +221,17 @@ test("a promote of a released session restores it, bound by no caller, held to i
     assert.deepEqual(restores.onlyOn.map((nodes) => (nodes ? [...nodes] : null)), [null, ["node-a"], null]);
     assert.deepEqual(restores.promotePlaces, [false, true, false]);
     // Held for its turn, none frozen meanwhile, from its own bind's stamp for the promote's hold.
-    const held = Number((await run(readLease(env.pool, key)))?.metadata?.annotations?.[ACTIVE_ANNOTATION]);
-    assert.deepEqual(restores.heldTurns, [[key, held + 1_500]]);
+    assert.deepEqual(restores.heldTurns.map(([held]) => held), [key]);
+    const heldAt = (restores.heldTurns[0]?.[1] ?? 0) - 1_500;
     const lease = await run(readLease(env.pool, key));
     assert.equal(lease?.spec?.holderIdentity, bound.pod);
-    // Bound again as the turn's bayma is reached: the same pod, no restore.
+    // Bound again as the turn's bayma is reached: the same pod, no restore; and claimed by the bind, before it was through, its
+    // Lease stamped past the promote's own and no longer marked held by it.
     assert.deepEqual(await Effect.runPromise(binder.bind(env.pool, key, placement)), bound);
     assert.deepEqual(restores.made, [key]);
+    const claimed = await run(readLease(env.pool, key));
+    assert.ok((activeAt(claimed!) ?? 0) > heldAt, "the turn's bind did not claim it");
+    assert.equal(claimed?.metadata?.annotations?.[PROMOTED_ANNOTATION], undefined);
     // The front stamps the binding active as the turn's bind is through: claimed, it is not released as its hold ends.
     await run(touchLease(env.pool, key, Date.now()));
     assert.equal(await Effect.runPromise(Fiber.join(promoted)), "bound");

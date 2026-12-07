@@ -32,10 +32,11 @@
  *   found the session bound by another after all, its own make never run, holds nothing.
  * - The hold. A promoted session is held for its turn for PROMOTE_HOLD_MS, none frozen meanwhile
  *   (./sessions.ts holdTurn), then, where no bind claimed it, released again, as an idle one is
- *   (./sessions.ts releaseUnclaimed): saved where it changed, then ended. A bind claims it as the
- *   front stamps its Lease active once it is through (../binder/server.ts), after the promote's
- *   own bind stamped it, as its bind says it did (../binder/binder.ts Bound heldAt): the release
- *   is of the Lease with no other stamp, read as it is marked releasing, by its version; and
+ *   (./sessions.ts releaseUnclaimed): saved where it changed, then ended. A bind claims it before
+ *   it is through, by an update of its Lease, conditioned on its version, that moves the stamp of
+ *   the promote's own bind (../binder/binder.ts Bound heldAt), as the promote marked the Lease
+ *   held (../binder/bindings.ts PROMOTED_ANNOTATION), whenever the front's own stamp is written:
+ *   the release is of the Lease with no other stamp, read as it is marked releasing, by its version; and
  *   never of a session whose bayma runs an exec or has one asked, as a turn's requests are
  *   stamped no oftener than the front's throttle.
  * - The limits, each refusing a promote outright, nothing bound: one promote at a time of a
@@ -63,7 +64,7 @@ import type { V1Node } from "@kubernetes/client-node";
 import { Cause, Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
-import { activeAt, BINDING_TIMEOUT_MS, frozen, readLease, RELEASING_ANNOTATION, stale, touchLease } from "../binder/bindings.ts";
+import { activeAt, BINDING_TIMEOUT_MS, frozen, markPromoted, readLease, RELEASING_ANNOTATION, stale, touchLease } from "../binder/bindings.ts";
 import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
@@ -295,6 +296,12 @@ export const makePromotes = Effect.fnUntraced(function*(
         const heldAt = bound.value.heldAt;
         if (heldAt === undefined) return yield* counted("refused-bound");
         yield* Effect.logInfo(`promoted ${key}, of chat ${chat} of ${environment}, into ${bound.value.pod}`);
+        // Its Lease marked held by this promote, which a turn's bind claims before it is through (../binder/bindings.ts
+        // PROMOTED_ANNOTATION); one a bind claimed already is left as it is.
+        yield* markPromoted(pool, key, heldAt).pipe(
+          Effect.provideService(KubeClient, kube),
+          Effect.catch((error) => Effect.logWarning(`marking ${key}'s Lease held by its promote failed: ${error.message}`)),
+        );
         yield* sessions.holdTurn(pool, key, heldAt + holdMs);
         return yield* hold(pool, key, bound.value.pod, heldAt);
       }).pipe(
