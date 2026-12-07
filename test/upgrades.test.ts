@@ -156,8 +156,10 @@ const EARLY_EXITS = [
   /\|\s*sed\b[^|]*(?:^|[\s;'"{}/0-9$])[qQ](?:[0-9]*)(?=[\s;'"}]|$)/u,
   /\|\s*awk\b[^|]*\bexit\b/u,
 ];
+/** `script`'s commands a line each: a line continued (a backslash at its end), or a pipe at its end, joined with the next, so a pipe split over lines is scanned whole. */
+const commandsOf = (script: string): string[] => script.replace(/\\\n/gu, " ").replace(/\|[ \t]*\n/gu, "| ").split("\n");
 const earlyExits = (script: string) =>
-  script.split("\n").filter((line) => !/^\s*#/u.test(line) && (EARLY_EXITS.some((exits) => exits.test(line)) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
+  commandsOf(script).filter((line) => !/^\s*#/u.test(line) && (EARLY_EXITS.some((exits) => exits.test(line)) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
 
 test("the cut-over ends no pipe in what may exit before it has read all it is given, nor greps a list that may be empty", () => {
   // As the cut-over from 10.0.28's remount step did, on a machine that served no layer lazily.
@@ -188,6 +190,8 @@ test("the cut-over ends no pipe in what may exit before it has read all it is gi
     `printf '%s\\n' "$said" | grep -v -E 'lq|exit'`,
   ];
   assert.deepEqual(earlyExits([...early, ...whole].join("\n")), early);
+  // A pipe split over lines, by a backslash or at a pipe, is scanned whole.
+  assert.deepEqual(earlyExits([`printf '%s\\n' "$said" |`, "  grep -q x", `printf '%s\\n' "$said" \\`, "  | head -n 1", "kubectl get pods |", "  awk '{ print $1 }'"].join("\n")).length, 2);
 });
 
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
@@ -282,6 +286,7 @@ test("the cut-over whose upgrade ends degraded, a workload waiting for room alon
   const at = machine();
   try {
     at.upgradeSays([
+      "alasio 10.0.30 runs in k3s on this machine.",
       "alasio 10.0.31 runs in k3s on this machine, degraded.",
       "degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short",
       "degraded: alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short",
@@ -290,6 +295,21 @@ test("the cut-over whose upgrade ends degraded, a workload waiting for room alon
     const run = at.cutOver();
     assert.equal(run.code, 0, run.said);
     assert.match(run.said, /\n[^\n]* through, degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short; alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short\n$/u);
+    // Run again after an attempt that ended degraded and was not recorded upgraded, as one the machine stopped: of the attempt that
+    // went through alone, through, as such.
+    const again = machine();
+    try {
+      again.upgradeSays("alasio 10.0.31 runs in k3s on this machine, degraded.\ndegraded: alasio-lake-intake: alasio-lake-intake-0 waits for room on node1: 600 MiB of memory short\n");
+      again.upgradeFails(true);
+      assert.notEqual(again.cutOver().code, 0);
+      again.upgradeSays("alasio 10.0.31 runs in k3s on this machine.\n");
+      again.upgradeFails(false);
+      const through = again.cutOver();
+      assert.equal(through.code, 0, through.said);
+      assert.match(through.said, /\n[^\n]* through\n$/u);
+    } finally {
+      again.remove();
+    }
     // Not degraded: through, as such.
     const clean = machine();
     try {

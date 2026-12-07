@@ -142,7 +142,8 @@ kubectl delete lease --all-namespaces -l alasio.dev/folder-sizing=true --ignore-
 
 # What the upgrade said waits for room alone, each cheap to make again, as alasio then runs degraded rather than failing the
 # upgrade (its "degraded: " lines, cli/src/commands/up.ts): said as the cut-over ends, through all the same, with why each waits.
-degraded=$(awk '/^degraded: / { sub(/^degraded: /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }' "$OUT/upgrade.log" 2>/dev/null || true)
+# Of its last attempt alone, after the last line saying where alasio runs, as upgrade.log keeps every attempt's.
+degraded=$(awk '/^alasio [^ ]+ runs in / { said = ""; n = 0 } /^degraded: / { sub(/^degraded: /, ""); said = said (n++ ? "; " : "") $0 } END { printf "%s", said }' "$OUT/upgrade.log" 2>/dev/null || true)
 if [ -n "$degraded" ]; then
   log "through, degraded: $degraded"
 else
