@@ -539,7 +539,8 @@ export const makeSessions = Effect.fnUntraced(function*(
           // another write of the Lease (409), the Lease says it runs over a paused pod: its agent's sweep thaws a pod frozen
           // whose Lease says it runs once its record is stale (../node-agent/freeze.ts), the backstop for this.
           yield* Effect.logWarning(`${key}'s pod ${name}, asked of while it was frozen, could not be thawed: ${thawed.failure.message}`);
-          if (after && !frozen(after)) yield* read(markTier(after, "T1"));
+          // Named this freeze's, as the first mark of it was: a bind tells its pod paused from it.
+          if (after && !frozen(after)) yield* read(markTier(after, "T1", { [FROZEN_BY_ANNOTATION]: marked.metadata?.annotations?.[FROZEN_BY_ANNOTATION] ?? `${binder.replica}:${yield* Clock.currentTimeMillis}` }));
         }
         outcome = "frozen";
         freezes.add(1, { "alasio.gateway.freeze.action": "frozen" });

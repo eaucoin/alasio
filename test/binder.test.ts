@@ -448,27 +448,43 @@ test("a release just after a front's bind of a frozen key lets the bind's mark o
   assert.equal(await run(binder(), readLease(of, key)), null);
 });
 
-test("a bind of a key this replica froze thaws it once, as its freezes wait for its thaws; another's twice", async () => {
+test("a front's bind's mark of its Lease after it thawed its pod thaws it again, whoever froze it, as a freeze that wrote nothing new, its Lease saying frozen already, may have paused it between; and gives way to any change of its Lease but a request's stamp, a release begun as a freeze", async () => {
   const of = await pool();
   await freePods(of, 1);
-  const key = "sessionfs:own-freeze";
-  const layer = binderOf({ waitMs: 2_000 });
-  await bindIn(layer, (each) => each.bind(of, key));
+  const key = "sessionfs:marked-and-yielded";
+  await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(of, key));
+  let paused = false;
   let thaws = 0;
-  const thaw = { thaw: () => Effect.sync(() => void (thaws += 1)) };
+  const thaw = { thaw: () => Effect.sync(() => void ((thaws += 1), (paused = false))) };
+  const tierNow = () => run(binder(), readLease(of, key)).then((now) => now?.metadata?.annotations?.[TIER_ANNOTATION]);
   const frozenBy = async (by: string) => assert.ok(await run(binder(), markTier((await run(binder(), readLease(of, key)))!, "T1", { [FROZEN_BY_ANNOTATION]: by })));
-  await bindIn(layer, (each) =>
+  const calls: string[] = [];
+  let gate = gateOf();
+  await bindIn(observedBinder(calls, () => gate.opened), (each) =>
     Effect.gen(function*() {
+      // Frozen by this replica's own freeze, thawed by the bind, its mark held; paused again meanwhile, as a freeze whose mark of
+      // the Lease wrote nothing new may pause it: thawed again once the mark is through.
       yield* Effect.promise(() => frozenBy(`${each.replica}:1`));
-      yield* each.bind(of, key, thaw);
-      assert.equal(thaws, 1);
+      paused = true;
+      yield* each.bind(of, key, { ...thaw, markAfter: true });
+      assert.equal(paused, false);
+      paused = true;
+      gate.open();
+      yield* Effect.promise(() => eventually("its Lease running, its pod thawed again", async () => ((await tierNow()) === "T0" && !paused) || undefined, { timeoutMs: 5_000, seen: () => ({ paused, thaws }) }));
+      assert.equal(thaws, 2);
+      // Frozen again, by another, the mark held; stamped by a request, then a release begun: the mark gives way, its Lease as the
+      // release left it, frozen and being released, never marked running, the request's stamp alone written.
       yield* Effect.promise(() => frozenBy("another-replica:1"));
-      yield* each.bind(of, key, thaw);
-      assert.equal(thaws, 3);
+      gate = gateOf();
+      yield* each.bind(of, key, { ...thaw, markAfter: true });
+      yield* Effect.promise(() => run(binder(), touchLease(of, key, Date.now())));
+      yield* Effect.promise(async () => assert.ok(await run(binder(), markReleasing((await run(binder(), readLease(of, key)))!, "a-releaser"))));
+      const from = calls.length;
+      gate.open();
+      yield* Effect.promise(() => eventually("the mark given up", () => (calls.slice(from).includes("patch Lease") || undefined), { timeoutMs: 5_000, seen: () => calls }));
+      const after = yield* Effect.promise(() => run(binder(), readLease(of, key)));
+      assert.deepEqual([after?.metadata?.annotations?.[TIER_ANNOTATION], after?.metadata?.annotations?.[RELEASING_ANNOTATION]], ["T1", "a-releaser"]);
     }));
-  // Running, its Lease says so, and no longer who froze it.
-  const lease = await run(binder(), readLease(of, key));
-  assert.deepEqual([lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.[FROZEN_BY_ANNOTATION]], ["T0", undefined]);
 });
 
 test("a key bound to a pod that ended, as kubelet's eviction ends one frozen, is neither thawed nor waited on to serve: its bind waits for the binding's release, then binds anew", async () => {

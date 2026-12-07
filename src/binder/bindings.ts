@@ -213,8 +213,8 @@ export const frozen = (lease: BindingLease): boolean => lease.metadata?.annotati
 
 /**
  * The annotation of a frozen binding's Lease that says which freeze froze it: the replica of the gateway's binder that froze it
- * (Binder's `replica`), and when, `<replica>:<ms>`; none where none says. A freeze's own, so a bind that thaws its pod tells a
- * Lease marked again for another freeze from the same one only stamped since, and its own replica's freezes from another's.
+ * (Binder's `replica`), and when, `<replica>:<ms>`; none where none says. A freeze's own, so each freeze changes the Lease
+ * it marks, and a bind's mark after it thawed its pod (./binder.ts runningAgain) reads a freeze since as a change.
  */
 export const FROZEN_BY_ANNOTATION = "alasio.dev/frozen-by";
 

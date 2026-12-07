@@ -49,7 +49,6 @@ import {
   claimPromoted,
   finished,
   frozen,
-  FROZEN_BY_ANNOTATION,
   holdLease,
   markReleased,
   markReleasing,
@@ -197,6 +196,17 @@ export interface BindOptions {
 /** How many times the mark of a thawed binding's Lease is tried, a request's active stamp moving it between, before it is given up. */
 const MARK_TRIES = 5;
 
+/** What of the binding `lease` says whose it is and how it stands: its holder, its labels, and its annotations but its active stamp. */
+const standing = (lease: BindingLease): string =>
+  JSON.stringify([
+    lease.spec?.holderIdentity ?? null,
+    Object.entries(lease.metadata?.labels ?? {}).toSorted(([a], [b]) => a.localeCompare(b)),
+    Object.entries(lease.metadata?.annotations ?? {}).filter(([name]) => name !== ACTIVE_ANNOTATION).toSorted(([a], [b]) => a.localeCompare(b)),
+  ]);
+
+/** Whether `now` is the binding `read`, moved since only by a request's active stamp of it (./bindings.ts touchLease). */
+const onlyStamped = (read: BindingLease, now: BindingLease): boolean => standing(read) === standing(now);
+
 /** A step of a bind its caller gives, making or readying its pod, failed: why. */
 export class BindStepFailed extends Schema.TaggedError<BindStepFailed>()("BindStepFailed", {
   reason: Schema.String,
@@ -316,30 +326,29 @@ export class Binder extends Context.Service<Binder, {
 
         /**
          * After a bind thawed `pod`, the frozen pod of `key`'s binding by `lease`, and passed its request on: its Lease marked running
-         * and stamped active at `at`, by an update conditioned on the version read, then its pod thawed again with `thaw`, unless
-         * this replica froze it (`own`). Another replica's freeze of it, its Lease read before the mark, may have paused it between
-         * the thaw and the mark: the thaw after undoes that, and one that pauses it after the mark is refused, or thaws it at once,
-         * as it reads the Lease moved. This replica's freezes wait for its thaws (./freezes.ts), so none of them pauses it between.
-         * A Lease that moved meanwhile is read again: only stamped since, by a request of the binding, the same freeze still
-         * saying it, it is marked again; frozen since by another freeze, bound anew, marked running by another bind, or let go,
-         * it is that one's to say, the request's active stamp alone written, so a freeze that paused it after reads it moved and
-         * thaws it. Never a tier its pod is not in, so a request is never passed to a paused pod, its Lease saying it runs.
+         * and stamped active at `at`, by an update conditioned on the version read, then its pod thawed again with `thaw`. A freeze
+         * whose mark of the Lease wrote nothing new, the Lease saying frozen already, may have paused it between the thaw and the
+         * mark: the thaw after undoes that, whoever froze it; one that pauses it after the mark is refused, or thaws it at once, as it
+         * reads the Lease moved. A Lease that moved meanwhile is read again: only stamped since, by a request of the binding, all
+         * else of it as the bind read it, it is marked again; changed otherwise, frozen since by any freeze, named or not, being
+         * released, bound anew, marked running by another bind, or let go, it is that one's to say, the request's active stamp
+         * alone written, so a freeze that paused it after reads it moved and thaws it. Never a tier its pod is not in: no freeze is
+         * ever written over, and a request is never passed to a paused pod, its Lease saying it runs.
          */
-        const runningAgain = (pool: Pool, key: string, lease: BindingLease, pod: V1Pod, thaw: ThawPod, own: boolean, at: number): Effect.Effect<void> =>
+        const runningAgain = (pool: Pool, key: string, lease: BindingLease, pod: V1Pod, thaw: ThawPod, at: number): Effect.Effect<void> =>
           Effect.gen(function*() {
             let current = lease;
             for (let tries = 1; ; tries += 1) {
               const marked = yield* provide(markTier(current, "T0", { [ACTIVE_ANNOTATION]: String(at) }));
               if (marked) {
-                if (!own) yield* thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
+                yield* thaw(pod).pipe(step("alasio.binder.thaw", pool, key));
                 return;
               }
               const now = yield* provide(readLease(pool, key));
-              const same = now !== null && now.spec?.holderIdentity === lease.spec?.holderIdentity && frozen(now) &&
-                now.metadata?.annotations?.[FROZEN_BY_ANNOTATION] === lease.metadata?.annotations?.[FROZEN_BY_ANNOTATION];
-              if (!same || tries >= MARK_TRIES) {
+              const stamped = now !== null && onlyStamped(lease, now);
+              if (!stamped || tries >= MARK_TRIES) {
                 if (now !== null && now.spec?.holderIdentity === lease.spec?.holderIdentity) yield* provide(touchLease(pool, key, at));
-                if (same) yield* Effect.logWarning(`${key}'s Lease was not marked running after its bind thawed its pod, ${tries} times: its pod's agent's sweep thaws it once its record is stale`);
+                if (stamped) yield* Effect.logWarning(`${key}'s Lease was not marked running after its bind thawed its pod, ${tries} times: its pod's agent's sweep thaws it once its record is stale`);
                 return;
               }
               current = now;
@@ -603,8 +612,7 @@ export class Binder extends Context.Service<Binder, {
                     const thawedAt = yield* Clock.currentTimeMillis;
                     // Marked running, and stamped active, then, or in the background where its caller says, its request passed on
                     // meanwhile (runningAgain).
-                    const own = taken.lease.metadata?.annotations?.[FROZEN_BY_ANNOTATION]?.startsWith(`${binder}:`) === true;
-                    const marking = runningAgain(pool, key, taken.lease, pod, options.thaw, own, thawedAt);
+                    const marking = runningAgain(pool, key, taken.lease, pod, options.thaw, thawedAt);
                     if (options.markAfter) {
                       const slot = `${poolKey(pool)}/${key}`;
                       const fiber: Fiber.Fiber<void> = yield* Effect.forkDetach(marking.pipe(Effect.ensuring(Effect.sync(() => (marks.get(slot) === fiber ? marks.delete(slot) : undefined)))));
@@ -615,7 +623,7 @@ export class Binder extends Context.Service<Binder, {
                     yield* Effect.logInfo(
                       `thawed ${key}'s pod ${holder} for a bind in ${thawedAt - asked} ms: its Lease read in ${leaseRead - looked} ms, its pod in ` +
                         `${thawing - leaseRead} ms, thawed in ${thawedAt - thawing} ms; its Lease marked running ${options.markAfter ? "after" : `in ${done - thawedAt} ms`}` +
-                        `${own ? ", frozen by this replica" : ", then thawed again"}`,
+                        ", then thawed again",
                     );
                     // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
                     if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, ...(options.markAfter ? { marking: true as const } : {}) };
