@@ -7,7 +7,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { TARGET } from "../../test/e2e/harness.ts";
+import { COPY_ON_WRITE_SAVES, TARGET } from "../../test/e2e/harness.ts";
 import type { Expected } from "./shaping.ts";
 import { type Span, spanLine } from "./spans.ts";
 import { ALASIO_UNDER_TEST, BAYMA_UNDER_TEST, BENCH_DIR, HOST, PROFILE, PROFILES, RELEASE_UNDER_TEST, TOXIPROXY, VARIANT } from "./settings.ts";
@@ -90,7 +90,7 @@ export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics,
     correctness,
     host: HOST,
     store: store.probed,
-    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
+    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}${COPY_ON_WRITE_SAVES ? ", copy-on-write saves" : ""}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "local", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details: { ...details, restore_reads: store.readPath },

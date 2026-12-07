@@ -174,6 +174,19 @@ export function shardOf(value: string | undefined): Shard | undefined {
  */
 export const SHARD = shardOf(process.env["ALASIO_E2E_SHARD"]);
 
+/** Whether `value`, BENCH_COW's, asks for copy-on-write saves: on, or off, as unset or empty is. */
+export function copyOnWriteOf(value: string | undefined): boolean {
+  if (value === undefined || value === "" || value === "off") return false;
+  if (value === "on") return true;
+  throw new Error(`BENCH_COW is ${value}, not on or off`);
+}
+
+/**
+ * Whether the run's cluster takes copy-on-write saves (the target's copyOnWriteSaves), as BENCH_COW asks, for the
+ * benchmark's arms that measure them: off unless it is on.
+ */
+export const COPY_ON_WRITE_SAVES = copyOnWriteOf(process.env["BENCH_COW"]);
+
 /** The shards whose suites need an installation of their own, run only when selected. */
 const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake", "bench"];
 
@@ -1030,8 +1043,9 @@ export async function setUp(): Promise<void> {
 
   if (!PUSHED) await build("alasio-node", NODE_IMAGE);
   mkdirSync(join(configHome, "alasio"), { recursive: true, mode: 0o700 });
+  const copyOnWrite = COPY_ON_WRITE_SAVES ? { copyOnWriteSaves: true } : {};
   const target = TARGET === "host"
-    ? { host: { storagePath: storage } }
+    ? { host: { storagePath: storage, ...copyOnWrite } }
     : {
       docker: {
         name: CLUSTER,
@@ -1042,6 +1056,7 @@ export async function setUp(): Promise<void> {
         agents: AGENTS,
         image: NODE_IMAGE,
         ...(PUSHED ? {} : { registries: { mirrors: { [REGISTRY_HOST]: { endpoint: [`http://${REGISTRY_HOST}`] } } } }),
+        ...copyOnWrite,
       },
     };
   writeFileSync(configFile, JSON.stringify({ target, install: installation(previous ? "previous" : "release") }), { mode: 0o600 });
