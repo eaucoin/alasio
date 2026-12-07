@@ -339,6 +339,15 @@ const DEFERRED_STATUS = 425;
 /** Whether `error`, a checkpoint's, says its sandbox can be saved no more. */
 const unsaveable = (error: NodeAgentError | KubeApiError): boolean => error._tag === "NodeAgentError" && error.status === UNSAVEABLE_STATUS;
 
+/**
+ * What a node agent answers of a release's checkpoint that a bind of its session aborted (../node-agent/agent.ts
+ * ReleaseAborted): its sandbox runs on, in its pod, its image committed as a live save's or failed.
+ */
+const ABORTED_STATUS = 424;
+
+/** Whether `error`, a release's checkpoint's, says a bind of its session aborted it, its sandbox running on. */
+const abortedRelease = (error: NodeAgentError | KubeApiError): boolean => error._tag === "NodeAgentError" && error.status === ABORTED_STATUS;
+
 /** A snapshot a workspace is released into: its id, the gVisor release that took it, and its manifest, which its restore restores. */
 export interface SavedSnapshot {
   readonly snapshot: string;
@@ -352,7 +361,7 @@ export interface SavedSnapshot {
 export type Taken =
   | { readonly outcome: "snapshotted"; readonly saved: SavedSnapshot }
   | { readonly outcome: "kept" }
-  | { readonly outcome: "lost" | "failed" | "unsaveable"; readonly why: string };
+  | { readonly outcome: "lost" | "failed" | "unsaveable" | "aborted"; readonly why: string };
 
 /** What a release's save came to: the binding kept, its sandbox running on; or released, into the snapshot it gives, or into none. */
 export type Saved = "keep" | { readonly saved: SavedSnapshot | null };
@@ -433,6 +442,14 @@ export interface GatewaySnapshots {
    * released. Counted as the release's outcome. Run while the gateway holds the binding's Lease.
    */
   readonly save: (pool: Pool, workspace: string, pod: string) => Effect.Effect<Saved, KubeApiError>;
+  /**
+   * Asks the agent of the node of `pod`, bound to `workspace` of `pool`, to abort the release under way of its sandbox,
+   * a copy-on-write checkpoint that does not leave it running, as a bind of the workspace asks (../binder/binder.ts
+   * BindOptions abortRelease): its sandbox runs on, and its release's save fails, keeping the binding. Whether it was
+   * asked: not of a pod that runs no bayma under gVisor, nor under a release whose checkpoints are not copy-on-write. It
+   * fails where the agent does, as where the save is not under way yet, or over.
+   */
+  readonly abortRelease: (pool: Pool, workspace: string, pod: string) => Effect.Effect<boolean, NodeAgentError | KubeApiError>;
   /**
    * Forgets the snapshots of `workspace` of `pool`, deleted, in the bucket and in every node's
    * cache that holds them; what cannot be forgotten now is said so, and collected later. Run
@@ -548,10 +565,22 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         return { outcome: "snapshotted", saved: { snapshot, release, manifest: taken.success } } as const;
       }
       if (unsaveable(taken.failure)) return { outcome: "unsaveable", why: taken.failure.message } as const;
+      if (abortedRelease(taken.failure)) return { outcome: "aborted", why: taken.failure.message } as const;
       const after = yield* podOf(pool, name);
       const ended = after?.status?.containerStatuses?.find((status) => status.name === BAYMA_CONTAINER)?.state?.terminated !== undefined;
       return { outcome: ended ? "lost" : "failed", why: taken.failure.message } as const;
     });
+
+  const abortRelease = (pool: Pool, workspace: string, name: string): Effect.Effect<boolean, NodeAgentError | KubeApiError> =>
+    Effect.gen(function*() {
+      const pod = yield* podOf(pool, name);
+      const containerId = baymaId(pod);
+      const node = pod?.spec?.nodeName;
+      if (!snapshots || pool.namespace !== mainNamespace || !node || !containerId) return false;
+      const asked = yield* agents.abortRelease(node, { namespace: pool.namespace, pod: name, containerId });
+      if (asked) yield* Effect.logInfo(`asked ${node}'s agent to abort the release of ${pool.namespace}/${workspace}, as a bind of it runs`);
+      return asked;
+    }).pipe(sandboxSpan("alasio.sandbox.release.abort", pool, workspace), withLogScope("snapshots"));
 
   /** Tells the bayma of `name`, which runs on, to go on with the stop it holds, so its pod ends at once rather than wait out a save that will not come. */
   const goOnWithStop = (pool: Pool, workspace: string, name: string): Effect.Effect<void, KubeApiError> =>
@@ -616,6 +645,11 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       yield* Effect.annotateCurrentSpan({ "alasio.sandbox.release.outcome": taken.outcome });
       if (taken.outcome === "failed") {
         yield* Effect.logWarning(`could not snapshot ${pool.namespace}/${workspace}: ${taken.why}; it runs on, still bound`);
+        return "keep" as const;
+      }
+      // A bind of its session asked for it running: it runs on, still bound, for that bind.
+      if (taken.outcome === "aborted") {
+        yield* Effect.logInfo(`${pool.namespace}/${workspace}'s release was aborted, as a bind of it asked: ${taken.why}; it runs on, still bound`);
         return "keep" as const;
       }
       if (taken.outcome === "lost") yield* Effect.logWarning(`could not snapshot ${pool.namespace}/${workspace}: ${taken.why}; its sandbox ended, so it is released, to come back from bayma's checkpoints`);
@@ -1499,5 +1533,5 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     return releases;
   });
 
-  return { save, saveStopping, endUnsaveable, keepLive, durableNow, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
+  return { save, abortRelease, saveStopping, endUnsaveable, keepLive, durableNow, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
 });

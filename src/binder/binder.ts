@@ -176,9 +176,13 @@ export type ThawPod = (pod: V1Pod) => Effect.Effect<void, BindStepFailed>;
 
 /**
  * What a bind is given beyond its pool and key: a pod's maker, where it makes its own, and
- * what readies the pod; what thaws a pod found frozen; and how long it may take in all, waiting
- * for another's bind or release of its key among it, where its pod takes longer to get than the
- * binder's `waitMs`.
+ * what readies the pod; what thaws a pod found frozen; how long it may take in all, waiting for
+ * another's bind or release of its key among it, where its pod takes longer to get than the
+ * binder's `waitMs`; and what asks the release under way of its key's pod to be aborted,
+ * `abortRelease`, where one can be, so that the pod runs on for the bind rather than be released
+ * and the key bound anew: whether it was asked, or could not be (false), as its caller says, once;
+ * it is asked again, at most every ABORT_ASK_MS, where it fails, as one asked before the
+ * release's save began does.
  */
 export interface BindOptions {
   readonly make?: MakePod | undefined;
@@ -197,7 +201,11 @@ export interface BindOptions {
    * meanwhile (runningAgain), rather than before; the bind's Bound says so (marking). A front's binds, a request waiting on them.
    */
   readonly markAfter?: boolean | undefined;
+  readonly abortRelease?: ((pod: string) => Effect.Effect<boolean, { readonly message: string }>) | undefined;
 }
+
+/** How often a bind that waits for its key's release asks again that the release be aborted (BindOptions abortRelease), where the ask failed. */
+export const ABORT_ASK_MS = 1_000;
 
 /** How many times the mark of a thawed binding's Lease is tried, a request's active stamp moving it between, before it is given up. */
 const MARK_TRIES = 5;
@@ -568,6 +576,9 @@ export class Binder extends Context.Service<Binder, {
                 options.known.pod.metadata?.namespace === pool.namespace && ofPool(options.known.pod, pool, key)
               ? options.known
               : null;
+            // Of the release this bind waits for, whether its abort was asked, or could not be (abortRelease), and when it was last tried.
+            let abortSettled = false;
+            let abortTriedAt = Number.NEGATIVE_INFINITY;
             for (;;) {
               const looked = yield* Clock.currentTimeMillis;
               const said = known;
@@ -594,6 +605,18 @@ export class Binder extends Context.Service<Binder, {
                   yield* kube.remove("v1", "Pod", pool.namespace, holder ?? "");
                   yield* provide(releaseLease(taken.lease)).pipe(Effect.catchIf(hasStatus(409), () => Effect.void));
                   continue;
+                }
+                // Its save under way, not through: asked to be aborted where it can be, so that its pod runs on for this bind, its
+                // release failing, which keeps the binding (releaseBinding), for the next look to find served.
+                const now = yield* Clock.currentTimeMillis;
+                const through = taken.lease.metadata?.annotations?.[RELEASED_ANNOTATION] !== undefined;
+                if (options.abortRelease && holder && !through && !abortSettled && now - abortTriedAt >= ABORT_ASK_MS) {
+                  abortTriedAt = now;
+                  abortSettled = yield* options.abortRelease(holder).pipe(
+                    Effect.as(true),
+                    Effect.catch((error) => Effect.logInfo(`${key}'s release, which a bind waits for, was not aborted yet: ${error.message}`).pipe(Effect.as(false))),
+                    step("alasio.binder.release.abort", pool, key),
+                  );
                 }
               } else if (holder) {
                 const leaseRead = yield* Clock.currentTimeMillis;

@@ -100,7 +100,7 @@ async function bayma(): Promise<{ port: number; status: { execsRunning: number; 
  * Node agents that record what they are asked, in order; a checkpoint does what `checkpoint`
  * says to the pod it saves: ends it saved, fails ending it, or fails leaving it running.
  */
-function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts alasio's wait" | "is deferred" | "unsaveable" = "saves"): { agents: NodeAgents; attached: (AttachRequest & { node: string })[]; detached: string[]; asked: string[]; saved: CheckpointRequest[] } {
+function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts alasio's wait" | "is deferred" | "is aborted" | "unsaveable" = "saves"): { agents: NodeAgents; attached: (AttachRequest & { node: string })[]; detached: string[]; asked: string[]; saved: CheckpointRequest[] } {
   const attached: (AttachRequest & { node: string })[] = [];
   const detached: string[] = [];
   const asked: string[] = [];
@@ -139,6 +139,7 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // A sandbox frozen and thawed by its node's agent.
       freeze: (node, namespace, pod) => Effect.sync(() => void asked.push(`freeze ${node} ${namespace}/${pod}`)),
       thaw: (node, namespace, pod) => Effect.sync(() => void asked.push(`thaw ${node} ${namespace}/${pod}`)),
+      abortRelease: (node, request) => Effect.sync(() => (asked.push(`abort ${node} ${request.pod}`), true)),
       checkpoint: (node, request) =>
         Effect.gen(function*() {
           asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
@@ -149,6 +150,10 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
           // A save that waits for pages its sandbox's restore cannot read, its store away, which runsc goes on with, the sandbox in it.
           if (checkpoint === "outlasts alasio's wait") return yield* new NodeAgentError({ node, call: "snapshot", reason: "it had not ended within 900 seconds" });
           // A save whose wait for pages its sandbox's restore has not loaded yet expired: what runsc wrote is unstaged, and the sandbox runs on.
+          // A copy-on-write release that a bind of its session aborted: its sandbox runs on.
+          if (checkpoint === "is aborted") {
+            return yield* new NodeAgentError({ node, call: "snapshot", status: 424, reason: "the release of main/fs-abc123 was aborted, and its sandbox runs on: its image committed as the snapshot s-2, as a live save's" });
+          }
           if (checkpoint === "is deferred") {
             return yield* new NodeAgentError({ node, call: "snapshot", status: 503, retryAfter: "5", reason: "the save of main/fs-abc123 is deferred, the pages it saves still loading from the bucket past its wait: checkpoint failed: save waited 5m0s for 45056 bytes of pages still loading: the save's load wait expired; its snapshot is kept, and its sandbox runs on" });
           }
@@ -1315,8 +1320,8 @@ test("a record of a workspace's release that cannot be read is written over by a
   assert.deepEqual(recorded.asked.filter((each) => each.startsWith("record")), []);
 });
 
-test("a release whose save fails, outlasts alasio's wait for it, or is deferred as the pages it saves are still loading, leaving the sandbox running keeps the binding, recording nothing, and one whose save fails ending it goes on, as bayma's checkpoints keep what ran", async () => {
-  for (const [outcome, kept] of [["fails", true], ["outlasts alasio's wait", true], ["is deferred", true], ["fails, ending it", false]] as const) {
+test("a release whose save fails, outlasts alasio's wait for it, is deferred as the pages it saves are still loading, or is aborted for a bind of its session, leaving the sandbox running keeps the binding, recording nothing, and one whose save fails ending it goes on, as bayma's checkpoints keep what ran", async () => {
+  for (const [outcome, kept] of [["fails", true], ["outlasts alasio's wait", true], ["is deferred", true], ["is aborted", true], ["fails, ending it", false]] as const) {
     const env = await environment(1, { gvisor: true });
     const stand = await bayma();
     const recorded = agents(outcome);

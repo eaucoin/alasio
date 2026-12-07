@@ -838,6 +838,63 @@ test("a release runs what comes before it, its Lease renewed, then deletes the p
   assert.notEqual(bound.binding, first.binding);
 });
 
+test("a bind that waits for its key's release asks it to be aborted, again where the ask fails, until asked: the release's save failing as it aborts, the binding is kept, and the bind is served by the same pod", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ renewMs: 300, staleMs: 1_500 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  const happened: string[] = [];
+  let aborted = false;
+  const releasing = bindIn(layer, (each) =>
+    each.release(of, "sessionfs:workspace", {
+      before: () =>
+        Effect.gen(function*() {
+          happened.push("saving");
+          // Its save runs until it is aborted, as a copy-on-write release does, then fails, its sandbox running on.
+          while (!aborted) yield* Effect.sleep(50);
+          return yield* Effect.fail({ message: "the release was aborted, and its sandbox runs on" });
+        }),
+    }).pipe(Effect.flip)
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  let asks = 0;
+  const bound = await bindIn(binderOf({ renewMs: 300, staleMs: 1_500 }), (each) =>
+    each.bind(of, "sessionfs:workspace", {
+      abortRelease: (pod) =>
+        Effect.suspend(() => {
+          asks += 1;
+          happened.push(`abort ${pod === first.pod}`);
+          // The first ask comes before the save can be aborted, as one asked before runsc began does.
+          if (asks === 1) return Effect.fail({ message: "no release of the container is under way" });
+          aborted = true;
+          return Effect.succeed(true);
+        }),
+    }));
+  assert.equal((await releasing).message, "the release was aborted, and its sandbox runs on");
+  assert.equal(bound.pod, first.pod);
+  assert.equal(bound.binding, first.binding);
+  assert.deepEqual(happened, ["saving", "abort true", "abort true"]);
+});
+
+test("a bind asks no abort of a release whose save is through, its pod ending: it waits for it, and binds anew after", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ renewMs: 300, staleMs: 1_500 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  let asks = 0;
+  const released = await bindIn(layer, (each) =>
+    each.release(of, "sessionfs:workspace", {
+      before: () => Effect.void,
+      // Its pod's end after the save, slow, in the background.
+      after: () => Effect.sleep(1_500),
+    }));
+  assert.equal(released, "released");
+  const bound = await bindIn(binderOf({ renewMs: 300, staleMs: 1_500 }), (each) =>
+    each.bind(of, "sessionfs:workspace", { abortRelease: () => Effect.sync(() => (asks += 1, true)) }));
+  assert.equal(asks, 0);
+  assert.notEqual(bound.pod, first.pod);
+});
+
 test("a release with a step after is through once its step before is: the step after runs on, its Lease held, marked releasing and renewed, so a bind meanwhile waits for it, and a release asked again finds none; then its pod and Lease go, and the key binds anew", async () => {
   const of = await pool();
   await freePods(of, 2);
