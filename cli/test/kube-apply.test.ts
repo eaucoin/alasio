@@ -791,8 +791,7 @@ test("an apply whose workloads still waited for, each cheap to make again, wait 
    * Once `workload`'s pod is made, it is not scheduled, as the scheduler finds no node with the memory it asks, `memory`, 700Mi
    * unless given; the node then left 100 MiB beside what the other pods there hold, or, `held` false, a GiB.
    */
-  const roomless = (kube: FakeKube, workload: string, { memory = "700Mi", held = true }: { readonly memory?: string; readonly held?: boolean } = {}) => {
-    const namespace = "alasio";
+  const roomless = (kube: FakeKube, workload: string, { memory = "700Mi", held = true, namespace = "alasio" }: { readonly memory?: string; readonly held?: boolean; readonly namespace?: string } = {}) => {
     kube.put("nodes", machineOf(asks + 100 * MIB));
     kube.stuck.add(workload);
     const path = `/api/v1/namespaces/${namespace}/pods/${workload}-0`;
@@ -826,11 +825,12 @@ test("an apply whose workloads still waited for, each cheap to make again, wait 
   assert.ok(Date.now() - began < 30_000);
   // One alasio cannot do without a while waiting so fails the apply, as it did before: the sandbox gateway, which serves every
   // message and makes the platform's room, Neon's proxy, before main's database, and one of the platform's.
-  for (const workload of ["alasio-sandbox-gateway", "alasio-neon-proxy", "alasio-keda-operator"]) {
+  // And a pool's, of the turns' class, cheap to make again as its free pods are, but without which no conversation binds.
+  for (const [workload, namespace] of [["alasio-sandbox-gateway", "alasio"], ["alasio-neon-proxy", "alasio"], ["alasio-keda-operator", "alasio"], ["harness-claude", "alasio"], ["sandboxes-none", "alasio-sessions"]] as const) {
     const failing = await rig(t);
-    roomless(failing.kube, workload);
+    roomless(failing.kube, workload, { namespace });
     await assert.rejects(failing.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), (error: Error) => {
-      assert.match(error.message, new RegExp(`^not ready within [^\\n]*\\n  Deployment alasio/${workload}: `, "u"), workload);
+      assert.match(error.message, new RegExp(`^not ready within [^\\n]*\\n  Deployment ${namespace}/${workload}: `, "u"), workload);
       return true;
     });
   }

@@ -34,6 +34,7 @@ import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect";
 import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
 import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
+import { priorityClassName } from "../manifests/priorities.ts";
 import { describeRef, kind, KubeApi, type KubeApiError, type ObjectRef } from "./api.ts";
 
 /**
@@ -466,7 +467,8 @@ export const ROOM_WAIT_SETTLES_MS = 2 * 60_000;
  * StatefulSet or DaemonSet whose pods say they are cheap to make again (MOVABLE_LABEL), each of
  * whose pods not ready, not ending, waits for room (waitsForRoom), said with its workload; null
  * where any waits for anything else, or is one alasio cannot do without a while: the platform's,
- * and the floor's that carry no such label, the sandbox gateway, Neon's proxy and compute among them.
+ * the floor's that carry no such label, the sandbox gateway, Neon's proxy and compute among them,
+ * and the pools, of the turns' class, without whose free pods no conversation binds.
  */
 const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] | null, KubeApiError, KubeApi> =>
   Effect.gen(function*() {
@@ -474,7 +476,9 @@ const roomWaits = (refs: readonly ObjectRef[]): Effect.Effect<readonly string[] 
     const waiting: { readonly ref: ObjectRef; readonly pods: readonly V1Pod[] }[] = [];
     for (const ref of refs) {
       const object = yield* kube.get<V1Deployment | V1StatefulSet | V1DaemonSet>(ref);
-      if (!object || object.spec?.template.metadata?.labels?.[MOVABLE_LABEL] !== "true") return null;
+      // Cheap to make again, and none of what runs turns: a pool's pod waiting is a turn that cannot bind, as a pool is no
+      // component alasio does without a while, however its free pods may be deleted.
+      if (!object || object.spec?.template.metadata?.labels?.[MOVABLE_LABEL] !== "true" || object.spec.template.spec?.priorityClassName === priorityClassName("turn")) return null;
       const pods = yield* kube.list<V1Pod>(POD, { namespace: ref.namespace, labelSelector: podSelectorOf(object.spec?.selector.matchLabels ?? {}) });
       const notReady = pods.filter((pod) => pod.metadata?.deletionTimestamp === undefined && podProblems(pod).length > 0);
       if (notReady.length === 0 || notReady.some((pod) => !unschedulableForRoom(pod))) return null;
