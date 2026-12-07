@@ -392,7 +392,8 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
    * Stamps the binding `binding` of `key`'s Lease in `pool` active now, so whatever releases it
    * sees it so: as a request comes, at most every ACTIVE_STAMP_MS a binding from this replica;
    * or, `bound`, as a bind of it is through, whatever was stamped before, so a binding is idle
-   * from when its bind was through at the earliest. Its Lease was stamped as it named its pod
+   * from when its bind was through at the earliest, written in the background as the bind's
+   * request is passed on. Its Lease was stamped as it named its pod
    * already (./bindings.ts holdLease), as a sweep may find it held before this stamp is.
    */
   const active = (key: string, pool: Pool, binding: string, { bound = false, stamping = false }: { readonly bound?: boolean; readonly stamping?: boolean } = {}): Effect.Effect<void> =>
@@ -403,7 +404,10 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       stamped.set(slot(pool, key), { binding, at: now });
       // Stamped by its bind itself, in the background, as it marks its Lease running (../binder/binder.ts runningAgain).
       if (stamping) return;
-      yield* Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
+      const touch = Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
+      // A bind's stamp written in the background, as a frozen pod's mark is, its request passed on meanwhile; a request's, as it goes.
+      if (bound) yield* Effect.forkDetach(touch);
+      else yield* touch;
     });
 
   /**
@@ -426,8 +430,8 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           const reason = yield* held;
           if (reason !== null) return yield* new PlacementHeld({ reason });
         }
-        // Its Lease and its pod as the watches say them, whether or not its route was known, as a freeze forgets it: of one frozen, so
-        // its bind reads neither before it thaws it; the bind takes them of none other.
+        // Its Lease and its pod as the watches say them, whether or not its route was known, as a freeze forgets it: its bind reads
+        // neither before it thaws a frozen pod or serves a running one (../binder/binder.ts BindOptions known).
         const known = !unbound && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
         const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, { ...placed, known, markAfter: true }).pipe(
           // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end.

@@ -179,9 +179,10 @@ export interface BindOptions {
   readonly thaw?: ThawPod | undefined;
   readonly waitMs?: number | undefined;
   /**
-   * What its caller's watches say of the key's binding, frozen: its Lease and its pod, as they were last heard of. Taken as they
-   * are the first time a bind looks, which so reads neither of the API server; a Lease changed since fails the bind's mark of
-   * it, which looks again, reading them.
+   * What its caller's watches say of the key's binding: its Lease and its pod, as they were last heard of. Taken as they are the
+   * first time a bind looks, which so reads neither of the API server: a frozen pod is thawed, a Lease changed since failing the
+   * bind's mark of it, which looks again, reading them; a running pod serving as it was heard of is served at once, as a route
+   * the front knows is. Of a Lease being released, or a pod not serving, the bind reads them, as given nothing.
    */
   readonly known?: { readonly lease: BindingLease; readonly pod: V1Pod } | null | undefined;
   /**
@@ -533,9 +534,9 @@ export class Binder extends Context.Service<Binder, {
           Effect.gen(function*() {
             const asked = yield* Clock.currentTimeMillis;
             const deadline = asked + (options.waitMs ?? waitMs);
-            // What its caller's watches say of its binding, frozen, used as it is the first time round: nothing read of the API server.
+            // What its caller's watches say of its binding, used as it is the first time round: nothing read of the API server.
             let known = options.known !== undefined && options.known !== null && options.known.lease.metadata?.annotations?.[KEY_ANNOTATION] === key &&
-                frozen(options.known.lease) && options.known.lease.spec?.holderIdentity === options.known.pod.metadata?.name
+                !options.known.lease.metadata.annotations[RELEASING_ANNOTATION] && options.known.lease.spec?.holderIdentity === options.known.pod.metadata?.name
               ? options.known
               : null;
             for (;;) {
@@ -607,6 +608,8 @@ export class Binder extends Context.Service<Binder, {
                     // Served at once where it served as it was read, as a frozen pod does, Ready all the while (SERVING_CONDITION).
                     if (serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, ...(options.markAfter ? { marking: true as const } : {}) };
                   }
+                  // Running, serving as its caller's watches heard of it: served at once, as a route the front knows is, nothing read.
+                  if (said && !frozen(taken.lease) && serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }
                 // Its pod gone, or going: its Lease let go, as it was read, and the key bound anew.

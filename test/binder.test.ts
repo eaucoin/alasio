@@ -303,6 +303,27 @@ const gateOf = () => {
   return { opened, open: () => open() };
 };
 
+test("a bind of a running key given what its caller's watches say of its Lease and its pod, serving, reads neither; of a Lease being released, or a pod not serving, it reads them", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const key = "sessionfs:known-running";
+  const { heldAt: _heldAt, ...first } = await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(of, key));
+  const lease = (await run(binder(), readLease(of, key)))!;
+  const pod = (await run(binder(), boundPod(of, key)))!;
+  const calls: string[] = [];
+  const bindWith = (known: { readonly lease: BindingLease; readonly pod: V1Pod }) => bindIn(observedBinder(calls), (each) => each.bind(of, key, { known }));
+  assert.deepEqual(await bindWith({ lease, pod }), first);
+  assert.deepEqual(calls, []);
+  // Of a Lease being released as the watches heard of it: read, as given nothing, and so waited for.
+  const releasing = { ...lease, metadata: { ...lease.metadata, annotations: { ...lease.metadata?.annotations, [RELEASING_ANNOTATION]: "another-binder" } } };
+  assert.deepEqual(await bindWith({ lease: releasing, pod }), first);
+  assert.deepEqual(calls.splice(0).slice(0, 2), ["read Lease", "list Pod"]);
+  // Of a pod not serving as they heard of it: read until it serves.
+  const unready = { ...pod, status: { ...pod.status, conditions: [{ type: "Ready", status: "False" }] } };
+  assert.deepEqual(await bindWith({ lease, pod: unready }), first);
+  assert.deepEqual(calls.splice(0), ["read Pod"]);
+});
+
 test("a bind of a frozen key given what its caller's watches say of its Lease and its pod reads neither before it thaws it, and reads them where its thaw of the pod they said fails", async () => {
   const of = await pool();
   await freePods(of, 1);

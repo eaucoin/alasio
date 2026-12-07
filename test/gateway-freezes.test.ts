@@ -240,6 +240,20 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
   const live = watched
     ? Context.get(await Effect.runPromise(Layer.buildWithScope(Layer.provide(LiveBindings.layer({ namespaces: { current: Effect.succeed([env.namespace]), known: (namespace) => Effect.succeed(namespace === env.namespace) } }), Layer.fresh(KubeClient.layer)), scope)), LiveBindings)
     : null;
+  /** Whether the front's and the sessions' patches of Leases are held, and until what. */
+  const leasePatches: { held: Promise<void> | null } = { held: null };
+  /** Holds the patches of Leases until what it returns is called. */
+  const holdLeasePatches = () => {
+    let release = () => {};
+    leasePatches.held = new Promise<void>((resolve) => (release = resolve));
+    return () => ((leasePatches.held = null), release());
+  };
+  /** A bind of the session through the front, ahead of any request, as alasio asks one at a turn's start. */
+  const bind = (): Promise<Answered> => {
+    const sent = Date.now();
+    return fetch(`http://127.0.0.1:${port}/bind`, { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(ANSWERED_WITHIN_MS * 2) })
+      .then((response) => ({ status: response.status, tookMs: Date.now() - sent }), (error: unknown) => ({ status: 0, tookMs: Date.now() - sent, error: String(error) }));
+  };
   /** The reads of the API server the front's binds and the sessions make, each with how many thaws were asked before it. */
   const reads: { readonly call: string; readonly thawed: number }[] = [];
   const read = (call: string) => reads.push({ call, thawed: asked.filter((each) => each.startsWith("thaw ")).length });
@@ -247,6 +261,9 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
     ...kube,
     read: (...args: Parameters<typeof kube.read>) => Effect.suspend(() => (read(`read ${args[1]} ${args[3]}`), kube.read(...args))),
     list: (...args: Parameters<typeof kube.list>) => Effect.suspend(() => (read(`list ${args[1]} ${args[3]}`), kube.list(...args))),
+    // A patch of a Lease waiting while the test holds them.
+    patch: (...args: Parameters<typeof kube.patch>) =>
+      Effect.suspend(() => (args[1] === "Lease" && leasePatches.held ? Effect.flatMap(Effect.promise(() => leasePatches.held as Promise<void>), () => kube.patch(...args)) : kube.patch(...args))),
   }))).pipe(Layer.provide(Layer.fresh(KubeClient.layer)));
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
@@ -280,7 +297,7 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
   for (const deadline = Date.now() + 5_000; !asked.includes(`checkpoint node-a none-0 live`); await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "it was not saved as it idled");
   await new Promise((resolve) => setTimeout(resolve, 50));
   asked.splice(0);
-  return { env, stand, asked, key, freezes, request, thawedAt, leases, token, sessions: made.sessions, live, reads };
+  return { env, stand, asked, key, freezes, request, bind, holdLeasePatches, thawedAt, leases, token, sessions: made.sessions, live, reads };
 }
 
 /** How a request through the front was answered: its status, 0 where it was not within twice its bound, and how long it took. */
@@ -361,6 +378,23 @@ test("a request that comes once a session's pod is frozen, on the route the fron
   assert.equal(unbound.status, 409, unbound.error);
   assert.ok(unbound.tookMs < ANSWERED_WITHIN_MS, `the request that binds nothing took ${unbound.tookMs} ms`);
   assert.deepEqual([asked.length, stand.answered.length], [3, answeredBefore]);
+});
+
+test("a bind through the front of a session running, its watches having heard of it, reads neither its Lease nor its pod, and is answered before its Lease's active stamp is written, which is written after", { timeout: TEST_MS }, async () => {
+  const { env, key, bind, holdLeasePatches, live, reads } = await frontedSession({ watched: true });
+  const { pod } = await eventually("the front's watches to say it running", async () => {
+    const said = await Effect.runPromise(live!.boundOf(key, env.namespace));
+    return said && said.lease.metadata?.annotations?.[TIER_ANNOTATION] !== "T1" ? said : undefined;
+  });
+  const stampedBefore = activeAt((await run(readLease(env.pool, key)))!) ?? 0;
+  reads.splice(0);
+  const release = holdLeasePatches();
+  const answered = await bind();
+  assert.equal(answered.status, 200, answered.error);
+  assert.ok(answered.tookMs < ANSWERED_WITHIN_MS, `the bind took ${answered.tookMs} ms`);
+  assert.deepEqual(reads.filter(({ call }) => call.endsWith(` ${leaseName(key)}`) || call.endsWith(` ${pod.metadata?.name}`) || call.includes(keyHash(key))), [], JSON.stringify(reads));
+  release();
+  await eventually("its Lease stamped active", async () => ((activeAt((await run(readLease(env.pool, key)))!) ?? 0) > stampedBefore || undefined));
 });
 
 test("a request that comes once a session's pod is frozen, the front's watches having heard of it frozen, binds it as they say of its Lease and its pod, whether or not the front knew its route, reading neither of the API server before it thaws it, and is answered, its Lease marked running after", { timeout: TEST_MS }, async (t) => {
