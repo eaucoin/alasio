@@ -433,7 +433,15 @@ const applyPhases = Effect.fnUntraced(function*(
     // How each part of the workloads is rolled, decided as it is applied (./room.ts makeRollPlan); as its manifest has it but for them.
     let rollPlan: { readonly plan: (part: readonly KubernetesObject[]) => Effect.Effect<readonly KubernetesObject[], KubeApiError, KubeApi> } = { plan: Effect.succeed };
     if (phase.includes("Deployment")) {
-      yield* beforeWorkloads;
+      // What runs first, as an upgrade lets the folder instances go, within what is left of the timeout the waits share, and
+      // counted in it; one that has not ended by then is said, and the apply goes on.
+      const hookBegan = yield* Clock.currentTimeMillis;
+      const left = Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) - spent);
+      yield* beforeWorkloads.pipe(Effect.timeoutOrElse({
+        duration: Duration.millis(left),
+        orElse: () => Effect.logWarning(`what runs before the workloads, letting the folder instances go, did not end within what was left of the apply's timeout, ${Math.round(left / 1000)}s: going on without it`),
+      }));
+      spent += (yield* Clock.currentTimeMillis) - hookBegan;
       // Each Deployment given the hash of its template, which says whether the apply rolls it (./room.ts). No pod of the
       // platform's rolled before the nodes have room for what they ask more, their surge pods among it, as none takes another
       // pod's place, nor any other rolled with a surge pod that is not cheap to make again.

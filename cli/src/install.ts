@@ -215,7 +215,7 @@ export const install = Effect.fnUntraced(function*(
   const route = yield* ensureRoute("main", bot.allowedUserIds);
   // The folder instances let go, saved, before the workloads are applied where their template changes, so none holds the
   // memory the old one requests while the workloads roll beside it (./folders.ts releaseFolders).
-  const waits = yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders } : {});
+  const waits = yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders() } : {});
   yield* registerBot(settings, "main", bot, route, options);
   const installed = { bot, claude: settings.alasio.claude.existingSecret !== "", apiServerUnconfined: apiServerUnconfined(settings, apiServer) };
   const decision = decideCpuBaseline(yield* surveyCpu, recorded);

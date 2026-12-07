@@ -8,6 +8,8 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -17,7 +19,7 @@ import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1Deployment,
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
-import { folderTemplateChanged } from "../src/folders.ts";
+import { folderTemplateChanged, releaseFolders } from "../src/folders.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation } from "../src/kube/apply.ts";
@@ -701,6 +703,38 @@ test("what an apply runs before its workloads, as an upgrade lets the folder ins
   assert.ok(kube.changes.slice(at).some(workload));
   // The room weighed after: what the folder instance held, freed, waited for by none.
   assert.ok(!progress.some((line) => line.includes("waiting for room")), progress.join("\n"));
+});
+
+test("letting the folder instances go waits on a gateway that takes a call and never answers no longer than its bound, saying so, and an apply goes on past what runs before its workloads once its timeout runs out", async (t) => {
+  const { kube, progress, run } = await rig(t);
+  await run(applyInstallation(objectsOf(), WAIT));
+  kube.put("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: "alasio-sessions-caller", namespace: "alasio" }, data: { "caller-key": Buffer.from("key").toString("base64") } });
+  /** A gateway's front, forwarded to as the command line reaches it, which lists one folder instance bound, unless `listing` is false, and answers no release. */
+  const wedged = async (listing: boolean) => {
+    const front = createHttpServer((request, response) => {
+      if (listing && request.method === "GET" && request.url === "/folders") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ folders: [{ key: "folder:claude:c1", harness: "claude", conversation: "c1", pod: "bayma-0123456789abcdef-a1b2c", boundAt: null, lastExecAt: null, failing: null }] }));
+      }
+    });
+    await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => (front.close(resolve), front.closeAllConnections())));
+    kube.forwarded.set("alasio-sandbox-gateway-0:8080", (front.address() as AddressInfo).port);
+  };
+  for (const [listing, said] of [
+    [true, "c1's folder instance under claude was not let go before the workloads were applied, and holds its old template's request until it is: the sandbox gateway did not answer within 0.5s"],
+    [false, "the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: it did not answer within 0.5s"],
+  ] as const) {
+    await wedged(listing);
+    const began = Date.now();
+    await run(releaseFolders({ withinMs: 500 }));
+    assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
+    assert.ok(progress.includes(said), progress.slice(-5).join("\n"));
+  }
+  // What runs before the workloads that never ends holds the apply its timeout's worth alone, the workloads applied after it.
+  const changes = kube.changes.length;
+  await run(applyInstallation(objectsOf(), WAIT, { beforeWorkloads: Effect.never }));
+  assert.ok(progress.some((line) => line.startsWith("what runs before the workloads, letting the folder instances go, did not end within what was left of the apply's timeout")), progress.slice(-5).join("\n"));
+  assert.ok(kube.changes.slice(changes).some(({ method, path }) => method === "PATCH" && path.endsWith("/deployments/alasio-sandbox-gateway")));
 });
 
 test("an upgrade lets the folder instances go before the workloads where the gateway's configuration gives them another template than the one its gateway runs, and only then", () => {

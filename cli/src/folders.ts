@@ -7,9 +7,10 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type { KubernetesObject, V1ConfigMap } from "@kubernetes/client-node";
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
+import { STOP_GRACE_SECONDS } from "../../src/binder/names.ts";
 import { folderKey } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
@@ -94,23 +95,33 @@ export function folderTemplateChanged(liveGateway: string | undefined, objects: 
  * does, so the next message makes it anew, of the template the gateway then has: what an
  * upgrade runs before it applies the workloads where the folder template changes
  * (folderTemplateChanged), so an instance holds what it requests by the old template no longer,
- * through the rest of the upgrade. One the gateway does not let go, or a listing it does not
- * answer, is said, and the upgrade goes on.
+ * through the rest of the upgrade. Each call of the gateway, its listing and each release, is
+ * given `withinMs` (FOLDER_RELEASE_WITHIN_MS but for tests), as a gateway may take a call and
+ * never answer it. One the gateway does not let go, or answer, in time, or a listing it does not
+ * answer, is said, as a warning the upgrade shows, and the upgrade goes on.
  */
-export const releaseFolders: Effect.Effect<void, never, KubeApi> = Effect.gen(function*() {
-  const listing = yield* folderInstances;
-  if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
-  for (const { key, conversation, harness, pod } of listing.listed) {
-    if (pod === null) continue;
-    const said = yield* asMain(key, "POST", "/release").pipe(
-      Effect.map(({ status, text }) =>
-        status === 204 ? `let ${conversation}'s folder instance under ${harness} go, saved, before applying the workloads, as its template changes` : `the sandbox gateway did not let ${conversation}'s folder instance under ${harness} go (${status}): ${text}`
-      ),
-      Effect.catch((error) => Effect.succeed(`${conversation}'s folder instance under ${harness} could not be let go: ${error.message}`)),
-    );
-    yield* Effect.logInfo(said);
-  }
-});
+export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readonly withinMs?: number } = {}): Effect.Effect<void, never, KubeApi> =>
+  Effect.gen(function*() {
+    const within = Duration.millis(withinMs);
+    const listing = yield* folderInstances.pipe(Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed<FolderListing>({ unread: `it did not answer within ${withinMs / 1000}s` }) }));
+    if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
+    for (const { key, conversation, harness, pod } of listing.listed) {
+      if (pod === null) continue;
+      const failed = (why: string) => Effect.logWarning(`${conversation}'s folder instance under ${harness} was not let go before the workloads were applied, and holds its old template's request until it is: ${why}`);
+      yield* asMain(key, "POST", "/release").pipe(
+        Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed({ status: 0, text: `the sandbox gateway did not answer within ${withinMs / 1000}s` }) }),
+        Effect.flatMap(({ status, text }) =>
+          status === 204
+            ? Effect.logInfo(`let ${conversation}'s folder instance under ${harness} go, saved, before applying the workloads, as its template changes`)
+            : failed(status === 0 ? text : `the sandbox gateway answered ${status}: ${text}`)
+        ),
+        Effect.catch((error) => failed(error.message)),
+      );
+    }
+  });
+
+/** How long the gateway is given to answer a call of releaseFolders: a folder instance's bayma's stop, which a release waits for (STOP_GRACE_SECONDS), and a minute more for its save. */
+export const FOLDER_RELEASE_WITHIN_MS = (STOP_GRACE_SECONDS + 60) * 1000;
 
 /**
  * Lets the folder instances of `conversation` go, each harness's, saved whole as each stops,
