@@ -34,7 +34,7 @@ import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
 import { neonStack } from "../../neon/test/stack.ts";
-import { ACTIVE_ANNOTATION, RELEASING_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { ACTIVE_ANNOTATION, FROZEN_BY_ANNOTATION, RELEASING_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
 import { BINDING_LABEL, FREE_LABEL, keyHash, leaseName, POOL_LABEL } from "../../src/binder/names.ts";
 import { SESSION_FS_ENVIRONMENTS_TOML } from "../../src/codex/sessionfs.ts";
 import { GAP_BINS_MS, SAMPLE_IDLE_GAPS } from "../../src/gateway/gaps.ts";
@@ -3080,7 +3080,7 @@ if (inShard("tiers")) {
       // Its Lease says it is frozen; once the gateway's watch has heard of it, as a request that binds nothing is answered as of
       // no binding serving, its agent freezes it, as a gateway that freezes idle sessions does.
       const lease = ref("Lease", leaseName(sessionKey(other)), SESSIONS);
-      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
       const token = await mainToken(other);
       await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
       assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
@@ -3108,7 +3108,7 @@ if (inShard("tiers")) {
       };
       /** Frozen as the gateway freezes an idle session: its Lease marked, heard, then its pause by its agent. */
       const freeze = async () => {
-        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
         await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(await mainToken(other), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
         assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
       };
@@ -3404,7 +3404,7 @@ if (inShard("hold")) {
       // Frozen as the gateway freezes an idle session: its Lease saying so, which the gateway's watch hears, then its pause by its
       // node's agent. The gateway's tier policy holds it at least releaseAfter, a day in this shard, so only the test thaws it.
       const lease = ref("Lease", leaseName(key), SESSIONS);
-      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
       await until(`the gateway's watch to hear ${session} is frozen`, async () => ((await gatewayCall(await mainToken(session), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
       assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
       const frozenAt = Date.now();
@@ -3467,7 +3467,7 @@ if (inShard("hold")) {
       const THAW_SAMPLES = 20;
       const sampled: number[] = [];
       for (let n = 0; n < THAW_SAMPLES; n += 1) {
-        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
         await until(`the gateway's watch to hear ${session} is frozen again`, async () => ((await gatewayCall(await mainToken(session), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
         assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
         await sleep(3_000);

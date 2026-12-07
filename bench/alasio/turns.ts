@@ -23,7 +23,7 @@
  */
 import { execFile } from "node:child_process";
 
-import { TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { FROZEN_BY_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
 import { leaseName } from "../../src/binder/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { bindSession, boundPodOf, gatewayCall, kube, mainToken, recordSession, ref, SESSIONS } from "../../test/e2e/harness.ts";
@@ -92,7 +92,7 @@ async function conversationWorkspace(): Promise<string> {
  */
 async function frozen(workspace: string, pod: { readonly name: string; readonly node: string }): Promise<number> {
   const began = Date.now();
-  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [TIER_ANNOTATION]: "T1" } } });
+  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `bench:${Date.now()}` } } });
   const token = await mainToken(workspace);
   for (const deadline = Date.now() + 60_000; (await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status !== 409; await sleep(200)) {
     if (Date.now() > deadline) throw new Error(`the gateway's watch never heard ${workspace} is frozen`);
