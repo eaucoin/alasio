@@ -283,6 +283,15 @@ export interface CompactOptions {
  */
 export const VERIFY_STATUSES = { invalid: 3, layerNotFound: 4, notRestorable: 5 } as const;
 
+/**
+ * What `runsc checkpoint` exits with, as the fork's runsc does (runsc/cmd/checkpoint.go), of a
+ * copy-on-write release (one that does not leave the sandbox running) that was aborted
+ * (abortRelease): its image written, the sandbox running on as after a live checkpoint; its image
+ * failed, the sandbox running on all the same; or its image written, but the sandbox stopped, as
+ * runsc could not return it to its CPU limit. Any other failure exits otherwise.
+ */
+export const ABORTED_RELEASE_STATUSES = { imageWritten: 3, imageFailed: 4, stopped: 5 } as const;
+
 /** What `runsc image verify --host` found of an image: restorable, or why not, by its exit status, and what it said. */
 export type Verified = { readonly restorable: true } | { readonly restorable: false; readonly status: number; readonly said: string };
 
@@ -297,6 +306,14 @@ export interface Runsc {
    * reading it directly needs, which ends the sandbox unless it is saved live.
    */
   readonly checkpoint: (release: string, options: CheckpointOptions) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
+  /**
+   * Aborts the release under way of a container, by its runtime's id, under `release`, a copy-on-write checkpoint that
+   * does not leave its sandbox running (`runsc checkpoint --abort-release`): its sandbox resumes once its save point is
+   * taken, and runs on, and that checkpoint exits as ABORTED_RELEASE_STATUSES says. Whether it was asked: not of a release
+   * whose runsc options take no copy-on-write checkpoints (./names.ts copiesOnWrite), whose releases cannot be aborted. It
+   * fails where runsc does, as where no release of the container is under way.
+   */
+  readonly abortRelease: (release: string, containerId: string) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled>;
   /** Runs `argv` in a container, by its runtime's id, under `release`, as a process of its own, for `timeoutMs` at most, failing where it fails. */
   readonly exec: (release: string, containerId: string, argv: readonly string[], timeoutMs: number) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
   /**
@@ -458,6 +475,14 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
   const installed = (release: string): Effect.Effect<void, ReleaseNotInstalled> =>
     releases.pipe(Effect.filterOrFail((names) => names.includes(release), () => new ReleaseNotInstalled({ release })), Effect.asVoid);
 
+  /** The flags of `release`'s shim, from its runtime's options file, failing where it is not readable. */
+  const shimFlags = async (release: string): Promise<readonly string[]> => {
+    const options = join(containerdDir, `${gvisorHandler(release)}.toml`);
+    return runscFlags(await readFile(options, "utf8").catch((cause: unknown) => {
+      throw new Error(`its runtime's options file ${options} is not readable: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }));
+  };
+
   /**
    * Runs `release`'s runsc's `command` with its shim's flags and `args`, at the lowest priority if `lowest`, stopped and
    * continued as `pausing` says if given; continued as it is killed, so that the signal ends it.
@@ -466,10 +491,7 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
     installed(release).pipe(
       Effect.andThen(Effect.tryPromise({
         try: async (signal) => {
-          const options = join(containerdDir, `${gvisorHandler(release)}.toml`);
-          const flags = runscFlags(await readFile(options, "utf8").catch((cause: unknown) => {
-            throw new Error(`its runtime's options file ${options} is not readable: ${cause instanceof Error ? cause.message : String(cause)}`);
-          }));
+          const flags = await shimFlags(release);
           const argv = [join(releasesDir, release, "runsc"), `--root=${root}`, ...flags, ...command, ...args];
           const [file = "", ...rest] = lowest ? [...LOWEST_PRIORITY, ...argv] : argv;
           return new Promise<Ran>((resolve, reject) => {
@@ -535,6 +557,15 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
       run(release, ["kill"], [containerId, "KILL"]).pipe(
         Effect.timeoutOrElse({ duration: killTimeoutMs, orElse: () => Effect.fail(new RunscError({ release, command: `kill ${containerId} KILL`, reason: `it did not end within ${killTimeoutMs / 1000} s` })) }),
         Effect.asVoid,
+      ),
+
+    abortRelease: (release, containerId) =>
+      installed(release).pipe(
+        Effect.andThen(Effect.tryPromise({
+          try: () => shimFlags(release),
+          catch: (cause) => new RunscError({ release, command: "checkpoint --abort-release", reason: cause instanceof Error ? cause.message : String(cause) }),
+        })),
+        Effect.flatMap((flags) => (flags.includes("--cow=on") ? run(release, ["checkpoint"], ["--abort-release", containerId]).pipe(Effect.as(true)) : Effect.succeed(false))),
       ),
 
     exec: (release, containerId, argv, timeoutMs) =>

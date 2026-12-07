@@ -145,7 +145,7 @@ import {
   savesWithLoadWait,
   STORE_SOCKET_ENDPOINT,
 } from "./names.ts";
-import { type ListedContainer, type ReleaseNotInstalled, type Runsc, RunscError, type RunningContainer, summaryOf, VERIFY_STATUSES } from "./runsc.ts";
+import { ABORTED_RELEASE_STATUSES, type ListedContainer, type ReleaseNotInstalled, type Runsc, RunscError, type RunningContainer, summaryOf, VERIFY_STATUSES } from "./runsc.ts";
 import { type S3Bucket, S3Error } from "./s3.ts";
 import type { StoreProxy, StoreToken, Transport } from "./store-proxy.ts";
 import { hostPathOf, readUnder, type UnderRoot } from "./volume.ts";
@@ -546,7 +546,9 @@ export class LiveSaveDeferred extends Schema.TaggedError<LiveSaveDeferred>()("Li
  * not loaded yet expired (LOAD_WAIT_EXPIRED): the pages it saves, or those bayma's hook touched
  * as it ran for the save. What it wrote, incomplete, is unstaged with it, and the sandbox runs
  * on as it was, even where the save was to end it, its restore reading on. Nothing of the
- * workspace's snapshot changes, which the sandbox's next save builds on as before.
+ * workspace's snapshot changes, which the sandbox's next save builds on as before. So too a live
+ * copy-on-write save that a write of its sandbox found its staging and its reserve full
+ * (COW_STAGING_FULL), as its store lagged its writes: its writes since its base still tracked.
  */
 export class SaveDeferred extends Schema.TaggedError<SaveDeferred>()("SaveDeferred", {
   environment: Schema.String,
@@ -554,7 +556,8 @@ export class SaveDeferred extends Schema.TaggedError<SaveDeferred>()("SaveDeferr
   reason: Schema.String,
 }) {
   override get message(): string {
-    return `the save of ${this.environment}/${this.workspace} is deferred, the pages it saves still loading from the bucket past its wait: ${this.reason}; its snapshot is kept, and its sandbox runs on`;
+    const why = this.reason.includes(COW_STAGING_FULL) ? "a write of its sandbox finding its copy-on-write staging full, its store lagging its writes" : "the pages it saves still loading from the bucket past its wait";
+    return `the save of ${this.environment}/${this.workspace} is deferred, ${why}: ${this.reason}; its snapshot is kept, and its sandbox runs on`;
   }
 }
 
@@ -577,6 +580,32 @@ export const loadWaitWatchdogMs = (waitSeconds: number): number => (waitSeconds 
  * or bayma's hook's for those it touches, which runsc then killed.
  */
 export const LOAD_WAIT_EXPIRED = "the save's load wait expired";
+
+/**
+ * What runsc says of a copy-on-write save (./names.ts copiesOnWrite) that a write of its sandbox found its staging and
+ * its reserve full, waiting for the store, in its error: the save failed, its sandbox running on as it was, its writes
+ * since its base still tracked, so the next save writes what it would have (the fork's pgalloc ErrCoWStagingFull). A
+ * live save alone fails so; a release does only once it is aborted (ReleaseAborted).
+ */
+export const COW_STAGING_FULL = "copy-on-write staging and its reserve are full";
+
+/**
+ * A release's save (a checkpoint that does not leave its sandbox running, under a release that takes copy-on-write
+ * checkpoints) that was aborted, as a bind of its session asked (NodeAgent abortRelease): its sandbox resumed, and runs
+ * on. Its image, written, was committed as a live save's, `snapshot`, which the sandbox's next save builds on; or it
+ * failed, said by `reason`, the workspace's snapshot kept as it was.
+ */
+export class ReleaseAborted extends Schema.TaggedError<ReleaseAborted>()("ReleaseAborted", {
+  environment: Schema.String,
+  workspace: Schema.String,
+  snapshot: Schema.optionalKey(Schema.String),
+  reason: Schema.String,
+}) {
+  override get message(): string {
+    const image = this.snapshot === undefined ? `its image failed (${this.reason}), its snapshot kept as it was` : `its image committed as the snapshot ${this.snapshot}, as a live save's`;
+    return `the release of ${this.environment}/${this.workspace} was aborted, and its sandbox runs on: ${image}`;
+  }
+}
 
 /** How a release's save of a sandbox whose restore reads the bucket still has gone, as boundWhileLoading looks at it: times in ms since the epoch, sizes in bytes. */
 export interface LoadingSave {
@@ -765,10 +794,25 @@ export type PrepareError = Unrestorable | SnapshotCorrupt | AgentStopping | Node
 /** How resuming a sandbox fails. */
 export type ResumeError = PodNotRunning | KubeApiError | PoliciesNotInForce | ContainerElsewhere | SnapshotOutlived | NotAccepting | HostCommandError | RunscError | ReleaseNotInstalled | S3Error | SnapshotCorrupt;
 
+/** The pod whose release a bind asks a node agent to abort (NodeAgent abortRelease): its container, by its runtime's id. */
+export interface AbortReleaseRequest {
+  readonly namespace: string;
+  readonly pod: string;
+  readonly containerId: string;
+}
+
 /** What a node agent does; see makeNodeAgent. */
 export interface NodeAgent {
   /** Checkpoints a workspace's sandbox and makes it the workspace's snapshot: its manifest. */
-  readonly checkpoint: (request: CheckpointRequest) => Effect.Effect<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred>;
+  readonly checkpoint: (request: CheckpointRequest) => Effect.Effect<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred | ReleaseAborted>;
+  /**
+   * Aborts the release under way of the pod's container, by its runtime's id, a copy-on-write checkpoint that does not
+   * leave its sandbox running (./runsc.ts abortRelease), as a bind of its session asks it to run: its sandbox resumes once
+   * its save point is taken, and its checkpoint fails as ReleaseAborted says. It runs beside that checkpoint, holding
+   * nothing of the workspace's. Whether it was asked: not under a release whose checkpoints are not copy-on-write. It fails
+   * where runsc does, as where the release is over, or not under way yet.
+   */
+  readonly abortRelease: (request: AbortReleaseRequest) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled | ContainerElsewhere>;
   /** The workspace's snapshot of the request's manifest in this node's cache, checked against it, for a restore on this node. */
   readonly prepare: (request: PrepareRequest) => Effect.Effect<Prepared, PrepareError>;
   /** The manifest of the workspace's current snapshot, or null. */
@@ -1438,6 +1482,12 @@ interface ParentImage {
   readonly image: string;
 }
 
+/** What a checkpoint committed: its manifest, and whether it was a release aborted as it saved, its sandbox running on (ReleaseAborted). */
+interface Committed {
+  readonly manifest: Manifest;
+  readonly aborted: boolean;
+}
+
 /** The node agent of `options`, whose operations on a workspace run one at a time while the scope lasts. */
 export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc, cache: given, bucket, storeProxy, goferReads, admitted = Effect.void, admissionWaitMs = ADMISSION_WAIT_MS, restoresByUrlSince, host, restoresFromBucketSince, savesWithLoadWaitSince, savesSummarySince, restoresWithETagsSince, restoresWithPagesCacheSince, hooksOverSocketSince, savesSyncSince, loadWait = {}, backgroundReadMs, loadingSave = {}, inspectTimeoutMs = INSPECT_TIMEOUT_MS, pods, onePassSaves = false, deltaAfterColdRestore = false, clears = makeClears(), releaseYieldMs = RELEASE_YIELD_SECONDS * 1000, compacted: recordCompacted, restores = new Restores() }: NodeAgentOptions): Effect.fn.Return<NodeAgent, never, Scope.Scope> {
   /** How many calls of the cache's may have changed what it holds: what holdingsAfter waits on, and what holdings reads its listing as of. */
@@ -1854,7 +1904,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * keeps (keepParentLater), all runsc reads of a parent image; whole otherwise. Its save bounded while its sandbox loads, as one asked at
    * `askedAt`, where given (boundWhileLoading).
    */
-  const take = (request: CheckpointRequest, askedAt: number | null): Effect.Effect<Manifest, RunscError | ReleaseNotInstalled | ContainerElsewhere | S3Error | CacheError | SnapshotCorrupt | CommitOverdue> =>
+  const take = (request: CheckpointRequest, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | ContainerElsewhere | S3Error | CacheError | SnapshotCorrupt | CommitOverdue> =>
     Effect.gen(function*() {
       const { environment, workspace, containerId, podTemplate } = request;
       const running = yield* ofPod(containerId, request.namespace, request.pod);
@@ -1929,7 +1979,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * run (loadWaitWatchdogMs), which loadWaitOf ends before the latest a revocation comes: a
    * watchdog, should runsc not defer it.
    */
-  const commit = (request: CheckpointRequest, snapshot: string, takenAt: number, staged: string, parent: ParentImage | null, container: RunningContainer, askedAt: number | null): Effect.Effect<Manifest, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue> =>
+  const commit = (request: CheckpointRequest, snapshot: string, takenAt: number, staged: string, parent: ParentImage | null, container: RunningContainer, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue> =>
     Effect.gen(function*() {
       const { environment, workspace, containerId, hook, podTemplate, live } = request;
       const { release } = container;
@@ -1960,9 +2010,18 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         live: live !== undefined,
         ...(waits === null ? {} : { loadWaitSeconds: waits }),
         ...(summaryFile === null ? {} : { summaryFile }),
-      });
+      }).pipe(
+        Effect.as(false),
+        // A copy-on-write release aborted (abortRelease): its image written, its sandbox running on, which it is committed as
+        // a live save's of; or its image written, but its sandbox stopped all the same, a release's. One whose image failed
+        // fails, its sandbox running on (ReleaseAborted).
+        Effect.catchIf(
+          (error) => error._tag === "RunscError" && (error.exitCode === ABORTED_RELEASE_STATUSES.imageWritten || error.exitCode === ABORTED_RELEASE_STATUSES.stopped),
+          (error) => Effect.succeed(error._tag === "RunscError" && error.exitCode === ABORTED_RELEASE_STATUSES.imageWritten),
+        ),
+      );
       const watchdogMs = waits === null ? 0 : loadWait.watchdogMs ?? loadWaitWatchdogMs(waits);
-      const [pauseMs] = yield* timed(askedAt === null ? saved : boundWhileLoading(request, release, askedAt, saved, watchdogMs)).pipe(
+      const [pauseMs, aborted] = yield* timed(askedAt === null ? saved : boundWhileLoading(request, release, askedAt, saved, watchdogMs)).pipe(
         Effect.tap(([took]) => Effect.annotateCurrentSpan({ "alasio.snapshot.pause_ms": took })),
         step("alasio.node_agent.checkpoint.runsc", request),
       );
@@ -2048,7 +2107,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         pauseMs,
         uploadMs,
         durability: "store",
-        ...(caught === undefined ? {} : live !== undefined ? { live: caught } : { caught }),
+        ...(caught === undefined ? {} : live !== undefined || aborted ? { live: caught } : { caught }),
       };
       // Committed: in the cache, then in the bucket, its manifest and its commit, which make it durable; in one pass, the
       // two written at once, the one waiting on the other no more.
@@ -2060,7 +2119,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         yield* onePassSaves ? Effect.all([named, committed], { concurrency: 2, discard: true }) : named.pipe(Effect.andThen(committed));
       }).pipe(step("alasio.node_agent.checkpoint.commit", request));
       if (onePassSaves) yield* checkLater(manifest, referred);
-      return manifest;
+      return { manifest, aborted };
     }).pipe(
       Effect.onError(() => cache.unstage(request.environment, request.workspace, snapshot).pipe(Effect.ignore)),
       // Its summary, once read, or where it failed, as nothing reads it after.
@@ -2378,14 +2437,20 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     return watching.pipe(Effect.forkScoped, Effect.andThen(saving), Effect.scoped);
   };
 
-  const checkpoint = (request: CheckpointRequest): Effect.Effect<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred> => {
+  const checkpoint = (request: CheckpointRequest): Effect.Effect<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred | ReleaseAborted> => {
     /** How the checkpoint fails for `error`, saying `reason`: unsaveable where runsc says its sandbox is, as it will of every checkpoint after. */
     const failed = (error: { readonly message: string }, reason: string) =>
       error.message.includes(PAGES_UNREAD)
         ? new SandboxUnsaveable({ environment: request.environment, workspace: request.workspace, reason })
         : new CheckpointFailed({ environment: request.environment, workspace: request.workspace, reason });
-    /** Whether `error` says runsc deferred the save, its wait for pages still loading expired (LOAD_WAIT_EXPIRED): what it wrote is unstaged, and the sandbox runs on. */
-    const deferredBy = (error: { readonly message: string }) => error.message.includes(LOAD_WAIT_EXPIRED);
+    /**
+     * Whether `error` says runsc deferred the save, its wait for pages still loading expired (LOAD_WAIT_EXPIRED), or its
+     * copy-on-write staging and reserve full (COW_STAGING_FULL): what it wrote is unstaged, and the sandbox runs on, its
+     * writes since its base still tracked, for the next save.
+     */
+    const deferredBy = (error: { readonly message: string }) => error.message.includes(LOAD_WAIT_EXPIRED) || error.message.includes(COW_STAGING_FULL);
+    /** Whether `error` says a copy-on-write release was aborted, then failed, its sandbox running on (ABORTED_RELEASE_STATUSES). */
+    const abortedThenFailed = (error: { readonly _tag: string }) => error._tag === "RunscError" && (error as RunscError).exitCode === ABORTED_RELEASE_STATUSES.imageFailed;
     const deferredSave = (error: { readonly message: string }) => new SaveDeferred({ environment: request.environment, workspace: request.workspace, reason: error.message });
     const moved = "as the workspace has moved on since it was taken";
     const taken = (askedAt: number | null) =>
@@ -2409,9 +2474,23 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         })),
         Effect.mapError((error) => failed(error, `${error.message}; its snapshot is kept, as no sandbox of the container was reached`)),
         Effect.andThen(taken(askedAt).pipe(
-          Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred> =>
+          // Aborted as it saved, its image written: committed as a live save's, the base its sandbox's next save builds on, as
+          // its sandbox runs on, all of its memory read now.
+          Effect.flatMap(({ manifest, aborted }) =>
+            aborted
+              ? Effect.sync(() => {
+                checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": "ReleaseAborted" });
+                bases.set(request.containerId, manifest);
+                reads.revoke(prefixOf(request));
+              }).pipe(Effect.andThen(Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: manifest.snapshot, reason: "its image was written" }))))
+              : Effect.succeed(manifest)
+          ),
+          Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred | ReleaseAborted> =>
+            error._tag === "ReleaseAborted" ? Effect.fail(error)
+            // Aborted, then failed, what it wrote unstaged, its sandbox running on: its snapshot is kept as it was.
+            : abortedThenFailed(error) ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: error.message }))
             // Deferred, what it wrote unstaged, its sandbox running on, its restore reading on: its snapshot is the one it builds on still.
-            deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : forgetNow(request).pipe(
+            : deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : forgetNow(request).pipe(
               Effect.matchEffect({
                 onSuccess: () => Effect.fail(failed(error, `${error.message}; its snapshot is forgotten, ${moved}`)),
                 onFailure: (forgetting) => Effect.fail(failed(error, `${error.message}; forgetting its snapshot, ${moved}, failed too: ${forgetting.message}`)),
@@ -2419,17 +2498,23 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
             )
           ),
           Effect.onInterrupt(() => forgetNow(request).pipe(Effect.ignore)),
-          // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, which runs on.
-          Effect.onExit((exit) =>
-            Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), (error) => error._tag === "SaveDeferred") ? Effect.void : Effect.sync(() => {
+          // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, nor one whose release was
+          // aborted, which runs on: one whose image then failed builds its next save on none, as what runsc tracked of its
+          // writes went with the save.
+          Effect.onExit((exit) => {
+            const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+            if (error?._tag === "SaveDeferred") return Effect.void;
+            if (error?._tag === "ReleaseAborted") return error.snapshot === undefined ? Effect.sync(() => void bases.delete(request.containerId)) : Effect.void;
+            return Effect.sync(() => {
               bases.delete(request.containerId);
               reads.revoke(prefixOf(request));
               deferredSince.delete(prefixOf(request));
-            })
-          ),
+            });
+          }),
         )),
       )
       : taken(null).pipe(
+        Effect.map(({ manifest }) => manifest),
         // The sandbox runs on from the image it was saved to, which its next checkpoint saves what
         // changed since, all of its memory read now: its restore reads the bucket no more.
         Effect.tap((manifest) => Effect.sync(() => {
@@ -3590,6 +3675,14 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
 
   return {
     checkpoint: (request) => checkpoint(request).pipe(withLogScope("node-agent")),
+
+    abortRelease: ({ namespace, pod, containerId }) =>
+      ofPod(containerId, namespace, pod).pipe(
+        Effect.flatMap(({ release }) => runsc.abortRelease(release, containerId)),
+        Effect.tap((asked) => (asked ? Effect.logInfo(`asked runsc to abort the release of ${namespace}/${pod}, as a bind of its session runs`) : Effect.void)),
+        withAlasioSpan("alasio.node_agent.abort_release", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } }),
+        withLogScope("node-agent"),
+      ),
     prepare: (ref) => prepare(ref).pipe(withLogScope("node-agent")),
     current,
     copy: (from, to) => copy(from, to).pipe(withLogScope("node-agent")),

@@ -72,6 +72,7 @@ import { COMMAND_TIMEOUT_MS } from "../src/node-agent/juicefs.ts";
 import { type HostCommands, type HostRun, makeHostCommands, NODE_PATH } from "../src/node-agent/host.ts";
 import { egressGap, listedEgressGap, type PodAddress } from "../src/node-agent/kube-router.ts";
 import type { NodeMemory } from "../src/node-agent/memory.ts";
+import { gvisorHandler } from "../src/node-agent/names.ts";
 import { type CheckpointOptions, FAIL_LOAD_TIMEOUT_MS, KILL_TIMEOUT_MS, makeRunsc, type ReleaseNotInstalled, type Runsc, RunscError, runscFlags, SandboxGone } from "../src/node-agent/runsc.ts";
 import { makeS3Bucket, type S3Options, sigV4Authorization } from "../src/node-agent/s3.ts";
 import { makeStoreProxy, type StoreProxy } from "../src/node-agent/store-proxy.ts";
@@ -2499,6 +2500,92 @@ test("a checkpoint taken live leaves its sandbox running, records what bayma sai
       assert.deepEqual(yield* here.agent.current(workspace), whole);
       assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
       assert.equal((yield* here.agent.checkpoint(live("fs-abc"))).layers.length, 1);
+    })
+  ));
+
+/** Makes `release`'s runsc options, on the node whose releases are `releases`, take copy-on-write checkpoints, as an installation that asks for them does. */
+const copyOnWrite = (releases: { readonly containerdDir: string }, release = RELEASE) =>
+  writeFileSync(join(releases.containerdDir, `${gvisorHandler(release)}.toml`), 'restore_direct = true\n\n[runsc_config]\n  systemd-cgroup = "true"\n  cow = "on"\n');
+
+test("a copy-on-write release aborted for a bind of its session as it saves runs on: its image written, committed as a live save's, the base of its next; or failed, its snapshot kept as it was, its next whole; or, its sandbox stopped all the same, a release's", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      const stateDir = stateDirIn(volume);
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1");
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      const dir = here.releases.dirOf(RELEASE);
+      const asked = { namespace: SESSIONS, pod: POD, containerId: CONTAINER };
+      // Not copy-on-write: no release of it can be aborted, and runsc is not asked.
+      assert.equal(yield* here.agent.abortRelease(asked), false);
+      assert.ok(!here.releases.calls(RELEASE).some((args) => args.includes("--abort-release")));
+      copyOnWrite(here.releases);
+      // None under way: runsc says so.
+      assert.match(failure(yield* Effect.exit(here.agent.abortRelease(asked))), /no copy-on-write release of .* is under way/u);
+      const before = yield* here.agent.checkpoint(live("fs-abc"));
+
+      /** A release of the workspace, aborted once its save is under way, runsc exiting with `status`. */
+      const aborted = (status: number) =>
+        Effect.gen(function*() {
+          writeFileSync(join(dir, "aborted-status"), String(status));
+          writeFileSync(join(dir, "hold-checkpoint"), "");
+          const releasing = yield* Effect.forkChild(Effect.exit(here.agent.checkpoint({ ...request("fs-abc"), stateDir: STATE_DIR })));
+          while (!existsSync(join(dir, "releasing"))) yield* Effect.sleep(20);
+          assert.equal(yield* here.agent.abortRelease(asked), true);
+          const ended = yield* Fiber.join(releasing);
+          rmSync(join(dir, "hold-checkpoint"), { force: true });
+          return ended;
+        });
+
+      // Its image written: committed as a live save's, of what bayma caught, the current snapshot, the base of its next.
+      const written = yield* aborted(3);
+      assert.match(failure(written), /^the release of main\/fs-abc was aborted, and its sandbox runs on: its image committed as the snapshot \S+, as a live save's$/u);
+      const current = yield* here.agent.current(workspace);
+      assert.ok(current !== null && current.snapshot !== before.snapshot);
+      assert.deepEqual([current.live, current.caught], [{ stateDir: STATE_DIR, ...CAUGHT }, undefined]);
+      const next = yield* here.agent.checkpoint(live("fs-abc"));
+      assert.deepEqual(next.layers.slice(1), current.layers);
+
+      // Its image failed: its snapshot kept as it was, nothing of it staged left, its next whole.
+      const failed = yield* aborted(4);
+      assert.match(failure(failed), /^the release of main\/fs-abc was aborted, and its sandbox runs on: its image failed \(.*copy-on-write staging and its reserve are full.*\), its snapshot kept as it was$/u);
+      assert.deepEqual(yield* here.agent.current(workspace), next);
+      assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
+      assert.equal((yield* here.agent.checkpoint(live("fs-abc"))).layers.length, 1);
+
+      // Its sandbox stopped all the same, as runsc could not return it to its CPU limit: a release's snapshot.
+      const stopped = yield* aborted(5);
+      assert.ok(Exit.isSuccess(stopped));
+      assert.deepEqual([stopped.value.caught, stopped.value.live], [{ stateDir: STATE_DIR, ...CAUGHT }, undefined]);
+      assert.deepEqual(yield* here.agent.current(workspace), stopped.value);
+    })
+  ));
+
+test("a live copy-on-write save that finds its staging full is deferred: what it wrote unstaged, its snapshot kept, its sandbox running on, and its next a delta of the same base, its writes since still tracked", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      mkdirSync(stateDirIn(volume), { recursive: true });
+      writeFileSync(join(stateDirIn(volume), "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1");
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      copyOnWrite(here.releases);
+      const first = yield* here.agent.checkpoint(live("fs-abc"));
+      const dir = here.releases.dirOf(RELEASE);
+      writeFileSync(join(dir, "fail-checkpoint"), "checkpoint failed: a write waited 10ms for captured pages to be written: copy-on-write staging and its reserve are full");
+      const deferred = yield* Effect.exit(here.agent.checkpoint(live("fs-abc")));
+      rmSync(join(dir, "fail-checkpoint"));
+      assert.match(failure(deferred), /^the save of main\/fs-abc is deferred, a write of its sandbox finding its copy-on-write staging full, its store lagging its writes: .*; its snapshot is kept, and its sandbox runs on$/u);
+      assert.deepEqual(yield* here.agent.current(workspace), first);
+      assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
+      const next = yield* here.agent.checkpoint(live("fs-abc"));
+      assert.deepEqual(next.layers.slice(1), first.layers);
     })
   ));
 

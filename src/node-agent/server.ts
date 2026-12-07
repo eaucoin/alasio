@@ -205,6 +205,7 @@ import {
   PrepareRequest,
   ResumeRequest,
   type SandboxUnsaveable,
+  type ReleaseAborted,
   type SaveDeferred,
   WorkspaceRef,
 } from "./agent.ts";
@@ -313,6 +314,9 @@ const DetachRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Sch
 /** What `POST /sync` is given. */
 const SyncRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
 /** What `POST /stop` is given. */
+/** A bind's ask that the release under way of a pod's container be aborted (NodeAgent abortRelease). */
+const AbortReleaseRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
+
 const StopRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString, hook: Schema.Array(Schema.String.check(Schema.isPattern(/^\S+$/u))).check(Schema.isMinLength(1)) });
 
 /** The least a test's look interval may be (LOADING_SAVE_TEST_TIMINGS_VARIABLE pollMs): one look of the proxy's restores every 100 ms at the most. */
@@ -346,6 +350,8 @@ const STATUS: Readonly<Record<string, number>> = {
   SandboxUnsaveable: 410,
   LiveSaveDeferred: 425,
   SaveDeferred: 503,
+  // A release a bind of its session aborted: its sandbox runs on (../gateway/snapshots.ts ABORTED_STATUS).
+  ReleaseAborted: 424,
   JuicefsError: 503,
   StandbyImageRefused: 403,
   StandbyUnavailable: 409,
@@ -462,6 +468,7 @@ export const requestKind = (method: string, url: string): RequestKind => {
   if (method === "POST" && ["/copies", "/collect", "/standby/restore", "/workspaces/clones"].includes(url)) return changes(CHANGE_BOUNDS.operation);
   if (method === "POST" && url === "/sync") return changes(CHANGE_BOUNDS.sync);
   if (method === "POST" && url === "/stop") return changes(CHANGE_BOUNDS.stop);
+  if (method === "POST" && url === "/releases/abort") return changes(CHANGE_BOUNDS.stop);
   if (method === "POST" && url === "/workspaces") return changes(CHANGE_BOUNDS.quota);
   if (method === "DELETE" && WORKSPACE.test(url)) return changes(CHANGE_BOUNDS.quota);
   if (method === "POST" && url === "/attach") return changes(CHANGE_BOUNDS.attach);
@@ -488,7 +495,7 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   stopWaitMs = HTTP_STOP_WAIT_MS,
 }: NodeAgentServerOptions): Effect.fn.Return<{ readonly port: number }, HttpServerError.ServeError, Scope.Scope> {
   const scope = yield* Effect.scope;
-  const checkpoints = yield* makeOperations<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred>(scope, failureOf);
+  const checkpoints = yield* makeOperations<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred | ReleaseAborted>(scope, failureOf);
   const prepares = yield* makeOperations<Prepared, PrepareError>(scope, failureOf);
   const started = answer(202, { state: "running" });
   /** Done as the agent's API stops, before it waits for the requests under way to end: those held for a change (`GET /holdings`) are refused at once. */
@@ -633,6 +640,9 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
     if (method === "GET" && url === "/attachments") return workspaces.attachments.pipe(Effect.map((attachments) => answer(200, { attachments })));
     if (method === "POST" && url === "/sync") {
       return body(SyncRequest).pipe(Effect.flatMap(workspaces.sync), Effect.as(HttpServerResponse.empty({ status: 204 })));
+    }
+    if (method === "POST" && url === "/releases/abort") {
+      return body(AbortReleaseRequest).pipe(Effect.flatMap(agent.abortRelease), Effect.map((asked) => answer(200, { asked })));
     }
     if (method === "POST" && url === "/stop") {
       return body(StopRequest).pipe(Effect.flatMap(workspaces.stop), Effect.as(HttpServerResponse.empty({ status: 204 })));
