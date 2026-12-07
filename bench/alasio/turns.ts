@@ -16,7 +16,9 @@
  *
  * Both of the wait's moments are the gateway's, on its own clock (./spans.ts turnWait): the arrival
  * at its front of the turn's first request for the session, and the hand-over to its proxy of the
- * exec's request. The added latency is that wait less the same of the run's T0 turn, the session
+ * exec's request. Where the job says (BENCH_PROMOTE), alasio promotes the chat's session as each
+ * message comes, as an installation that freezes and promotes sessions does, and a turn's spans are kept from its message said, its
+ * promote's among them. The added latency is that wait less the same of the run's T0 turn, the session
  * running.
  */
 import { execFile } from "node:child_process";
@@ -46,6 +48,8 @@ function tiersOf(said: string): readonly Tier[] {
 }
 /** How long the harness's model takes to its first tool call, from its turn's start, T_llm: 3 s, the quickest twentieth of the box's turns' (BENCH_T_LLM_MS where the job says another). */
 const T_LLM_MS = Number(process.env["BENCH_T_LLM_MS"] ?? 3000);
+/** Whether alasio is installed promoting the chat's session as each of its messages comes (BENCH_PROMOTE, ../../test/e2e/harness.ts). */
+const PROMOTING = process.env["BENCH_PROMOTE"] === "true";
 /** How long a replayed turn may take to its answer. */
 const TURN_BOUND_MS = 600_000;
 
@@ -168,7 +172,9 @@ export async function replayTurns(fixture: string, sizeMib: number, run: number,
         details: { workspace, readied, trace_id: traceId, span_id: spanId, said_wall_ms: saidAt, ...(waited === null ? {} : { first_ns: String(waited.firstNs), forwarded_ns: String(waited.forwardedNs) }) },
       };
       results.push(result);
-      if (waited !== null) windows.push({ result, fromMs: Number(waited.firstNs) / 1e6, toMs: Number(waited.forwardedNs) / 1e6 });
+      // From the message said, where its chat's sessions are promoted, so the spans kept hold the promote its message asked, before
+      // the turn's first request; else from that request.
+      if (waited !== null) windows.push({ result, fromMs: PROMOTING ? saidAt : Number(waited.firstNs) / 1e6, toMs: Number(waited.forwardedNs) / 1e6 });
     }
     const { spans } = await awaitSpans([workspace], started, Date.now() + 60_000, []);
     for (const { result, fromMs, toMs } of windows) emitSpans(result, fromMs, toMs, spans);

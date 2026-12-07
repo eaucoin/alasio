@@ -833,6 +833,9 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // (BENCH_FREEZE), as its control of the measure installs alasio as the replay of frozen sessions does: by its harness alone, as
       // its releases are, never by the gateway within the run.
       ...(SHARD === "bench" && (/\bT1\b/u.test(process.env["BENCH_TIERS"] ?? "") || process.env["BENCH_FREEZE"] === "true") ? { freeze: true } : {}),
+      // Promoted as their chat's messages come, where the benchmark's job says (BENCH_PROMOTE), as an installation that freezes and
+      // promotes sessions does.
+      ...(SHARD === "bench" && process.env["BENCH_PROMOTE"] === "true" ? { promote: true } : {}),
     },
     // Three, where the run proves the log a quorum: each node's access applier writes the
     // credentials through whichever is KRaft's active controller, and its node is ready.
