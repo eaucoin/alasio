@@ -19,7 +19,8 @@ import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1DaemonSet, 
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
-import { folderTemplateChanged, releaseFolders } from "../src/folders.ts";
+import { FOLDER_RELEASE_WITHIN_MS, folderTemplateChanged, releaseFolders } from "../src/folders.ts";
+import { FOLDER_GONE_MS, folderPodSpec } from "../../src/gateway/names.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
@@ -722,8 +723,8 @@ test("letting the folder instances go waits on a gateway that takes a call and n
     kube.forwarded.set("alasio-sandbox-gateway-0:8080", (front.address() as AddressInfo).port);
   };
   for (const [listing, said] of [
-    [true, "c1's folder instance under claude was not let go before the workloads were applied, and holds its old template's request until it is: the sandbox gateway did not answer within 0.5s"],
-    [false, "the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: it did not answer within 0.5s"],
+    [true, "c1's folder instance under claude was not confirmed let go before the workloads were applied, and may hold its old template's request until it is: the sandbox gateway did not answer within 0.5s"],
+    [false, "the folder instances were not confirmed let go before the workloads were applied, as the sandbox gateway did not list them: it did not answer within 0.5s"],
   ] as const) {
     await wedged(listing);
     const began = Date.now();
@@ -731,6 +732,9 @@ test("letting the folder instances go waits on a gateway that takes a call and n
     assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
     assert.ok(progress.includes(said), progress.slice(-5).join("\n"));
   }
+  // Of the gateway's real bound, as long as a folder instance's pod is given to stop, its REPL sessions dumped, and its release waits past it.
+  const grace = (folderPodSpec({ containers: [] }, "", "").terminationGracePeriodSeconds ?? 0) * 1000;
+  assert.ok(grace >= 600_000 && FOLDER_RELEASE_WITHIN_MS > FOLDER_GONE_MS && FOLDER_GONE_MS > grace, `${FOLDER_RELEASE_WITHIN_MS} ms against a grace of ${grace} ms`);
   // What runs before the workloads that never ends holds the apply its timeout's worth alone, the workloads applied after it.
   const changes = kube.changes.length;
   await run(applyInstallation(objectsOf(), WAIT, { beforeWorkloads: Effect.never }));

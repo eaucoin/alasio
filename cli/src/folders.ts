@@ -10,8 +10,7 @@ import type { KubernetesObject, V1ConfigMap } from "@kubernetes/client-node";
 import { Duration, Effect, Schema } from "effect";
 
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
-import { STOP_GRACE_SECONDS } from "../../src/binder/names.ts";
-import { folderKey } from "../../src/gateway/names.ts";
+import { folderKey, folderPodSpec } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
 import type { KubeApi, KubeApiError } from "./kube/api.ts";
@@ -104,10 +103,10 @@ export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readon
   Effect.gen(function*() {
     const within = Duration.millis(withinMs);
     const listing = yield* folderInstances.pipe(Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed<FolderListing>({ unread: `it did not answer within ${withinMs / 1000}s` }) }));
-    if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
+    if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not confirmed let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
     for (const { key, conversation, harness, pod } of listing.listed) {
       if (pod === null) continue;
-      const failed = (why: string) => Effect.logWarning(`${conversation}'s folder instance under ${harness} was not let go before the workloads were applied, and holds its old template's request until it is: ${why}`);
+      const failed = (why: string) => Effect.logWarning(`${conversation}'s folder instance under ${harness} was not confirmed let go before the workloads were applied, and may hold its old template's request until it is: ${why}`);
       yield* asMain(key, "POST", "/release").pipe(
         Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed({ status: 0, text: `the sandbox gateway did not answer within ${withinMs / 1000}s` }) }),
         Effect.flatMap(({ status, text }) =>
@@ -120,8 +119,13 @@ export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readon
     }
   });
 
-/** How long the gateway is given to answer a call of releaseFolders: a folder instance's bayma's stop, which a release waits for (STOP_GRACE_SECONDS), and a minute more for its save. */
-export const FOLDER_RELEASE_WITHIN_MS = (STOP_GRACE_SECONDS + 60) * 1000;
+/**
+ * How long the gateway is given to answer a call of releaseFolders: as long as a release waits for
+ * the folder instance's pod to be gone, its termination grace, as the gateway makes its pod
+ * (folderPodSpec), in which its bayma dumps its REPL sessions, and the minute the release waits
+ * past it; and a minute more for the call's own way.
+ */
+export const FOLDER_RELEASE_WITHIN_MS = ((folderPodSpec({ containers: [] }, "", "").terminationGracePeriodSeconds ?? 0) + 2 * 60) * 1000;
 
 /**
  * Lets the folder instances of `conversation` go, each harness's, saved whole as each stops,
