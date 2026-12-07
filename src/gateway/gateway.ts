@@ -186,10 +186,9 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     ));
     // The cluster's nodes admitted to the bundled store, which restores read from the nodes' networks, where they do (./store-admission.ts).
     if (config.storeFromNodes) yield* Effect.forkScoped(keepNodesAdmitted(yield* KubeClient, config.storeFromNodes.namespace, config.storeFromNodes.name, config.storeFromNodes.storeLabels));
-    // The folder instances', as often: each idle one released, and each whose bayma ended; and, as it starts, each bound of
-    // another template than its own, as one the gateway before it bound as an upgrade rolled it.
+    // The folder instances', as often: each idle one released, one of another template than its own sooner, and each whose
+    // bayma ended.
     if (folders) {
-      yield* Effect.forkScoped(folders.outdated.pipe(Effect.catch((error) => Effect.logWarning(`looking for folder instances of another template failed: ${error.message}`))));
       yield* Effect.forkScoped(Effect.repeat(
         folders.sweep.pipe(
           Effect.tap((released) => (released.length > 0 ? Effect.logInfo(`released ${released.join(", ")}`) : Effect.void)),
