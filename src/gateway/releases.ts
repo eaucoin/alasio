@@ -15,7 +15,7 @@ export const RELEASES = "alasio.gateway.releases";
 const releases = meter.createCounter(RELEASES, { description: "Bindings released, by pool and why: idle, asked by their caller, lost as their pod went, deleted as their pod was ended by other than the gateway, broken, or oom, as its main process was killed for its memory" });
 
 /** Why a binding was released. */
-export type ReleaseReason = "idle" | "asked" | "lost" | "deleted" | "broken" | "oom";
+export type ReleaseReason = "idle" | "asked" | "lost" | "deleted" | "broken" | "oom" | "outdated";
 
 /** Counts a binding of `pool` released, for `reason`. */
 export const released = (pool: Pool, reason: ReleaseReason): Effect.Effect<void> =>

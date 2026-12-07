@@ -48,6 +48,7 @@ import type { TokenClaims } from "../binder/tokens.ts";
 import { baymaIdleness, IDLE_POLL_MS, makeSweep } from "../binder/sweep.ts";
 import { bindingToken } from "../binder/tokens.ts";
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
+import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
 import { meter } from "../telemetry/index.ts";
 import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret } from "./names.ts";
@@ -120,12 +121,30 @@ export interface Folders {
   readonly sweep: Effect.Effect<readonly string[], KubeApiError>;
   /** Releases, as broken or oom, each folder instance whose bayma ended, as the module says; and counts the keys held. */
   readonly live: Effect.Effect<void, KubeApiError>;
+  /** Releases, saved, each folder instance bound of a template other than the gateway's: their keys. */
+  readonly outdated: Effect.Effect<readonly string[], KubeApiError>;
   /** Every folder instance bound, or whose last bind failed, as the module says. */
   readonly list: Effect.Effect<readonly FolderInstance[], KubeApiError>;
   /** What the front answers of `/folders`, for main's callers alone: `GET /folders`, the list. */
   readonly operate: (claims: TokenClaims, operation: Operation) => Effect.Effect<Answer>;
   /** How many keys are held now, as the last look counted them. */
   readonly failing: () => number;
+}
+
+/**
+ * Whether `pod`, a folder instance's, was made of a template other than `template`: one of its
+ * containers runs another image, or requests or is limited to other memory or CPU, as the
+ * template's of its name, or has none there. Its own args, mounts and volumes, which its bind
+ * gives it, are not read. Pure, for tests.
+ */
+export function madeOfAnotherTemplate(pod: V1Pod, template: V1PodTemplateSpec): boolean {
+  const wanted = new Map((template.spec?.containers ?? []).map((container) => [container.name, container]));
+  const same = (a: Readonly<Record<string, string>> | undefined, b: Readonly<Record<string, string>> | undefined) =>
+    quantityOf(a?.["memory"] ?? "0") === quantityOf(b?.["memory"] ?? "0") && millisOf(a?.["cpu"] ?? "0") === millisOf(b?.["cpu"] ?? "0");
+  return (pod.spec?.containers ?? []).some((container) => {
+    const want = wanted.get(container.name);
+    return !want || want.image !== container.image || !same(want.resources?.requests, container.resources?.requests) || !same(want.resources?.limits, container.resources?.limits);
+  });
 }
 
 /** The gateway's folder instances, as the module says, on the binder and the KubeClient. */
@@ -344,6 +363,28 @@ export const makeFolders = Effect.fnUntraced(function*(
     }
   });
 
+  /**
+   * The folder instances bound of a template other than this gateway's, as the gateway before
+   * it made one, during an upgrade, of the template before: each released, saved, as its caller's
+   * restart releases it, in the background, so the next message makes it anew of this template,
+   * not holding the old one's request meanwhile. Their keys. Asked once, as the gateway starts.
+   */
+  const outdated: Effect.Effect<readonly string[], KubeApiError> = Effect.gen(function*() {
+    const keys: string[] = [];
+    for (const lease of yield* Effect.provideService(heldLeases(pool), KubeClient, kube)) {
+      const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
+      const pod = (yield* kube.read("v1", "Pod", namespace, lease.spec?.holderIdentity ?? "")) as V1Pod | null;
+      if (!pod || pod.metadata?.deletionTimestamp !== undefined || !madeOfAnotherTemplate(pod, template)) continue;
+      keys.push(key);
+      yield* Effect.logInfo(`${key}'s folder instance ${pod.metadata?.name} is of a template other than this gateway's: it is released, saved, the next message making it anew`);
+      yield* Effect.forkDetach(binder.release(pool, key, { before: ({ pod: name }) => removed(name) }, pod.metadata?.name ?? "").pipe(
+        Effect.tap((done) => (done === "released" ? released(pool, "outdated") : Effect.void)),
+        Effect.catch((error) => Effect.logWarning(`releasing ${key}, of another template, failed: ${error.message}`)),
+      ));
+    }
+    return keys;
+  });
+
   /** The folder instance `key`'s parts, as its key names them. */
   const named = (key: string) => folderOfKey(key) ?? { harness: "", conversation: "" };
 
@@ -413,5 +454,5 @@ export const makeFolders = Effect.fnUntraced(function*(
     held = leases.filter((lease) => recent(lease, now).length >= FOLDER_FAILURES).length;
   });
 
-  return { pool, place, sweep, live: Effect.andThen(live, countHeld), list, operate, failing: () => held };
+  return { pool, place, sweep, live: Effect.andThen(live, countHeld), outdated, list, operate, failing: () => held };
 });

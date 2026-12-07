@@ -13,7 +13,7 @@ import { Binder } from "../src/binder/binder.ts";
 import { readLease } from "../src/binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
-import { makeFolders } from "../src/gateway/folders.ts";
+import { madeOfAnotherTemplate, makeFolders } from "../src/gateway/folders.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
 import { FOLDER_POOL, FOLDER_STOP_SECONDS, folderKey, folderTokenSecret } from "../src/gateway/names.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
@@ -63,16 +63,17 @@ async function foldersOf(
   releaseAfterMs = 60_000,
   startMs = 10_000,
   pullMs = 3_000,
-  { refusingSecretPatches = false, binderWaitMs = 10_000, template = TEMPLATE }: { refusingSecretPatches?: boolean; binderWaitMs?: number; template?: typeof TEMPLATE } = {},
+  { refusingSecretPatches = false, binderWaitMs = 10_000, template = TEMPLATE, of }: { refusingSecretPatches?: boolean; binderWaitMs?: number; template?: typeof TEMPLATE; of?: string } = {},
 ) {
-  const namespace = `folders-${(namespaces += 1)}`;
+  // The namespace of another gateway's folder instances, as a gateway rolled in its place finds them, or one of its own.
+  const namespace = of ?? `folders-${(namespaces += 1)}`;
   const kubeLayer = Layer.effect(KubeClient, Effect.map(KubeClient, (kube) =>
     KubeClient.of({
       ...kube,
       patch: (apiVersion, kind, ...rest) => (refusingSecretPatches && kind === "Secret" ? Effect.fail(new KubeApiError({ status: 500, cause: "refused" })) : kube.patch(apiVersion, kind, ...rest)),
     })
   )).pipe(Layer.provide(Layer.fresh(KubeClient.layer)));
-  await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace } })));
+  if (of === undefined) await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace } })));
   return Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const folders = yield* makeFolders({ namespace, template, stateRoot: "/home/operator/.alasio/bayma", releaseAfterMs, main: "main", podPort: port, bindingKey, idlePollMs: 50, startMs, pullMs }, binder);
@@ -469,6 +470,39 @@ test("a folder instance's pod requests its template's memory, its next pod the s
     const placement = await Effect.runPromise(of.folders.place(key, { environment: "main" }));
     assert.equal(await Effect.runPromise(of.binder.release(placement.pool, key, placement.release)), "released");
     assert.deepEqual(requested(await bound(of, key)), { requests: { memory: "2240Mi" }, limits: { memory: "4Gi" } });
+  } finally {
+    stand.close();
+  }
+});
+
+test("a gateway that starts of another folder template than the gateway before it releases, saved, each folder instance bound of that one, which the next message makes anew of its own; none of its own", async () => {
+  const stand = await bayma();
+  try {
+    const sized = (memory: string) => ({ ...TEMPLATE, spec: { ...TEMPLATE.spec, containers: TEMPLATE.spec.containers.map((container) => ({ ...container, resources: { requests: { memory }, limits: { memory: "4Gi" } } })) } });
+    // Bound by the gateway before, of its template, as a message came while the upgrade rolled it.
+    const before = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sized("4Gi") });
+    const old = folderKey("claude", "telegram:old");
+    const oldPod = await bound(before, old);
+    // The gateway after, of this release's template, binding one of its own.
+    const after = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sized("2240Mi"), of: before.namespace });
+    const current = folderKey("claude", "telegram:current");
+    const currentPod = await bound(after, current);
+    const pool = { name: FOLDER_POOL, namespace: before.namespace };
+    const counted = await added(RELEASES, async () => {
+      assert.deepEqual(await Effect.runPromise(Effect.provide(after.folders.outdated, Layer.fresh(KubeClient.layer))), [old]);
+      for (const deadline = Date.now() + 10_000; (await run(readLease(pool, old))) !== null; await new Promise((resolve) => setTimeout(resolve, 100))) {
+        assert.ok(Date.now() < deadline, "the folder instance of the template before was not released");
+      }
+    });
+    assert.equal(await run(withKube((kube) => kube.read("v1", "Pod", before.namespace, oldPod.metadata?.name ?? ""))), null);
+    assert.deepEqual(counted, { [`alasio.binder.pool=${FOLDER_POOL},k8s.namespace.name=${before.namespace},alasio.gateway.release.reason=outdated`]: 1 });
+    // Its own kept, bound.
+    assert.notEqual(await run(readLease(pool, current)), null);
+    assert.notEqual(await run(withKube((kube) => kube.read("v1", "Pod", before.namespace, currentPod.metadata?.name ?? ""))), null);
+    // Of the same template, a pod is not of another, however the API server gave its resources back.
+    assert.equal(madeOfAnotherTemplate(currentPod, sized("2240Mi")), false);
+    assert.equal(madeOfAnotherTemplate(currentPod, sized("2Gi")), true);
+    assert.equal(madeOfAnotherTemplate(currentPod, { ...sized("2240Mi"), spec: { ...sized("2240Mi").spec, containers: sized("2240Mi").spec.containers.map((container) => ({ ...container, image: "bayma:newer" })) } }), true);
   } finally {
     stand.close();
   }
