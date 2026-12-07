@@ -31,7 +31,7 @@
  * that says it (WAITS_FOR_ROOM_REASON), which `alasio status` shows. What it frees is logged,
  * and given the pod as an event too (FREED_ROOM_REASON).
  */
-import type { CoreV1Event, V1Node, V1NodeSelectorTerm, V1Pod, V1PersistentVolume, V1PersistentVolumeClaim, V1Taint, V1Toleration } from "@kubernetes/client-node";
+import type { CoreV1Event, V1Node, V1Pod, V1PersistentVolume, V1PersistentVolumeClaim } from "@kubernetes/client-node";
 import { Effect } from "effect";
 
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, type Pool, POOL_LABEL } from "../binder/names.ts";
@@ -39,8 +39,11 @@ import { BUSY_LABEL } from "../kube/busy-label.ts";
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { STANDBY_LABEL } from "../kube/sandbox-shape.ts";
+import { barred, matchesAny, takes } from "../kube/schedulable.ts";
 import { withLogScope } from "../shared/log.ts";
 import { FREED_ROOM_REASON, MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "./names.ts";
+
+export { takes } from "../kube/schedulable.ts";
 
 /** How often the platform's pods waiting for room are looked at. */
 export const ROOM_MS = 10_000;
@@ -85,63 +88,7 @@ const describe = ({ cpu, memory }: Resources): string =>
 
 const nameOf = (pod: V1Pod): string => `${pod.metadata?.namespace}/${pod.metadata?.name}`;
 
-/** Whether `node` matches `term`: each of its expressions, of the node's labels, and each of its fields, of its name. */
-function matchesTerm(node: V1Node, { matchExpressions = [], matchFields = [] }: V1NodeSelectorTerm): boolean {
-  const labels = node.metadata?.labels ?? {};
-  const fields: Readonly<Record<string, string>> = { "metadata.name": node.metadata?.name ?? "" };
-  const matches = (of: Readonly<Record<string, string>>) => ({ key, operator, values = [] }: { key: string; operator: string; values?: string[] }) => {
-    const value = of[key];
-    switch (operator) {
-      case "In":
-        return value !== undefined && values.includes(value);
-      case "NotIn":
-        return value === undefined || !values.includes(value);
-      case "Exists":
-        return value !== undefined;
-      case "DoesNotExist":
-        return value === undefined;
-      case "Gt":
-        return value !== undefined && Number(value) > Number(values[0]);
-      case "Lt":
-        return value !== undefined && Number(value) < Number(values[0]);
-      default:
-        return false;
-    }
-  };
-  return matchExpressions.every(matches(labels)) && matchFields.every(matches(fields));
-}
 
-/** Whether `node` matches any of `terms`, as a node affinity's required terms are read. */
-const matchesAny = (node: V1Node, terms: readonly V1NodeSelectorTerm[]): boolean => terms.some((term) => matchesTerm(node, term));
-
-/** Whether `tolerations` tolerate `taint`. */
-const tolerated = (tolerations: readonly V1Toleration[], taint: V1Taint): boolean =>
-  tolerations.some(({ key, operator, value, effect }) =>
-    (effect === undefined || effect === "" || effect === taint.effect) &&
-    (operator === "Exists" ? key === undefined || key === "" || key === taint.key : key === taint.key && (value ?? "") === (taint.value ?? ""))
-  );
-
-/** What a taint is, for a log: `key=value:Effect`. */
-const describeTaint = ({ key, value, effect }: V1Taint): string => `${key}${value ? `=${value}` : ""}:${effect}`;
-
-/**
- * Why `pod` may not be scheduled onto `node` as the node is, for a log: cordoned, not Ready, not
- * of its node selector or its required node affinity, or of a taint it does not tolerate; null
- * where it may.
- */
-function barred(node: V1Node, pod: V1Pod): string | null {
-  if (node.spec?.unschedulable === true) return "which is cordoned";
-  if (node.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return "which is not Ready";
-  const labels = node.metadata?.labels ?? {};
-  if (!Object.entries(pod.spec?.nodeSelector ?? {}).every(([key, value]) => labels[key] === value)) return "which is not of its node selector";
-  const required = pod.spec?.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms;
-  if (required && !matchesAny(node, required)) return "which is not of its node affinity";
-  const untolerated = (node.spec?.taints ?? []).find((taint) => (taint.effect === "NoSchedule" || taint.effect === "NoExecute") && !tolerated(pod.spec?.tolerations ?? [], taint));
-  return untolerated ? `whose taint ${describeTaint(untolerated)} it does not tolerate` : null;
-}
-
-/** Whether `pod` may be scheduled onto `node` as the node is: Ready, not cordoned, of its node selector, its required node affinity, and its taints. */
-export const takes = (node: V1Node, pod: V1Pod): boolean => barred(node, pod) === null;
 
 /** Whether `pod` is ending: deleted, and not yet gone. */
 const ending = (pod: V1Pod): boolean => pod.metadata?.deletionTimestamp !== undefined;

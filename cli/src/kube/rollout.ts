@@ -32,7 +32,7 @@ import type {
 import { Clock, Duration, Effect, Schedule, Schema, Stream } from "effect";
 
 import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
-import { takes } from "../../../src/gateway/room.ts";
+import { takes } from "../../../src/kube/schedulable.ts";
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
 import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
@@ -404,7 +404,7 @@ const unschedulableForRoom = (pod: V1Pod): boolean => {
 };
 
 /**
- * The nodes of `nodes` `pod` may be scheduled onto, as the scheduler reads them (src/gateway/room.ts takes): Ready, not
+ * The nodes of `nodes` `pod` may be scheduled onto, as the scheduler reads them (src/kube/schedulable.ts takes): Ready, not
  * cordoned, of its node selector and required affinity, and of no taint it does not tolerate; each saying what memory it
  * has for pods.
  */

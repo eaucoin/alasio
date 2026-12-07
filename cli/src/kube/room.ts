@@ -28,7 +28,7 @@ import type { CoreV1Event, KubernetesObject, V1DaemonSet, V1Deployment, V1Node, 
 import { Clock, Duration, Effect, Option, Schema } from "effect";
 
 import { MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
-import { takes } from "../../../src/gateway/room.ts";
+import { takes } from "../../../src/kube/schedulable.ts";
 import { memoryBytes, memoryText } from "../capacity.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
 import { hasStatus, kind, KubeApi, type KubeApiError } from "./api.ts";
