@@ -309,6 +309,9 @@ export class Binder extends Context.Service<Binder, {
         // This replica, as its Leases under way name it.
         const binder = randomUUID();
         const waits = new Map<string, number>();
+        // The marks of thawed bindings' Leases under way in the background, by pool and key, which a release of the key waits for
+        // first, so it reads the Lease as its mark left it rather than fail on it as on a bind under way.
+        const marks = new Map<string, Fiber.Fiber<void>>();
         const poolKey = (pool: Pool) => `${pool.namespace}/${pool.name}`;
 
         /**
@@ -499,6 +502,9 @@ export class Binder extends Context.Service<Binder, {
          */
         const releaseBinding = <E, F extends { readonly message: string }>(pool: Pool, key: string, { before, after, unless }: ReleaseSteps<E, F>, only?: string): Effect.Effect<Released, KubeApiError | E> =>
           Effect.gen(function*() {
+            // A thawed binding's mark under way here let end first.
+            const marking = marks.get(`${poolKey(pool)}/${key}`);
+            if (marking) yield* Fiber.await(marking);
             const lease = yield* provide(readLease(pool, key));
             const pod = lease?.spec?.holderIdentity;
             // A bind under way whose binder stopped renewing it binds nothing: none to release.
@@ -599,7 +605,11 @@ export class Binder extends Context.Service<Binder, {
                     // meanwhile (runningAgain).
                     const own = taken.lease.metadata?.annotations?.[FROZEN_BY_ANNOTATION]?.startsWith(`${binder}:`) === true;
                     const marking = runningAgain(pool, key, taken.lease, pod, options.thaw, own, thawedAt);
-                    if (options.markAfter) yield* Effect.forkDetach(marking);
+                    if (options.markAfter) {
+                      const slot = `${poolKey(pool)}/${key}`;
+                      const fiber: Fiber.Fiber<void> = yield* Effect.forkDetach(marking.pipe(Effect.ensuring(Effect.sync(() => (marks.get(slot) === fiber ? marks.delete(slot) : undefined)))));
+                      marks.set(slot, fiber);
+                    }
                     else yield* marking;
                     const done = yield* Clock.currentTimeMillis;
                     yield* Effect.logInfo(

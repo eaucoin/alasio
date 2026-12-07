@@ -5,7 +5,7 @@ import { Agent, createServer, type IncomingHttpHeaders, request as httpRequest }
 import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
-import type { V1Pod } from "@kubernetes/client-node";
+import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import { SpanKind } from "@opentelemetry/api";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 
@@ -99,10 +99,12 @@ async function front(
     traced = undefined as BinderServerOptions["attributesOf"],
     // Stopped at once as a test ends, but where a test says how it stops.
     stopping = { callsMs: 1_000, lingerMs: 0 } as NonNullable<BinderServerOptions["stopping"]>,
+    // Its client of the API server as `client` makes it of its own, where a test says.
+    client = undefined as ((kube: KubeClient["Service"]) => KubeClient["Service"]) | undefined,
   } = {},
 ): Promise<BinderServer & { close: () => Promise<void> }> {
   const scope = await Effect.runPromise(Scope.make());
-  const binders = Layer.provideMerge(Binder.layer({ waitMs }), Layer.fresh(KubeClient.layer));
+  const binders = Layer.provideMerge(Binder.layer({ waitMs }), client ? Layer.effect(KubeClient, Effect.map(KubeClient, client)).pipe(Layer.provide(Layer.fresh(KubeClient.layer))) : Layer.fresh(KubeClient.layer));
   const layer = traced ? Layer.merge(binders, TracingLayer) : binders;
   // Its routes checked against the bindings' Leases as they are watched, where it is told to.
   const live = watched
@@ -814,6 +816,42 @@ test("a caller's release resets what its placement keeps of its binds, bound or 
     await run(takeLease(of, "sessionfs:under-way", "another"));
     const busy = await call("sessionfs:under-way");
     assert.deepEqual([busy.status, busy.headers.get("retry-after"), ((await busy.json()) as { busy?: boolean }).busy, resets], [409, "1", true, 3]);
+  } finally {
+    await served.close();
+    stand.close();
+  }
+});
+
+test("a release just after a bind lets the bind's stamp, written in the background, land first, so the release is never answered busy for it", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await pods();
+  // The bind's stamp, a patch of its Lease, held until the release writes the Lease, then landing just before that write, as a stamp
+  // written late may; or after half a second, where no write comes.
+  let write = () => {};
+  const written = Promise.race([new Promise<void>((resolve) => (write = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 500))]);
+  let patched = () => {};
+  const landed = Promise.race([new Promise<void>((resolve) => (patched = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+  let racing = false;
+  const served = await front(of, stand.port, {
+    client: (kube) => ({
+      ...kube,
+      patch: (...args: Parameters<typeof kube.patch>) =>
+        racing && args[1] === "Lease" ? Effect.promise(() => written).pipe(Effect.andThen(kube.patch(...args)), Effect.ensuring(Effect.sync(patched))) : kube.patch(...args),
+      replace: <T extends KubernetesObject>(object: T) =>
+        racing && object.kind === "Lease" ? Effect.sync(write).pipe(Effect.andThen(Effect.promise(() => landed)), Effect.andThen(kube.replace(object))) : kube.replace(object),
+    }),
+  });
+  try {
+    const bind = () => fetch(`http://127.0.0.1:${served.port}/bind`, { method: "POST", headers: { authorization: caller("sessionfs:raced") } });
+    // Bound, then bound again, as a turn's bind of a session bound already is, its stamp raced against the release after it.
+    assert.equal((await bind()).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    racing = true;
+    assert.equal((await bind()).status, 200);
+    const released = await fetch(`http://127.0.0.1:${served.port}/release`, { method: "POST", headers: { authorization: caller("sessionfs:raced") } });
+    assert.equal(released.status, 204, await released.text());
+    assert.equal(await run(readLease(of, "sessionfs:raced")), null);
   } finally {
     await served.close();
     stand.close();

@@ -100,7 +100,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 
 import type { V1Pod } from "@kubernetes/client-node";
-import { Clock, Deferred, Effect, Exit, Option, Schema, type Scope } from "effect";
+import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { withLogScope } from "../shared/log.ts";
@@ -383,6 +383,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
   const firstTold = new Map<string, number>();
   // When this replica last stamped each key's binding active, by the binding: a new binding's first request is stamped whatever its key's last was.
   const stamped = new Map<string, { readonly binding: string; readonly at: number }>();
+  // The binds' stamps written in the background, by slot, which a release of the key waits for first, so the stamp moves no Lease
+  // the release is marking.
+  const stamps = new Map<string, Fiber.Fiber<void>>();
   /** What the spans of `key`'s requests say of it. */
   const keyAttributes = (key: string): Attributes => ({ "alasio.sandbox.key": key, ...attributesOf(key) });
   /** The key of `key`, as `pool` binds it, in what the front keeps: a namespace has no slash. */
@@ -406,8 +409,11 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       if (stamping) return;
       const touch = Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
       // A bind's stamp written in the background, as a frozen pod's mark is, its request passed on meanwhile; a request's, as it goes.
-      if (bound) yield* Effect.forkDetach(touch);
-      else yield* touch;
+      if (bound) {
+        const at = slot(pool, key);
+        const fiber: Fiber.Fiber<void> = yield* Effect.forkDetach(touch.pipe(Effect.ensuring(Effect.sync(() => (stamps.get(at) === fiber ? stamps.delete(at) : undefined)))));
+        stamps.set(at, fiber);
+      } else yield* touch;
     });
 
   /**
@@ -603,6 +609,11 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         const released = yield* poolOf(key, claims.options ?? {}).pipe(
           // Its requests under way through any replica let end first; then its route forgotten, as its binding is released.
           Effect.tap(({ pool }) => Effect.andThen(quiet(pool, key).pipe(withAlasioSpan("alasio.front.quiet", { attributes: keyAttributes(key) })), Effect.sync(() => routes.delete(slot(pool, key))))),
+          // A bind's stamp under way in the background let land first.
+          Effect.tap(({ pool }) => Effect.suspend(() => {
+            const stamp = stamps.get(slot(pool, key));
+            return stamp ? Effect.asVoid(Fiber.await(stamp)) : Effect.void;
+          })),
           Effect.flatMap(({ pool, release, reset }) => Effect.andThen(reset ?? Effect.void, binder.release(pool, key, release))),
           Effect.result,
         );

@@ -413,6 +413,41 @@ test("a front's bind of a frozen key is through once its pod is thawed, its Leas
     }));
 });
 
+test("a release just after a front's bind of a frozen key lets the bind's mark of its Lease, written in the background, land first, so the release is never told busy for it", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const key = "sessionfs:marked-then-released";
+  await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(of, key));
+  assert.ok(await run(binder(), markTier((await run(binder(), readLease(of, key)))!, "T1", { [FROZEN_BY_ANNOTATION]: "another-replica:1" })));
+  // The mark held until the release writes the Lease, then landing just before that write, as a mark written late may; or after half
+  // a second, where no write comes.
+  let writes = 0;
+  let second = () => {};
+  const secondAsked = Promise.race([new Promise<void>((resolve) => (second = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 500))]);
+  let first = () => {};
+  const firstLanded = Promise.race([new Promise<void>((resolve) => (first = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+  const raced = Layer.provideMerge(
+    Binder.layer({ waitMs: 2_000 }),
+    Layer.effect(KubeClient, Effect.map(KubeClient, (kube) => ({
+      ...kube,
+      replace: <T extends KubernetesObject>(object: T) => {
+        if (object.kind !== "Lease") return kube.replace(object);
+        writes += 1;
+        if (writes === 1) return Effect.promise(() => secondAsked).pipe(Effect.andThen(kube.replace(object)), Effect.ensuring(Effect.sync(first)));
+        if (writes === 2) return Effect.sync(second).pipe(Effect.andThen(Effect.promise(() => firstLanded)), Effect.andThen(kube.replace(object)));
+        return kube.replace(object);
+      },
+    }))).pipe(Layer.provide(binder())),
+  );
+  const released = await bindIn(raced, (each) =>
+    Effect.gen(function*() {
+      yield* each.bind(of, key, { thaw: () => Effect.void, markAfter: true });
+      return yield* each.release(of, key);
+    }));
+  assert.equal(released, "released");
+  assert.equal(await run(binder(), readLease(of, key)), null);
+});
+
 test("a bind of a key this replica froze thaws it once, as its freezes wait for its thaws; another's twice", async () => {
   const of = await pool();
   await freePods(of, 1);
