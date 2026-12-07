@@ -365,12 +365,17 @@ export const makeSessions = Effect.fnUntraced(function*(
   /**
    * Thaws the pod `name` of `key`'s binding in `pool`, where the gateway freezes sessions, whatever its Lease says, as a release
    * or a drain of it does first, for its save to run: its agent thaws what it froze of it, and nothing of one it did not, as a
-   * freeze counted failed may yet have paused it. Its Lease, which the release holds and renews, is left as it is, as the release
-   * ends it: one whose release fails, kept frozen as it says, is thawed again by its next bind.
+   * freeze counted failed may yet have paused it. Where it freezes none, one its Lease says is frozen alone, as an installation
+   * that froze sessions and freezes none since leaves its Lease: its agent resumes it, where an earlier agent froze it, so no
+   * save runs in a paused sandbox. Its Lease, which the release holds and renews, is left as it is, as the release ends it: one
+   * whose release fails, kept frozen as it says, is thawed again by its next bind.
    */
   const thawed = (pool: Pool, key: string, name: string): Effect.Effect<void, KubeApiError | BindStepFailed> =>
     Effect.gen(function*() {
-      if (!freeze) return;
+      if (!freeze) {
+        const lease = yield* Effect.provideService(readLease(pool, key), KubeClient, kube);
+        if (!lease || !frozen(lease)) return;
+      }
       const pod = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
       if (pod) yield* thaw(pool, key, pod);
     });

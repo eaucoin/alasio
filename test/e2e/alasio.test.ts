@@ -52,6 +52,7 @@ import {
   ATTACH_ROOT,
   CONTAINERD,
   GVISOR_RELEASES,
+  frozenDir,
   goferOf,
   gvisorDirectory,
   gvisorHandler,
@@ -59,6 +60,7 @@ import {
   LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
   LOADING_SAVE_TEST_TIMINGS_VARIABLE,
   NODE_AGENT_PORT,
+  NODE_AGENT_RUN_DIR,
   NODE_AGENT_TOKEN_VARIABLE,
   restoresIntoStandby,
   RUNSC_ROOT,
@@ -3336,6 +3338,30 @@ if (inShard("tiers")) {
       await untilReleased(session, frozenAt, { savingMs: 300_000 });
       assert.ok(await snapshotOf(session), `${session} was released into no snapshot`);
       await kept(t, "the release past its hold");
+    });
+
+    // Last, as it turns freezing off: a session frozen as its installation stops freezing sessions, by alasio up as an operator
+    // turns sessions.freeze off, is resumed by its node's agent as it starts again, or released whole, never left paused.
+    test("a session frozen as sessions.freeze is turned off, by alasio up, is resumed by its node's agent as it starts again, freezing none, and its next turn keeps its state: no freeze record is left, and its Lease runs, or it is released whole", { timeout: 40 * 60_000 }, async (t) => {
+      const pod = await sessionPod(session);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      t.diagnostic(await loggedNext(`${session} frozen once more`, frozeOf(name), (await logged(frozeOf(name))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const records = async () => (await onNode(node, `ls ${frozenDir(NODE_AGENT_RUN_DIR)} 2>/dev/null || true`)).split("\n").filter((file) => file.endsWith(".json"));
+      assert.ok((await records()).length > 0, "its node's agent holds no record of its freeze");
+      const { configFile } = paths();
+      const config = JSON.parse(readFileSync(configFile, "utf8"));
+      config.install.sessions = { ...config.install.sessions, freeze: false };
+      writeFileSync(configFile, JSON.stringify(config));
+      await alasioOk("up", "--timeout", "20m");
+      // Its node's agent, started again freezing none, resumes what the one before froze, its record removed.
+      await until("its node's agent to resume what the one before froze", async () => ((await records()).length === 0 ? true : undefined), 300_000);
+      await kept(t, "freezing turned off");
+      const now = await boundPodOf(session);
+      const tier = await tierOf();
+      t.diagnostic(now?.name === name ? `resumed in place, its pod ${name}, its Lease ${tier}` : `released whole and restored, its pod now ${now?.name ?? "none"}, its Lease ${tier ?? "none"}`);
+      assert.ok(tier === "T0" || tier === null, `its Lease says ${tier}`);
+      assert.deepEqual(await records(), []);
     });
   });
 }

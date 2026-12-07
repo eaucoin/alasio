@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
-import { activeAt, type BindingLease, markReleasing, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, type BindingLease, markReleasing, markTier, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, KEY_ANNOTATION, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
@@ -543,6 +543,43 @@ test("an idle session not saved as it idled, or of a gateway that freezes none, 
     // says, before their saves, as a freeze counted failed may yet have paused a pod.
     assert.deepEqual(recorded.asked.filter((each) => /^freeze /u.test(each)), []);
     assert.deepEqual(recorded.asked.filter((each) => /^thaw /u.test(each)).length, 2);
+  } finally {
+    stand.close();
+  }
+});
+
+test("a gateway that freezes none, of an installation that froze sessions before, thaws one its Lease says is frozen before it saves it to release it, as its node's agent resumes it, and its next bind marks it running; a running one's release thaws nothing", async () => {
+  const env = await environment(3, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0 }, recorded.agents);
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    const bindOf = async (workspace: string) => {
+      const key = sessionKey(workspace);
+      const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+      return { key, placement, bound: await Effect.runPromise(binder.bind(placement.pool, key, placement)) };
+    };
+    // Left frozen by the installation's gateway before, its Lease saying so: released, thawed first, then saved.
+    const frozenOne = await bindOf("fs-left-frozen");
+    assert.ok(await run(markTier((await run(readLease(env.none, frozenOne.key)))!, "T1")));
+    const running = await bindOf("fs-left-running");
+    recorded.asked.splice(0);
+    assert.deepEqual((await Effect.runPromise(Effect.provide(sessions.sweep, Layer.fresh(KubeClient.layer)))).toSorted(), [frozenOne.key, running.key].toSorted());
+    await letGo(env.none, frozenOne.key);
+    await letGo(env.none, running.key);
+    const thawAt = recorded.asked.indexOf(`thaw node-a ${env.namespace}/${frozenOne.bound.pod}`);
+    const saveAt = recorded.asked.indexOf(`checkpoint node-a ${frozenOne.bound.pod}`);
+    assert.ok(thawAt >= 0 && saveAt > thawAt, recorded.asked.join("\n"));
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("thaw ")), [`thaw node-a ${env.namespace}/${frozenOne.bound.pod}`]);
+    assert.ok(recorded.asked.includes(`checkpoint node-a ${running.bound.pod}`));
+    // Bound again while its Lease says frozen still: thawed, marked running, and thawed again, as no freeze of this replica's left it.
+    const again = await bindOf("fs-bound-frozen");
+    assert.ok(await run(markTier((await run(readLease(env.none, again.key)))!, "T1")));
+    recorded.asked.splice(0);
+    await Effect.runPromise(binder.bind(again.placement.pool, again.key, again.placement));
+    assert.deepEqual(recorded.asked, [`thaw node-a ${env.namespace}/${again.bound.pod}`, `thaw node-a ${env.namespace}/${again.bound.pod}`]);
+    assert.equal((await run(readLease(env.none, again.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
   } finally {
     stand.close();
   }

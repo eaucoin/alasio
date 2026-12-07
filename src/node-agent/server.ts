@@ -158,7 +158,9 @@
  *   up, every task it was to pause resumed; 501 where the agent freezes none, as where its
  *   installation freezes no session.
  * - `POST /thaw`, `{ namespace, pod }`: thaws it, each task the freeze paused resumed (204), as one
- *   not frozen is left; 502 where containerd failed; 501 where the agent freezes none.
+ *   not frozen is left; 502 where containerd failed. An agent that freezes none has nothing of its
+ *   own frozen, so it answers 204, but where it resumes what an earlier agent froze (./freeze.ts
+ *   makeFreezes resumes), which it thaws as asked.
  * - `GET /healthz`: 200 once it serves.
  *
  * A manifest is ./agent.ts Manifest.
@@ -172,6 +174,7 @@
  * way past its bound is said and left (../shared/http-serve.ts). A client that goes interrupts
  * its read or wait, and leaves its change to end.
  */
+import { readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 
 import type { V1Pod } from "@kubernetes/client-node";
@@ -621,7 +624,9 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
       return Effect.succeed(guard === undefined ? answer(501, { error: "this node agent guards no memory of its node" }) : answer(200, { sandboxes: guard.all() }));
     }
     if (method === "POST" && (url === "/freeze" || url === "/thaw")) {
-      if (freezes === undefined) return Effect.succeed(answer(501, { error: "this node agent freezes no sandbox" }));
+      // One that freezes none freezes no sandbox; it thaws what an earlier agent froze, where it resumes it, and has none else to thaw.
+      if (url === "/freeze" && !freezes?.freezing) return Effect.succeed(answer(501, { error: "this node agent freezes no sandbox" }));
+      if (freezes === undefined) return body(FreezeRequest).pipe(Effect.as(HttpServerResponse.empty({ status: 204 })));
       return body(FreezeRequest).pipe(Effect.flatMap(url === "/freeze" ? freezes.freeze : freezes.thaw), Effect.as(HttpServerResponse.empty({ status: 204 })));
     }
     if (method === "GET" && url === "/attachments") return workspaces.attachments.pipe(Effect.map((attachments) => answer(200, { attachments })));
@@ -847,13 +852,19 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
       Effect.map((listed) => listed as readonly BindingLease[]),
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not read the binding Leases of ${namespace}, so its sandboxes' tiers are as the agent froze them: ${error.message}`), null)),
     );
-  const freezes = freezing
+  // Where it freezes none, but an earlier agent of its node, which froze, left what it froze recorded, as its installation froze
+  // sessions and freezes none since: those sandboxes resumed, by containerd's task API, which alone then makes it load
+  // containerd's client; none frozen is left paused.
+  const resuming = !freezing && (yield* Effect.promise(() => readdir(frozenDir(runDir)).then((files: readonly string[]) => files.some((file) => file.endsWith(".json")), () => false)));
+  if (resuming) yield* Effect.logInfo("resuming what an earlier node agent froze, as this one freezes none");
+  const freezes = freezing || resuming
     ? makeFreezes({
+      resumes: resuming,
       runsc,
       // containerd's client, and gRPC's with it, loaded only where the agent freezes: one that freezes none loads neither.
       tasks: yield* Effect.flatMap(Effect.promise(() => import("./containerd.ts")), ({ makeContainerdTasks }) => makeContainerdTasks({ socket: CONTAINERD_SOCKET })),
       dir: frozenDir(runDir),
-      cluster: {
+      cluster: !freezing ? undefined : {
         leases: (namespace) =>
           Effect.map(leases(namespace), (listed) =>
             listed?.map((lease) => ({ name: lease.metadata?.name ?? "", version: lease.metadata?.resourceVersion ?? "", holder: lease.spec?.holderIdentity ?? null, frozen: frozenLease(lease) })) ?? null),

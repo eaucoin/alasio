@@ -150,7 +150,7 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   // A call of the task API bounded far below the agent's own, so one answered late is past it, unless said.
   const tasks = await Effect.runPromise(makeContainerdTasks({ socket, callTimeoutMs }).pipe(Scope.provide(scope)));
   /** The agent's freezes on this node, as an agent started anew makes them, its records read back. */
-  const agent = (staleMs?: number) => makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }) });
+  const agent = (staleMs?: number, resumes = false) => makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }), ...(resumes ? { resumes } : {}) });
   const freezes = agent();
   const done = async () => {
     for (const answer of answers.splice(0)) answer();
@@ -410,6 +410,26 @@ test("the agent's API freezes and thaws a pod's sandbox as POST /freeze and POST
   assert.equal(await post(port, "/freeze", { namespace: NAMESPACE, pod: "sandboxes-none-9zzz" }), 404);
   assert.equal(await post(port, "/freeze", { namespace: NAMESPACE }), 400);
   assert.equal(await post(none, "/freeze", asked), 501);
+});
+
+test("an agent that freezes none, started where one that froze left a pod frozen, as its installation freezes no session since, resumes it by its sweep and keeps no record of it; it answers a thaw as through and refuses a freeze", async () => {
+  const node = await freezingNode();
+  await Effect.runPromise(node.freezes.freeze(asked));
+  assert.deepEqual(await node.statuses(), { pause: "paused", bayma: "paused" });
+  // Started anew, freezing none.
+  const resuming = node.agent(undefined, true);
+  assert.equal(resuming.freezing, false);
+  assert.deepEqual(await Effect.runPromise(resuming.sweep), { thawed: [`${NAMESPACE}/${POD}`], ended: [], removed: [] });
+  assert.deepEqual(await node.statuses(), { pause: "running", bayma: "running" });
+  assert.equal(existsSync(join(node.dir, `${NAMESPACE}_${POD}.json`)), false);
+  // Its API, and that of one with nothing an earlier agent froze: no freeze, and a thaw through, as nothing of theirs is frozen.
+  const scope = Effect.runSync(Scope.make());
+  closing.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const serve = (freezes?: typeof resuming) =>
+    Effect.runPromise(serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent: {} as NodeAgent, workspaces: {} as Workspaces, ...(freezes ? { freezes } : {}) }).pipe(Scope.provide(scope)));
+  const post = (at: number, path: string) =>
+    fetch(`http://127.0.0.1:${at}${path}`, { method: "POST", headers: { authorization: "Bearer the token", "content-type": "application/json" }, body: JSON.stringify(asked), signal: AbortSignal.timeout(10_000) }).then((response) => response.status);
+  for (const { port } of [await serve(resuming), await serve()]) assert.deepEqual([await post(port, "/freeze"), await post(port, "/thaw")], [501, 204]);
 });
 
 test("a pod's deletion began the grace its deletion was given before its deletionTimestamp, a shorter one than its spec's where a delete or an eviction asked one, else its spec's, else 30 s", () => {

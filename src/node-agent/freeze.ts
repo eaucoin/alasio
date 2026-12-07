@@ -158,6 +158,8 @@ export interface Freezes {
   readonly thaw: (asked: FreezeRequest) => Effect.Effect<void, ContainerdError | RunscError>;
   /** Looks once at what the agent recorded, as the module says: the pods it thawed, those it ended, and those whose records it removed. */
   readonly sweep: Effect.Effect<{ readonly thawed: readonly string[]; readonly ended: readonly string[]; readonly removed: readonly string[] }>;
+  /** Whether it freezes: false of an agent that freezes none, which resumes alone what an earlier agent froze (makeFreezes resumes). */
+  readonly freezing: boolean;
 }
 
 /** Where the agent records what it froze of the pod `pod` of `namespace`, under `dir`. */
@@ -183,11 +185,17 @@ export async function frozenOf(dir: string, namespace: string, pod: string): Pro
  * The node agent's freezes, through containerd's `tasks`, of the sandboxes runsc lists, what it froze recorded under `dir`;
  * its freezes of the binding's Lease, and its sweep, as `cluster` says, where it is given.
  */
-export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WAIT_MS, staleMs = STALE_MS }: {
+export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, eventWaitMs = EVENT_WAIT_MS, staleMs = STALE_MS }: {
   readonly runsc: Pick<Runsc, "containers">;
   readonly tasks: ContainerdTasks;
   readonly dir: string;
   readonly cluster?: FreezesCluster | undefined;
+  /**
+   * Of an agent that freezes none, started where an earlier one, which froze, left what it froze recorded, as its installation
+   * froze sessions and freezes none since: each recorded pod's sandbox resumed by the sweep, whatever its binding's Lease says,
+   * and its record removed, as nothing holds it frozen any more; a thaw asked of it does so at once. It freezes none.
+   */
+  readonly resumes?: boolean;
   readonly eventWaitMs?: number;
   readonly staleMs?: number;
 }): Freezes => {
@@ -405,6 +413,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
   const sweptOf = (namespace: string, pod: string, recorded: Frozen, now: number) =>
     Effect.gen(function*() {
       if ((yield* ofPod(namespace, pod)).length === 0) return { remove: "its pod's sandbox runs here no more" } as const;
+      if (resumes) return { thaw: "this node agent freezes none, so what an earlier one froze is resumed" } as const;
       const stale = now - recorded.at >= staleMs;
       if (recorded.state === "freezing") return stale ? ({ thaw: "its freeze was cut short" } as const) : null;
       if (!cluster) return null;
@@ -457,5 +466,5 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, eventWaitMs = EVENT_WA
     return { thawed, ended, removed };
   });
 
-  return { freeze, thaw, sweep };
+  return { freeze, thaw, sweep, freezing: !resumes };
 };
