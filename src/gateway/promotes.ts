@@ -192,17 +192,26 @@ export const makePromotes = Effect.fnUntraced(function*(
    * the `restores` promotes' restores under way, this one among them, whose pods may not be made yet, want, and a sandbox's
    * request `spare` beside, so a turn's own bind finds room still; or `room`.
    */
-  const roomOn = (node: string, wanted: number, restores: number, spare: number): Effect.Effect<"room" | "pressure" | "full"> =>
+  const roomOn = (node: string, wanted: number, restores: number, spare: number): Effect.Effect<{ readonly room: "room" | "pressure" | "full"; readonly why: string }> =>
     Effect.gen(function*() {
       const conditions = ((yield* kube.read("v1", "Node", "", node)) as V1Node | null)?.status?.conditions ?? [];
       const pressure = conditions.some(({ type, status }) => type === "MemoryPressure" && status === "True");
-      if (underMemoryPressure({ pressure, availableBytes: yield* agents.availableMemory(node), evictsBelowBytes: null }, PROMOTE_MEMORY_MARGIN_BYTES)) return "pressure" as const;
+      const availableBytes = yield* agents.availableMemory(node);
+      if (underMemoryPressure({ pressure, availableBytes, evictsBelowBytes: null }, PROMOTE_MEMORY_MARGIN_BYTES)) {
+        return { room: "pressure" as const, why: `${node} is under memory pressure, or within its margin of it, ${pressure ? "its kubelet says" : `${availableBytes} bytes available`}` };
+      }
       const room = yield* requestRoomOn(kube, node, yield* roomIn, otherPodsReserveBytes);
-      return room !== null && room >= wanted * restores + spare ? ("room" as const) : ("full" as const);
+      const asked = wanted * restores + spare;
+      return room !== null && room >= asked
+        ? { room: "room" as const, why: `${node} has ${room} bytes of room` }
+        : { room: "full" as const, why: `${node} has ${room ?? "no known"} bytes of room, ${asked} asked` };
     }).pipe(
       // A node that cannot be asked is taken as having no room, as nothing says it has.
-      Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), "full" as const)),
+      Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), { room: "full" as const, why: `${node} could not be asked` })),
     );
+  /** `outcome` of the promote of chat `chat` of `environment`, a refusal, counted, and logged with `why`. */
+  const refusedFor = (environment: string, chat: string, outcome: PromoteOutcome, why: string): Effect.Effect<PromoteOutcome> =>
+    Effect.andThen(Effect.logInfo(`the promote of chat ${chat} of ${environment}: ${outcome}, ${why}`), counted(outcome));
 
   /** `outcome` of the promote of `key` of `pool` counted, and told the tier policy, which charges its session's release a wasted promote as often as its promotes are wasted. */
   const charged = (pool: Pool, key: string, outcome: "bound" | "wasted"): Effect.Effect<PromoteOutcome> =>
@@ -232,10 +241,10 @@ export const makePromotes = Effect.fnUntraced(function*(
   const promoted = (environment: string, chat: string): Effect.Effect<PromoteOutcome> =>
     Effect.gen(function*() {
       const hint = hints.get(`${environment}/${chat}`);
-      if (!hint) return yield* counted("no-hint");
+      if (!hint) return yield* refusedFor(environment, chat, "no-hint", "no turn of it was told of since this gateway started");
       const slot = `${environment}/${hint.volumeId}`;
-      if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) return yield* counted("refused-session");
-      if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* counted("refused-restores");
+      if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) return yield* refusedFor(environment, chat, "refused-session", `${hint.volumeId} is being promoted already`);
+      if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* refusedFor(environment, chat, "refused-restores", `${restoring} promotes' restores are under way`);
       // Taken at once, before anything is asked, so promotes asked together are limited as they come.
       promoting.set(slot, (promoting.get(slot) ?? 0) + 1);
       restoring += 1;
@@ -250,7 +259,7 @@ export const makePromotes = Effect.fnUntraced(function*(
         const placed = yield* sessions.place(key, options);
         const { pool } = placed;
         const lease = yield* readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
-        if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("refused-releasing");
+        if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* refusedFor(environment, chat, "refused-releasing", `${key} is being released`);
         // Frozen, thawed, as a bind of it thaws it, its binding left as it is; then stamped active and held for its turn, as a
         // restore's promote holds its session, so it is not frozen again before its turn comes.
         if (lease?.spec?.holderIdentity && frozen(lease)) {
@@ -265,17 +274,22 @@ export const makePromotes = Effect.fnUntraced(function*(
           return yield* counted("thawed");
         }
         // Bound already, or being bound by another, as a turn's bind may be: left to it.
-        if (lease?.spec?.holderIdentity || (lease && !stale(lease, BINDING_TIMEOUT_MS, yield* Clock.currentTimeMillis))) return yield* counted("refused-bound");
+        if (lease?.spec?.holderIdentity || (lease && !stale(lease, BINDING_TIMEOUT_MS, yield* Clock.currentTimeMillis))) {
+          return yield* refusedFor(environment, chat, "refused-bound", `${key} is bound to ${lease?.spec?.holderIdentity ?? "a pod"}, or being bound`);
+        }
         // None while a bind of its pool waits for a pod: a promote takes room to spare alone.
         const waiting = yield* Effect.forEach((yield* sessions.pools).filter(({ namespace }) => namespace === pool.namespace), binder.waiting);
-        if (waiting.some((count) => count > 0)) return yield* counted("refused-waiting");
+        if (waiting.some((count) => count > 0)) return yield* refusedFor(environment, chat, "refused-waiting", `a bind of a pool of ${pool.namespace} waits for a pod`);
         // The nodes it may be restored on: under no memory pressure, with room for its pod's request, those of the other promotes'
         // restores under way, and a sandbox's request to spare beside, for a turn's own bind.
         const { nodes } = yield* agents.releaseNodes;
         const wanted = requestBytes(hint.mode);
         const rooms = yield* Effect.forEach(nodes, (node) => roomOn(node, wanted, restoring, wanted), { concurrency: "unbounded" });
-        const open = new Set(nodes.filter((_, index) => rooms[index] === "room"));
-        if (open.size === 0) return yield* counted(rooms.length > 0 && rooms.every((room) => room === "pressure") ? "refused-pressure" : "refused-room");
+        const open = new Set(nodes.filter((_, index) => rooms[index]?.room === "room"));
+        if (open.size === 0) {
+          const outcome = rooms.length > 0 && rooms.every(({ room }) => room === "pressure") ? "refused-pressure" : "refused-room";
+          return yield* refusedFor(environment, chat, outcome, rooms.length === 0 ? "no node has an agent to restore it" : rooms.map(({ why }) => why).join("; "));
+        }
         // Its restore alone, a promote's, which releases no frozen session for its room: where there is nothing to restore, it binds nothing.
         const placement = yield* sessions.place(key, options, open, true);
         let unrestorable = false;

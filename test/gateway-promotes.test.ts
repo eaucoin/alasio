@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { afterEach, before, test } from "node:test";
 
 import { CoreV1Api, KubeConfig, type V1Pod } from "@kubernetes/client-node";
-import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
+import { Array as Arr, Deferred, Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { Binder, type MakePod } from "../src/binder/binder.ts";
@@ -382,6 +382,25 @@ test("a promote is refused, nothing bound, while its node's memory is under pres
   await leaseOnce(env.pool, key, (holder) => Boolean(holder), "the promote bound nothing once the node had room");
   assert.deepEqual(restores.made, [key]);
   await Effect.runPromise(Fiber.interrupt(promoted));
+});
+
+test("a promote refused says why in the gateway's log, as its outcome is counted: of a chat with no hint; of a node under memory pressure, with what its agent says is available; of one without the room asked", { timeout: TEST_MS }, async () => {
+  const { env, memory, promotes, roomIn } = await promotesOf();
+  const logged: string[] = [];
+  const said = (chat: string) =>
+    Effect.runPromise(promotes.promoted(env.name, chat).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(Arr.ensure(message).join(" ")))]))));
+  assert.equal(await said("7001"), "no-hint");
+  assert.ok(logged.some((line) => line.startsWith(`the promote of chat 7001 of ${env.name}: no-hint, `)), logged.join("\n"));
+  await hinted(promotes, env, "7001", "fs-said");
+  memory.available = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES - 1;
+  assert.equal(await said("7001"), "refused-pressure");
+  assert.ok(logged.some((line) => line.includes("refused-pressure, node-a is under memory pressure, or within its margin of it,") && line.includes(`${memory.available} bytes available`)), logged.join("\n"));
+  memory.available = NODE_MEMORY_SOFT_EVICTION_BYTES + PROMOTE_MEMORY_MARGIN_BYTES;
+  const other = await environment();
+  roomIn.push(other.namespace);
+  await run(Effect.flatMap(KubeClient, (kube) => kube.create({ apiVersion: "v1", kind: "Pod", metadata: { name: "taking", namespace: other.namespace }, spec: { nodeName: "node-a", containers: [{ name: "c", image: "i", resources: { requests: { memory: `${4 * 1024 - 256 - 64}Mi` } } }] } })));
+  assert.equal(await said("7001"), "refused-room");
+  assert.ok(logged.some((line) => /refused-room, node-a has \d+ bytes of room, \d+ asked$/u.test(line)), logged.join("\n"));
 });
 
 test("a promote is refused, nothing restored, while a bind of a pool of its environment's sessions, of either internet, waits for a pod, or a turn's bind of its session is under way", { timeout: TEST_MS }, async () => {
