@@ -138,6 +138,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
     steps:
+      # What the job's timings ran on, as runners of one label differ: its CPU's model and how many it has.
+      - name: The runner's CPU
+        run: |
+          echo "$(lscpu | sed -n 's/^Model name: *//p' | head -n 1), $(nproc) CPUs"
       # The cluster holds Neon's images and the agent image, bayma's with every runtime
       # it serves, unpacked: far more disk than a runner starts with free, so the
       # software it comes with that this job does not use goes first. Each directory is
