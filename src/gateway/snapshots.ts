@@ -65,6 +65,14 @@
  * saved no more is ended now (unsaveable), to come back from bayma's checkpoints, as its next
  * save would fail as this one did.
  *
+ * Where idle sessions are saved as they idle (`idleSaveAfterMs`, as the gateway freezes them), a
+ * bound pod of main's whose bayma has run no exec for that long, nor has one asked, is saved live
+ * once, unless its last save that reached the store holds it as it is now: taken as it idled,
+ * with its last exec's end and its state generation as they are. One save an idle period, never
+ * again while nothing changes, a failed one too: its session is then released as it would be
+ * otherwise. Whether its last save holds it now, durable, is what its freeze asks first
+ * (durableNow).
+ *
  * A workspace deleted has its snapshots forgotten with it, in the bucket and every node's cache
  * (forget); a fork of one released into a snapshot is given a copy of it (copy), which it is
  * recorded released into, so it restores as its source would; and what of main's snapshots no
@@ -371,6 +379,10 @@ export interface Restoring {
 export interface Attaching {
   readonly attach: (node: string, pod: string, binding: string, env: Readonly<Record<string, string>>, made: boolean) => Effect.Effect<void, BindStepFailed>;
   readonly detach: (node: string, pod: string) => Effect.Effect<void>;
+  /** Run once there is a snapshot to restore, before a node is chosen for it, as its pod is to be made: room made for it, where any is made. */
+  readonly restoring?: Effect.Effect<void> | undefined;
+  /** The PriorityClass of the pod it makes, where not its template's, as a promote's is one below a turn's (./promotes.ts). */
+  readonly priorityClassName?: string | undefined;
 }
 
 /** The gateway's snapshots; see makeGatewaySnapshots. */
@@ -390,6 +402,11 @@ export interface GatewaySnapshots {
    * saved no more, `unsaveable` is run, which ends its binding.
    */
   readonly keepLive: (pool: Pool, workspace: string, pod: V1Pod, status: BaymaStatus, now: number, unsaveable: Effect.Effect<void>) => Effect.Effect<void>;
+  /**
+   * Whether the last save of `workspace` of `pool` that reached the store holds it as its bayma's status `status` says it
+   * now, as the module says: `saved`; `saving`, an idle save of it under way; or `unsaved`.
+   */
+  readonly durableNow: (pool: Pool, workspace: string, status: BaymaStatus) => Durable;
   /** Ends `pod`, bound to `workspace` of `pool`, which can be saved no more, as the module says: its bayma told to go on with its stop, released into none, and counted. Run while the gateway holds the binding's Lease. */
   readonly endUnsaveable: (pool: Pool, workspace: string, pod: string) => Effect.Effect<void, KubeApiError>;
   /** The snapshot taken live of `workspace` of `pool`, where its current snapshot is one, as the binding that ends unsaved is released into; none otherwise. */
@@ -398,8 +415,12 @@ export interface GatewaySnapshots {
   readonly releasedUnsaved: (pool: Pool, workspace: string, pod: string, memoryLimit?: string | null) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** Of the bindings of the sessions' namespace `namespace`, forgets what was kept live, and when a spend is tried again, of those of workspaces not among `bound`, as they are bound no more. */
   readonly forgetLive: (namespace: string, bound: ReadonlySet<string>) => Effect.Effect<void>;
-  /** How a bind of `workspace` of `pool`, of its sessions' internet `mode`, restores it, as the module says, its workspace attached as `attaching` says. */
-  readonly restoring: (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching) => Restoring;
+  /**
+   * How a bind of `workspace` of `pool`, of its sessions' internet `mode`, restores it, as the module says, its workspace
+   * attached as `attaching` says; on a node of `onlyOn` alone, where it is given, its bind failed where none of them can take
+   * it, as a promote's restore is held to the nodes with room for it (./promotes.ts).
+   */
+  readonly restoring: (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching, onlyOn?: ReadonlySet<string>) => Restoring;
   /**
    * Spends the snapshot `pod`, bound to `workspace` of `pool`, was restored from, in the background, where its resumed
    * condition says it is unspent (UNSPENT_REASON), as a gateway that stopped before its restore's bind spent it, or whose
@@ -447,6 +468,9 @@ export interface GatewaySnapshots {
 export const BaymaStatus = Schema.Struct({ execsRunning: Schema.Number, execsQueued: Schema.Number, idleSinceMs: Schema.NullOr(Schema.Number), generation: Schema.Number });
 export type BaymaStatus = typeof BaymaStatus.Type;
 
+/** Whether a session's last save that reached the store holds it as it is now, as GatewaySnapshots durableNow says. */
+export type Durable = "saved" | "saving" | "unsaved";
+
 /**
  * What makeGatewaySnapshots is given: the node agents, how main's sessions are snapshotted, none
  * where they are not, main's sessions' namespace, and the port their pods' bayma serves on.
@@ -458,10 +482,12 @@ export interface GatewaySnapshotsOptions {
   readonly port: number;
   /** How long after a restore on a node the next standby is made there: STANDBY_AFTER_MS unless given (./standbys.ts). */
   readonly standbyAfterMs?: number;
+  /** How long a bound pod's bayma is idle before it is saved, as the module says: none is unless given. */
+  readonly idleSaveAfterMs?: number | undefined;
 }
 
 /** The gateway's snapshots, as the module says, on its node agents and the KubeClient, what they run in the background run while the scope lasts. */
-export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapshots, mainNamespace, port, standbyAfterMs }: GatewaySnapshotsOptions): Effect.fn.Return<GatewaySnapshots, never, KubeClient | Scope.Scope> {
+export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapshots, mainNamespace, port, standbyAfterMs, idleSaveAfterMs }: GatewaySnapshotsOptions): Effect.fn.Return<GatewaySnapshots, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
   /** The standby pods main's restores claim, where its sessions are snapshotted (./standbys.ts). */
@@ -986,7 +1012,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     return hash === hashOf(kept.previous) ? (kept.previous as V1PodTemplateSpec) : null;
   };
 
-  const restoring = (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching): Restoring => {
+  const restoring = (pool: Pool, workspace: string, mode: "none" | "full", attaching: Attaching, onlyOn?: ReadonlySet<string>): Restoring => {
     /** What this bind's maker restored, which its pod's readying resumes. */
     let restored: { readonly pod: string; readonly node: string; readonly snapshot: string; readonly bytes: number; readonly manifest: Manifest; readonly labels: Readonly<Record<string, string>>; readonly started: number; readonly stopReason: string | undefined } | null = null;
 
@@ -1002,6 +1028,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         if (record._tag === "Failure") return yield* (passing(record.failure) ? deferOr : fallBack)(pool, workspace, "unreadable", record.failure.message);
         const into = record.success;
         if (!into) return null;
+        if (attaching.restoring) yield* attaching.restoring;
         const { manifest } = into;
         const kept = snapshots.releases.find(({ release }) => release === manifest.release);
         if (!kept) return yield* fallBack(pool, workspace, "release", `gVisor ${manifest.release}, which took it, is no longer kept`);
@@ -1020,11 +1047,14 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
           ].map((said) => `, ${said}`).join("");
           return yield* (able.success.answered ? fallBack(pool, workspace, "node", none) : deferOr(pool, workspace, "node", `${none} of the nodes whose agents answered${unasked}`));
         }
+        // Of those, the nodes it may be restored on alone, where they are given: none of them failing its bind, its snapshot kept.
+        const nodes = onlyOn === undefined ? able.success.nodes : able.success.nodes.filter((node) => onlyOn.has(node));
+        if (nodes.length === 0) return yield* new BindStepFailed({ reason: `none of the nodes that can take its pod, ${able.success.nodes.join(", ")}, is one it may be restored on now` });
         // The standbys it is restored into and kept as, where the shim of the release that took it restores into one.
         const standing = kept.standby ? standbys : null;
         // Each node tried in turn: one that cannot restore it (409) leaves the others; one whose bucket or agent fails may pass.
         const failures: (NodeAgentError | KubeApiError)[] = [];
-        for (const node of able.success.nodes) {
+        for (const node of nodes) {
           // Of one stopped as it ran out of its memory, its bayma's hook told so, for its sessions' next execs.
           const reason = into?.memoryLimit === undefined ? undefined : `it ran out of its memory (${into.memoryLimit})`;
           const stopReason = reason === undefined ? {} : { [SANDBOX_STOP_REASON_VARIABLE]: reason };
@@ -1134,6 +1164,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
               // its pod from being deleted.
               restartPolicy: "Never",
               runtimeClassName: kept.runtimeClassName,
+              ...(attaching.priorityClassName ? { priorityClassName: attaching.priorityClassName } : {}),
               readinessGates: [...(base.spec?.readinessGates ?? []), { conditionType: RESUMED_CONDITION }],
               affinity: { ...base.spec?.affinity, nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] }] } } },
             },
@@ -1251,18 +1282,27 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
 
   /**
    * Of each bound workspace, by its pool's namespace and name: the snapshot taken of it live that
-   * holds it still, with the generation it holds it at; since when its execs have run; and when
-   * it was last saved live. In memory: the gateway's start begins them anew.
+   * holds it still, with the generation it holds it at, whether it reached the store, and, of one
+   * taken as it idled, since when its bayma said it was idle then; since when its execs have run;
+   * when it was last saved live; the idle period it was last saved for as it idled, as its state
+   * generation and its last exec's end say it; and those whose save as they idle runs. In memory:
+   * the gateway's start begins them anew.
    */
-  const takenLive = new Map<string, { readonly snapshot: string; readonly generation: number }>();
+  const takenLive = new Map<string, { readonly snapshot: string; readonly generation: number; readonly stored: boolean; readonly idleSinceMs: number | null }>();
   const busySince = new Map<string, number>();
   const savedLiveAt = new Map<string, number>();
+  const idleSavedFor = new Map<string, string>();
+  const idleSaving = new Set<string>();
   /** How many live saves run on each node, which its agent checkpoints one beside the other. */
   const liveOnNode = new Map<string, number>();
   const liveEveryMs = (snapshots?.liveEverySeconds ?? 0) * 1000;
 
-  /** Saves `pod`'s sandbox live by its node's agent, running on: the snapshot it took and the generation it holds the workspace at; null where none was taken; or "unsaveable". */
-  const saveLive = (pool: Pool, workspace: string, pod: V1Pod): Effect.Effect<{ readonly snapshot: string; readonly generation: number } | null | "unsaveable", KubeApiError> =>
+  /**
+   * Saves `pod`'s sandbox live by its node's agent, running on, its reads and uploads yielding to its node's restores for
+   * `yieldForMs` at the most: the snapshot it took, the generation it holds the workspace at, and whether it reached the
+   * store; null where none was taken; or "unsaveable".
+   */
+  const saveLive = (pool: Pool, workspace: string, pod: V1Pod, yieldForMs: number): Effect.Effect<{ readonly snapshot: string; readonly generation: number; readonly stored: boolean } | null | "unsaveable", KubeApiError> =>
     Effect.gen(function*() {
       const counted = (outcome: string) => Effect.sync(() => liveCheckpoints.add(1, { "alasio.sandbox.live_checkpoint.outcome": outcome }));
       const containerId = baymaId(pod);
@@ -1272,7 +1312,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       const node = pod.spec?.nodeName;
       if (!node || !containerId || pod.spec?.runtimeClassName === undefined || !hook || !stateDir) return null;
       const name = pod.metadata?.name ?? "";
-      const taken = yield* agents.checkpoint(node, { ...ref(pool, workspace), namespace: pool.namespace, pod: name, containerId, hook, podTemplate: { ...templateOfPod(pod) }, live: { stateDir, yieldForMs: liveEveryMs } }).pipe(Effect.result);
+      const taken = yield* agents.checkpoint(node, { ...ref(pool, workspace), namespace: pool.namespace, pod: name, containerId, hook, podTemplate: { ...templateOfPod(pod) }, live: { stateDir, yieldForMs } }).pipe(Effect.result);
       if (taken._tag === "Failure" && unsaveable(taken.failure)) {
         yield* counted("unsaveable");
         return "unsaveable" as const;
@@ -1290,12 +1330,62 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       const { snapshot, bytes, pauseMs, live } = taken.success;
       yield* counted("taken");
       yield* Effect.logInfo(`snapshotted ${named(pool, workspace)} live as ${snapshot} on ${node}, at bayma's generation ${live.generation}: ${bytes} bytes, paused ${pauseMs} ms`);
-      return { snapshot, generation: live.generation };
+      return { snapshot, generation: live.generation, stored: taken.success.durability === "store" };
+    });
+
+  /**
+   * Saves `pod`, bound to `workspace` of `pool`, live in the background, as saveLive does, its node saving RELEASES_PER_NODE
+   * at a time: false where its node saves as many now, nothing begun. What it took kept, as of its bayma idle since
+   * `idleSinceMs`, where it was; `ended` run where it can be saved no more; `after` run once it is through, however it went.
+   */
+  const liveInBackground = (pool: Pool, workspace: string, pod: V1Pod, yieldForMs: number, idleSinceMs: number | null, ended: Effect.Effect<void>, after: Effect.Effect<void> = Effect.void): Effect.Effect<boolean> =>
+    Effect.gen(function*() {
+      const it = named(pool, workspace);
+      const node = pod.spec?.nodeName ?? "";
+      if ((liveOnNode.get(node) ?? 0) >= RELEASES_PER_NODE) return false;
+      liveOnNode.set(node, (liveOnNode.get(node) ?? 0) + 1);
+      yield* Effect.forkDetach(saveLive(pool, workspace, pod, yieldForMs).pipe(
+        Effect.flatMap((saved) => (saved === "unsaveable" ? ended : Effect.sync(() => void (saved ? takenLive.set(it, { ...saved, idleSinceMs }) : undefined)))),
+        Effect.catch((error) => Effect.logWarning(`could not snapshot ${it} live: ${error.message}`)),
+        Effect.ensuring(Effect.andThen(Effect.sync(() => void liveOnNode.set(node, (liveOnNode.get(node) ?? 1) - 1)), after)),
+        withAlasioSpan("alasio.sandbox.live_checkpoint", { attributes: { "alasio.sandbox.name": workspace, "alasio.sandbox.live_checkpoint.idle": idleSinceMs !== null } }),
+        withLogScope("snapshots"),
+      ));
+      return true;
+    });
+
+  const durableNow = (pool: Pool, workspace: string, status: BaymaStatus): Durable => {
+    if (!snapshotted(pool)) return "unsaved";
+    const it = named(pool, workspace);
+    const last = takenLive.get(it);
+    const idle = status.execsRunning === 0 && status.execsQueued === 0 && status.idleSinceMs !== null;
+    if (idle && last?.stored && last.idleSinceMs === status.idleSinceMs && last.generation === status.generation) return "saved";
+    return idleSaving.has(it) ? "saving" : "unsaved";
+  };
+
+  /**
+   * Saves `pod`, bound to `workspace` of `pool`, its bayma idle as `status` says at `now`, live, as the module says: once its
+   * bayma has been idle for idleSaveAfterMs, and once an idle period, where its last save that reached the store does not
+   * hold it as it is.
+   */
+  const savedIdle = (pool: Pool, workspace: string, pod: V1Pod, status: BaymaStatus, now: number, ended: Effect.Effect<void>): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      if (idleSaveAfterMs === undefined || status.execsQueued > 0 || status.idleSinceMs === null || now - status.idleSinceMs < idleSaveAfterMs) return;
+      const it = named(pool, workspace);
+      const period = `${status.generation}@${status.idleSinceMs}`;
+      if (idleSavedFor.get(it) === period || durableNow(pool, workspace, status) !== "unsaved") return;
+      idleSaving.add(it);
+      if (!(yield* liveInBackground(pool, workspace, pod, idleSaveAfterMs, status.idleSinceMs, ended, Effect.sync(() => void idleSaving.delete(it))))) {
+        idleSaving.delete(it);
+        return;
+      }
+      idleSavedFor.set(it, period);
+      yield* Effect.logInfo(`snapshotting ${it} live, idle since ${new Date(status.idleSinceMs).toISOString()} at bayma's generation ${status.generation}, as its last save does not hold it`);
     });
 
   const keepLive = (pool: Pool, workspace: string, pod: V1Pod, status: BaymaStatus, now: number, ended: Effect.Effect<void>): Effect.Effect<void> =>
     Effect.gen(function*() {
-      if (!snapshots || pool.namespace !== mainNamespace || liveEveryMs <= 0) return;
+      if (!snapshots || pool.namespace !== mainNamespace) return;
       const it = named(pool, workspace);
       const taken = takenLive.get(it);
       if (taken && taken.generation !== status.generation) {
@@ -1308,22 +1398,13 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       }
       if (status.execsRunning === 0) {
         busySince.delete(it);
-        return;
+        return yield* savedIdle(pool, workspace, pod, status, now, ended);
       }
+      if (liveEveryMs <= 0) return;
       const since = busySince.get(it) ?? now;
       busySince.set(it, since);
       if (now - Math.max(since, savedLiveAt.get(it) ?? since) < liveEveryMs) return;
-      const node = pod.spec?.nodeName ?? "";
-      if ((liveOnNode.get(node) ?? 0) >= RELEASES_PER_NODE) return;
-      liveOnNode.set(node, (liveOnNode.get(node) ?? 0) + 1);
-      savedLiveAt.set(it, now);
-      yield* Effect.forkDetach(saveLive(pool, workspace, pod).pipe(
-        Effect.flatMap((saved) => (saved === "unsaveable" ? ended : Effect.sync(() => void (saved ? takenLive.set(it, saved) : undefined)))),
-        Effect.catch((error) => Effect.logWarning(`could not snapshot ${it} live: ${error.message}`)),
-        Effect.ensuring(Effect.sync(() => void liveOnNode.set(node, (liveOnNode.get(node) ?? 1) - 1))),
-        withAlasioSpan("alasio.sandbox.live_checkpoint", { attributes: { "alasio.sandbox.name": workspace } }),
-        withLogScope("snapshots"),
-      ));
+      if (yield* liveInBackground(pool, workspace, pod, liveEveryMs, null, ended)) savedLiveAt.set(it, now);
     });
 
   const liveSnapshotOf = (pool: Pool, workspace: string): Effect.Effect<SavedSnapshot | null> =>
@@ -1338,7 +1419,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
 
   const forgetLive = (namespace: string, bound: ReadonlySet<string>): Effect.Effect<void> =>
     Effect.sync(() => {
-      for (const map of [takenLive, busySince, savedLiveAt, spendAgain]) {
+      for (const map of [takenLive, busySince, savedLiveAt, idleSavedFor, spendAgain]) {
         for (const it of [...map.keys()]) if (it.startsWith(`${namespace}/`) && !bound.has(it.slice(namespace.length + 1))) map.delete(it);
       }
     });
@@ -1418,5 +1499,5 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     return releases;
   });
 
-  return { save, saveStopping, endUnsaveable, keepLive, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
+  return { save, saveStopping, endUnsaveable, keepLive, durableNow, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
 });

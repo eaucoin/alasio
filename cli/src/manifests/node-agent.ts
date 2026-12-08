@@ -19,12 +19,14 @@
  *
  * Its bucket and the identity it is reached as are the Secret Neon's setup makes for it
  * (neon/control/kube-setup.ts), taken whole as its environment, and the token the sandbox
- * gateway presents, the Secret both are given. Of the cluster's API it reads the pods alone, as
- * its ServiceAccount, of the namespaces it attaches into: main's, its sessions' and, made with
- * each branch environment (./branch.ts), each branch's (nodeAgentPodReaders), as it watches them
- * to keep what is attached on its node to the pods there are (src/node-agent/attachments.ts),
- * and a restore's pod until it runs, to resume it (src/node-agent/agent.ts): no other right, and
- * nothing of any other namespace.
+ * gateway presents, the Secret both are given. Of the cluster's API it reads the pods, as its
+ * ServiceAccount, of the namespaces it attaches into: main's, its sessions' and, made with each
+ * branch environment (./branch.ts), each branch's (nodeAgentPodReaders), as it watches them to
+ * keep what is attached on its node to the pods there are (src/node-agent/attachments.ts), and a
+ * restore's pod until it runs, to resume it (src/node-agent/agent.ts); and, where idle sessions
+ * are frozen (sessions.freeze), it lists the bindings' Leases of each sessions' namespace, whose
+ * tiers it labels its sandboxes with and freezes by: no other right, and nothing of any other
+ * namespace.
  */
 import type { KubernetesObject, V1DaemonSet, V1Role, V1RoleBinding, V1ServiceAccount, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
 
@@ -41,6 +43,7 @@ import {
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
+  NODE_AGENT_FREEZES_VARIABLE,
   NODE_AGENT_TOKEN_VARIABLE,
   NODE_DIRECTORY,
   nodeAgentStopSeconds,
@@ -131,7 +134,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
           // unsaved, or leave its cache half written (src/node-agent/operations.ts).
           terminationGracePeriodSeconds: nodeAgentStopSeconds(sandboxBytes),
           hostPID: true,
-          // Of the cluster's API, it reads the pods alone (nodeAgentObjects).
+          // Of the cluster's API, it reads the pods, and where sessions are frozen the bindings' Leases, alone (nodeAgentObjects).
           serviceAccountName: NODE_AGENT_ACCOUNT,
           automountServiceAccountToken: true,
           enableServiceLinks: false,
@@ -161,6 +164,8 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               // Its pod's address, which it serves the bucket to its node's restores on (src/node-agent/store-proxy.ts).
               { name: POD_IP_VARIABLE, valueFrom: { fieldRef: { fieldPath: "status.podIP" } } },
               { name: NODE_AGENT_TOKEN_VARIABLE, valueFrom: { secretKeyRef: { name: NODE_AGENT_SECRET, key: "token" } } },
+              // Its node's sandboxes frozen as their sessions idle, where the installation freezes them (sessions.freeze).
+              ...(sessions.freeze ? [{ name: NODE_AGENT_FREEZES_VARIABLE, value: "true" }] : []),
               { name: SNAPSHOT_CACHE_BYTES_VARIABLE, value: String(sizeBytes(sessions.snapshots.nodeCache)) },
               { name: GVISOR_RELEASE_VARIABLE, value: currentGvisorRelease() },
               { name: RESTORES_FROM_BUCKET_SINCE_VARIABLE, value: NODE_PINS.gvisor.restoresFromBucketSince },
@@ -254,21 +259,31 @@ function storeAdmissionReaders(): KubernetesObject[] {
  */
 export function nodeAgentObjects(config: InstallConfig): KubernetesObject[] {
   const agents = daemonSet(config);
-  // Who the agents are, and that they may read the pods of main's namespaces they attach into.
+  // Who the agents are, and that they may read the pods of main's namespaces they attach into, and, where sessions are frozen, its sessions' Leases.
   const serviceAccount: V1ServiceAccount = { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: NODE_AGENT_ACCOUNT, namespace: NAMESPACE, labels: labels("node-agent") } };
   return [
     serviceAccount,
-    ...[NAMESPACE, sessionsNamespace(config, MAIN_ENVIRONMENT)].flatMap(nodeAgentPodReaders),
+    ...nodeAgentPodReaders(NAMESPACE, false),
+    ...nodeAgentPodReaders(sessionsNamespace(config, MAIN_ENVIRONMENT), config.sessions.freeze),
     ...(nodesAdmittedToStore(config) ? storeAdmissionReaders() : []),
     agents,
     verticalPodAutoscaler(agents, "Recommended"),
   ];
 }
 
-/** That the node agents may read the pods of `namespace`, as they watch those of a namespace they attach into: its Role, and its binding. */
-export function nodeAgentPodReaders(namespace: string): KubernetesObject[] {
+/**
+ * That the node agents may read the pods of `namespace`, as they watch those of a namespace they attach into; and, of a sessions'
+ * namespace where idle sessions are frozen (`leases`), its bindings' Leases, whose tiers they label their sandboxes' memory with
+ * (src/node-agent/memory.ts) and freeze by (src/node-agent/freeze.ts): its Role, and its binding.
+ */
+export function nodeAgentPodReaders(namespace: string, leases: boolean): KubernetesObject[] {
   const metadata = { name: NODE_AGENT_ACCOUNT, namespace, labels: labels("node-agent") };
-  const role: V1Role = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata, rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }] };
+  const role: V1Role = {
+    apiVersion: "rbac.authorization.k8s.io/v1",
+    kind: "Role",
+    metadata,
+    rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }, ...(leases ? [{ apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["list"] }] : [])],
+  };
   const binding: V1RoleBinding = {
     apiVersion: "rbac.authorization.k8s.io/v1",
     kind: "RoleBinding",

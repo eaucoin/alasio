@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { MAIN_ENVIRONMENT_NAME } from "./branch/names.ts";
 import type { EventsLog } from "./events/events.ts";
 import { eventsGroup, eventsTopic } from "./events/names.ts";
-import { ALASIO_GATEWAY_CALLER_KEY_VARIABLE, ALASIO_GATEWAY_ENVIRONMENT_VARIABLE, ALASIO_GATEWAY_FOLDERS_VARIABLE, ALASIO_GATEWAY_URL_VARIABLE } from "./gateway/names.ts";
+import {
+  ALASIO_GATEWAY_CALLER_KEY_VARIABLE,
+  ALASIO_GATEWAY_ENVIRONMENT_VARIABLE,
+  ALASIO_GATEWAY_FOLDERS_VARIABLE,
+  ALASIO_GATEWAY_HINT_GAPS_VARIABLE,
+  ALASIO_GATEWAY_HINTS_VARIABLE,
+  ALASIO_GATEWAY_URL_VARIABLE,
+} from "./gateway/names.ts";
 import { getDefaultHarness, type HarnessName } from "./harness/names.ts";
 import { type WakeLog, wakeLogOf } from "./neon/lake-wake.ts";
 import type { GatewayWorkspacesOptions } from "./sandbox/gateway-client.ts";
@@ -52,6 +59,10 @@ export interface AlasioConfig {
    * configuration's harness.bindSessionAhead says.
    */
   readonly bindSessionAhead: boolean;
+  /** Whether alasio tells the sandbox gateway which session each chat's turn ran in, for its promotes (src/gateway/promotes.ts), as the install configuration's sessions.promote says. */
+  readonly hintSessions: boolean;
+  /** Whether its hints carry each conversation's idle gaps, for the gateway's tier policy's decision log (src/gateway/tiers.ts), as the install configuration's sessions.freeze says. */
+  readonly hintGaps: boolean;
   /**
    * alasio's own pod's name, as its Deployment gives it (ALASIO_POD), which it holds its
    * conversations' claims as (src/codex/worker-claims.ts); without it, alasio does not start.
@@ -119,6 +130,8 @@ export function loadAlasioConfig(env: NodeJS.ProcessEnv = process.env): AlasioCo
     folders: env[ALASIO_GATEWAY_FOLDERS_VARIABLE] === "1",
     codexLoginUrl: requireEnv(env, "ALASIO_CODEX_LOGIN_URL"),
     bindSessionAhead: env["ALASIO_BIND_SESSION_AHEAD"] === "1",
+    hintSessions: env[ALASIO_GATEWAY_HINTS_VARIABLE] === "1",
+    hintGaps: env[ALASIO_GATEWAY_HINT_GAPS_VARIABLE] === "1",
     pod: requireEnv(env, "ALASIO_POD").trim(),
     inKubernetes: true,
   };

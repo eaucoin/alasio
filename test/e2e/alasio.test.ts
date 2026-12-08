@@ -14,14 +14,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test, type TestContext } from "node:test";
 
-import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
+import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Lease, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
 import pg from "pg";
 
 import { memoryBytes } from "../../cli/src/capacity.ts";
@@ -35,8 +35,10 @@ import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import type { ScaledObject } from "../../cli/src/manifests/scalers.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
 import { neonStack } from "../../neon/test/stack.ts";
-import { BINDING_LABEL, FREE_LABEL, keyHash, POOL_LABEL } from "../../src/binder/names.ts";
+import { ACTIVE_ANNOTATION, FROZEN_BY_ANNOTATION, RELEASING_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { BINDING_LABEL, FREE_LABEL, keyHash, leaseName, POOL_LABEL } from "../../src/binder/names.ts";
 import { SESSION_FS_ENVIRONMENTS_TOML } from "../../src/codex/sessionfs.ts";
+import { GAP_BINS_MS, SAMPLE_IDLE_GAPS } from "../../src/gateway/gaps.ts";
 import { SESSION_FS_CLAUDE_TOOLS } from "../../src/harness/claude/sessionfs.ts";
 import { GATEWAY_RESTART_MS } from "../../src/sandbox/gateway-passing.ts";
 import { TOKEN_TTL_MS } from "../../src/sandbox/gateway-client.ts";
@@ -49,20 +51,27 @@ import { GVISOR_RELEASE_ANNOTATION, GVISOR_RUNTIME_CLASS_LABELS, SANDBOX_IMAGE }
 import { describeNodeStep, gvisorReleases, NODE_PINS } from "../../cli/src/cluster/node.ts";
 import {
   ATTACH_ROOT,
+  CONTAINERD,
+  GVISOR_RELEASES,
+  frozenDir,
   goferOf,
   gvisorDirectory,
+  gvisorHandler,
   gvisorRuntimeClass,
   LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
   LOADING_SAVE_TEST_TIMINGS_VARIABLE,
   NODE_AGENT_PORT,
+  NODE_AGENT_RUN_DIR,
   NODE_AGENT_TOKEN_VARIABLE,
   restoresIntoStandby,
+  RUNSC_ROOT,
   SAVE_HOOK_SECONDS,
   SNAPSHOT_CACHE_DIR,
   STORE_PROXY_PORT,
   UNSYNCED_DOWNLOAD_BYTES,
   WORKSPACES_ROOT,
 } from "../../src/node-agent/names.ts";
+import { runscFlags } from "../../src/node-agent/runsc.ts";
 import { RESEND_WITHIN_MS } from "../../src/node-agent/s3.ts";
 import type { NetMode } from "../../src/sandbox/index.ts";
 import { BACKGROUND_REPORT, ANSWER as CLAUDE_ANSWER } from "./claude-stand-in.ts";
@@ -114,6 +123,11 @@ import {
   ref,
   restartNodeContainer,
   RELEASE_AFTER_SECONDS,
+  FROZEN_HOLD_MAX_SECONDS,
+  HOLD_FROZEN_SECONDS,
+  SOAK_OPERATORS,
+  SOAK_SECONDS,
+  ARTIFACTS,
   LIVE_EVERY_SECONDS,
   RESTORE_READS,
   runCronJob,
@@ -1618,6 +1632,14 @@ if (inShard("sessions")) {
       assert.deepEqual(await harnessPods(), harnesses);
     });
 
+    test("with idle sessions not frozen, as by default, the node agent freezes no sandbox: a freeze asked of it is answered as of none it freezes", async () => {
+      const session = await newSession("none");
+      const pod = await sessionPod(session);
+      const asked = { namespace: SESSIONS, pod: pod.metadata?.name ?? "" };
+      assert.equal((await agentPost(pod.spec?.nodeName ?? "", "/freeze", asked)).status, 501);
+      assert.equal((await boundPodOf(session))?.name, pod.metadata?.name);
+    });
+
     test("a message runs a turn on Claude Code, the run's stand-in for it, whose answer reaches the operator, and its transcript the lake", async () => {
       await tg.say("/service claude");
       await tg.waitFor((call) => /^Active: Claude$/mu.test(call.payload.text ?? ""));
@@ -2101,6 +2123,71 @@ async function gatewaysMemory(): Promise<{ readonly text: string; readonly peakO
     return { text: `${name}: peak ${mib(peak)} of ${mib(max)}, ${kills} OOM kills, ${restarts} restarts`, over: /^\d+$/u.test(peak) && /^\d+$/u.test(max) && Number(peak) >= Number(max), kills: Number(kills) || 0, restarts };
   }));
   return { text: seen.map(({ text }) => text).join("; "), peakOverLimit: seen.some(({ over }) => over), oomKills: seen.reduce((sum, { kills }) => sum + kills, 0), restarts: seen.reduce((sum, { restarts }) => sum + restarts, 0) };
+}
+
+/** What the node agent on `node` answers `GET <path>` with its token, as the gateway asks it: its body, of a 200 alone. */
+async function agentGet(node: string, path: string): Promise<string> {
+  const pod = (await nodeAgents()).get(node);
+  assert.ok(pod, `no node agent runs ready on ${node}`);
+  return await kube.execOk(NAMESPACE, pod, [
+    "sh",
+    "-c",
+    `curl -sS --fail -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" "http://127.0.0.1:$0$1"`,
+    String(NODE_AGENT_PORT),
+    path,
+  ], { container: "node-agent" });
+}
+
+/** Writes `measured`, as JSON, to `name` among what the job keeps of the run, where it keeps any (ARTIFACTS). */
+function keptAsArtifact(name: string, measured: unknown): void {
+  if (!ARTIFACTS) return;
+  mkdirSync(ARTIFACTS, { recursive: true });
+  writeFileSync(join(ARTIFACTS, name), `${JSON.stringify(measured, null, 1)}\n`);
+}
+
+/** The value of `values`, of which there is one at least, that `share` of them are at or below: the nearest rank's. */
+const percentileOf = (values: readonly number[], share: number): number => values.toSorted((a, b) => a - b)[Math.max(0, Math.ceil(share * values.length) - 1)] ?? 0;
+
+/** The median of `values`, of which there is one at least. */
+const median = (values: readonly number[]): number => {
+  const sorted = values.toSorted((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+};
+
+/** The Ready condition of `pod`, as kubelet's readiness probe says it; undefined where it has none. */
+const readyCondition = (pod: V1Pod | null) => pod?.status?.conditions?.find(({ type }) => type === "Ready");
+
+/**
+ * The most a request may wait for a frozen session's thaw past what it waits for a running one's: 100 ms, the added latency
+ * alasio's tiers allow a frozen session's next request.
+ */
+const THAW_ADDED_BUDGET_MS = 100;
+
+/** The path of the network namespace of the pod `pod` of main's sessions on `node`, as containerd made it for its sandbox. */
+async function networkNamespaceOf(node: string, pod: string): Promise<string> {
+  const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${pod}$' --quiet`)).trim();
+  assert.match(sandbox, /^[0-9a-f]+$/u, `no one sandbox of ${pod} on ${node}: ${sandbox}`);
+  const inspected = JSON.parse(await onNode(node, `k3s crictl inspectp --output json ${sandbox}`)) as { info?: { runtimeSpec?: { linux?: { namespaces?: readonly { type: string; path?: string }[] } } } };
+  const path = inspected.info?.runtimeSpec?.linux?.namespaces?.find(({ type }) => type === "network")?.path;
+  assert.ok(path, `containerd says no network namespace of ${pod}'s sandbox`);
+  return path;
+}
+
+/** Asks the node agent on `node` `POST <path>` of `body` with its token, as the gateway asks it: its status, and how long it took, in ms, as curl timed it. */
+async function agentPost(node: string, path: string, body: unknown): Promise<{ readonly status: number; readonly ms: number }> {
+  const pod = (await nodeAgents()).get(node);
+  assert.ok(pod, `no node agent runs ready on ${node}`);
+  const answered = await kube.execOk(NAMESPACE, pod, [
+    "sh",
+    "-c",
+    `curl -sS -o /dev/null -w '%{http_code} %{time_total}' -X POST -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" -H "content-type: application/json" --data "$2" "http://127.0.0.1:$0$1"`,
+    String(NODE_AGENT_PORT),
+    path,
+    JSON.stringify(body),
+  ], { container: "node-agent" });
+  const [status = "", seconds = ""] = answered.trim().split(" ");
+  return { status: Number(status), ms: Math.round(Number(seconds) * 1000) };
 }
 
 /** The session's current snapshot, as a node agent's API gives it to alasio, from the bucket; null when it has none. */
@@ -2992,6 +3079,754 @@ if (inShard("snapshots")) {
       // A session made now is on the new template.
       const made = await newSession("none");
       assert.equal(cpuOf((await sessionPod(made)).spec), after);
+    });
+  });
+}
+
+if (inShard("tiers")) {
+  describe("sessions frozen as they idle, and promoted as their chat's messages come, each step keeping the session's state", () => {
+    /** The session the steps run on, its key, its REPL's id, what the REPL holds and the digest of the workspace's file each step must keep. */
+    let session: string;
+    let key: string;
+    let sessionId: string;
+    let value: string;
+    let digest: string;
+    const FILE = "/workspace/tiers/kept";
+    /** How long an idle session takes to be frozen at most: releaseAfter, a sweep, its idle save and its settle. */
+    const FROZEN_WITHIN_MS = (RELEASE_AFTER_SECONDS + 240) * 1000;
+
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      await tg.say("/service codex");
+      await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+    });
+
+    after(() => {
+      telegram?.close();
+    });
+
+    /**
+     * That the session's REPL still holds what it was set to, and its workspace's file its bytes, after `step`: read through the
+     * gateway, which binds the session, thawing or restoring it as it must, then said.
+     */
+    async function kept(t: TestContext, step: string): Promise<void> {
+      const seen = await repl.read(session, sessionId);
+      assert.equal(seen.live, value, `after ${step}, the session's REPL holds ${JSON.stringify(seen.live)}`);
+      const read = await inSession(session, digestOf(FILE));
+      assert.equal(read, digest, `after ${step}, the session's workspace file is not as it was written`);
+      t.diagnostic(`after ${step}: its REPL holds ${JSON.stringify(seen.live)}${seen.notice ? `, bayma saying: ${seen.notice.split("\n")[0]}` : ""}; its file's SHA-256 ${read}`);
+    }
+
+    /** The lines the gateway logged that `matches`, every replica's. */
+    const logged = async (matches: (line: string) => boolean) => (await gatewayLogs()).filter(matches);
+    /** A line the gateway logs that `matches`, past the `seen` it had logged before, waited for within `timeoutMs`: from its message on. */
+    const loggedNext = (what: string, matches: (line: string) => boolean, seen: number, timeoutMs: number) =>
+      until(what, async () => {
+        const lines = await logged(matches);
+        const line = lines.length > seen ? lines.at(-1) : undefined;
+        return line === undefined ? undefined : line.slice(Math.max(0, line.indexOf("message=")));
+      }, timeoutMs);
+    /** Whether a line is of the session's pod `pod` frozen. */
+    const frozeOf = (pod: string) => (line: string) => line.includes(`froze ${key}'s pod ${pod}, idle`);
+
+    /** The tier the session's binding's Lease says now; null where it has none. */
+    const tierOf = async () => (await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] ?? null;
+    /** The gateway's pods, and its Deployment. */
+    const gateways = () => kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("sandbox-gateway")) });
+    const GATEWAY_DEPLOYMENT = ref("Deployment", GATEWAY, NAMESPACE);
+    /** Whether the pod `pod` says it is Ready, as kubelet's probe says it. */
+    const ready = (pod: V1Pod | null) => pod?.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True") === true;
+
+    test("a session of gVisor, its REPL set and a file of its workspace written, runs a chat's turn, which tells the gateway the chat's session and its gaps", async (t) => {
+      session = await newSession("none");
+      key = sessionKey(session);
+      const pod = await sessionPod(session);
+      assert.ok(pod.spec?.runtimeClassName?.startsWith("gvisor"), `its pod runs under ${pod.spec?.runtimeClassName ?? "runc"}, of whose sandboxes the node agent freezes none`);
+      value = `kept by ${session} through its tiers`;
+      ({ sessionId } = await repl.set(session, value));
+      digest = await inSession(session, writeRandom(FILE));
+      await tg.calls();
+      await tg.say("hello from the tiers");
+      await tg.waitFor((call) => call.method === "sendRichMessage" && call.payload.rich_message?.markdown === ANSWER);
+      await kept(t, "the turn");
+    });
+
+    test("a session's sandbox, paused through containerd's task API by its node's agent as its Lease says it is frozen, answers its next exec with its state once a bind thaws it", async (t) => {
+      const other = await newSession("none");
+      const pod = await sessionPod(other);
+      const { sessionId: otherId } = await repl.set(other, `held by ${other} as it froze`);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      const asked = { namespace: SESSIONS, pod: name };
+      // Frozen and thawed by its node's agent alone, as long as a thaw takes, as the agent answers it.
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      const thawed = await agentPost(node, "/thaw", asked);
+      assert.equal(thawed.status, 204);
+      // Its Lease says it is frozen; once the gateway's watch has heard of it, as a request that binds nothing is answered as of
+      // no binding serving, its agent freezes it, as a gateway that freezes idle sessions does.
+      const lease = ref("Lease", leaseName(sessionKey(other)), SESSIONS);
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
+      const token = await mainToken(other);
+      await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+      assert.equal((await agentPost(node, "/freeze", asked)).status, 204);
+      // Its next exec, through the gateway, binds it again, which thaws it: its REPL as it was, in the same pod.
+      const began = Date.now();
+      const seen = await repl.read(other, otherId);
+      const answeredMs = Date.now() - began;
+      assert.equal(seen.live, `held by ${other} as it froze`);
+      assert.equal((await boundPodOf(other))?.name, name);
+      assert.equal((await kube.get(lease))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+      t.diagnostic(`thawed through containerd's task API in ${thawed.ms} ms, as its agent answered it; the exec after its freeze answered in ${answeredMs} ms`);
+      assert.equal((await gatewayCall(token, "POST", "/release")).status, 204);
+    });
+
+    test("a thaw on a request's path, timed step by step: the gateway's look at the binding, its Lease's mark and its calls of the node's agent, containerd's resumes and runsc's own, and the request's way through the front to bayma", async (t) => {
+      const other = await newSession("none");
+      const otherKey = sessionKey(other);
+      const pod = await sessionPod(other);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      const lease = ref("Lease", leaseName(otherKey), SESSIONS);
+      const status = async () => {
+        const answered = await gatewayCall(await mainToken(other), "GET", "/status");
+        assert.equal(answered.status, 200, answered.said);
+        return answered.ms;
+      };
+      /** Frozen as the gateway freezes an idle session: its Lease marked, heard, then its pause by its agent. */
+      const freeze = async () => {
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
+        await until(`the gateway's watch to hear ${other} is frozen`, async () => ((await gatewayCall(await mainToken(other), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+        assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
+      };
+      // A running session's request, its pod bound: through the front, its proxy and bayma's answer.
+      const running: number[] = [];
+      for (let n = 0; n < 10; n += 1) running.push(await status());
+      // SAMPLES thaws, each by a request a few seconds into its freeze, as the hold's.
+      const SAMPLES = 10;
+      const requests: number[] = [];
+      for (let n = 0; n < SAMPLES; n += 1) {
+        await freeze();
+        await sleep(3_000);
+        requests.push(await status());
+      }
+      const number = (line: string, label: RegExp) => Number(label.exec(line)?.[1] ?? Number.NaN);
+      const binds = (await gatewayLogs()).filter((line) => line.includes(`thawed ${otherKey}'s pod ${name} for a bind in `)).slice(-SAMPLES);
+      const agentPod = (await nodeAgents()).get(node) ?? "";
+      const thaws = (await kube.logs(NAMESPACE, agentPod, "node-agent")).split("\n").filter((line) => line.includes(`thawed ${SESSIONS}/${name}, frozen `)).slice(-2 * SAMPLES);
+      // Each bind's thaws are two, its second finding nothing frozen; the first of each pair is its real one.
+      const real = thaws.filter((line) => !/: 0 task\(s\) resumed/u.test(line));
+      // runsc's own resume, with no containerd and no shim before it: frozen by the agent, then resumed by the node's runsc as
+      // its shim runs it, each container timed; then thawed by a request, whose resumes containerd refuses, runsc holding them
+      // running already.
+      // The release its RuntimeClass runs, as its annotation says: `gvisor`, the current one's, among them.
+      const runscMs: number[][] = [];
+      // runsc's exit status of each resume, the sandbox's first: what it said where it could not be asked at all.
+      const runscSaid: string[] = [];
+      try {
+        const release = (await kube.get<V1RuntimeClass>(ref("RuntimeClass", pod.spec?.runtimeClassName ?? "")))?.metadata?.annotations?.[GVISOR_RELEASE_ANNOTATION];
+        assert.ok(release, `${name} runs under ${pod.spec?.runtimeClassName}, whose release no annotation says`);
+        const flags = runscFlags(await onNode(node, `cat ${CONTAINERD}/${gvisorHandler(release)}.toml`)).join(" ");
+        const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${name}$' --quiet`)).trim();
+        const ids = (await onNode(node, `k3s crictl ps --pod ${sandbox} --quiet`)).trim().split("\n").filter(Boolean);
+        for (let n = 0; n < 5; n += 1) {
+          await freeze();
+          await sleep(1_000);
+          const said = await onNode(node, [sandbox, ...ids].map((id) => `s=$(date +%s%N); ${GVISOR_RELEASES}/${release}/runsc --root=${RUNSC_ROOT} ${flags} resume ${id} >/dev/null 2>&1; echo "$? $(( ($(date +%s%N) - s) / 1000000 ))"`).join("; "));
+          const lines = said.trim().split("\n");
+          runscSaid.push(lines.join(", "));
+          runscMs.push(lines.map((line) => Number(line.split(" ")[1])));
+          await status();
+        }
+      } catch (error) {
+        runscSaid.push(`runsc not asked: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const medianOf = (values: readonly number[]) => median(values.filter((value) => Number.isFinite(value)));
+      const breakdown = {
+        samples: SAMPLES,
+        runningRequestMs: medianOf(running),
+        thawedRequestMs: medianOf(requests),
+        addedMs: medianOf(requests) - medianOf(running),
+        bindMs: medianOf(binds.map((line) => number(line, / for a bind in (\d+) ms/u))),
+        leaseReadMs: medianOf(binds.map((line) => number(line, /its Lease read in (\d+) ms/u))),
+        podReadMs: medianOf(binds.map((line) => number(line, /its pod in (\d+) ms/u))),
+        agentCallMs: medianOf(binds.map((line) => number(line, / thawed in (\d+) ms/u))),
+        agentThawMs: medianOf(real.map((line) => number(line, /, (\d+) ms in all/u))),
+        agentResumesMs: medianOf(real.map((line) => number(line, /resumed in (\d+) ms/u))),
+        agentEventsSubscribeMs: medianOf(real.map((line) => number(line, /subscribed to in (\d+) ms/u))),
+        runscResumeMs: runscMs[0]?.map((_, index) => medianOf(runscMs.map((each) => each[index] ?? Number.NaN))) ?? [],
+        requests,
+        running,
+        binds: binds.map((line) => line.slice(line.indexOf(" for a bind in ") + 1)),
+        thaws: real.map((line) => line.slice(line.indexOf("thawed "))),
+        runscMs,
+        runscSaid,
+      };
+      keptAsArtifact("thaw-breakdown.json", breakdown);
+      t.diagnostic(JSON.stringify(breakdown));
+      assert.equal(binds.length, SAMPLES, "the gateway logged a bind's thaw of each");
+      await gatewayCall(await mainToken(other), "POST", "/release");
+    });
+
+    test("an idle session is saved live as it idles, its save in the store before any freeze", async (t) => {
+      const said = await loggedNext(`the idle save of ${session}`, (line) => line.includes(`snapshotting ${SESSIONS}/${session} live, idle since `), 0, 180_000);
+      t.diagnostic(said);
+      const saved = await until(`${session}'s idle save in the store`, async () => {
+        const snapshot = await snapshotOf(session);
+        return snapshot?.live === undefined ? undefined : snapshot;
+      }, 180_000);
+      t.diagnostic(`saved live as ${saved.snapshot}, ${saved.bytes} bytes`);
+      await kept(t, "the idle save");
+    });
+
+    test("a request racing the freeze, asked the moment the session's Lease says it is frozen, is answered at once, the session left running or thawed at once", async (t) => {
+      const token = await mainToken(session);
+      // Its Lease marked frozen as its freeze begins, a second before its pause: a bind asked then, as the gateway's front takes it.
+      for (const deadline = Date.now() + FROZEN_WITHIN_MS; (await tierOf()) !== "T1"; await sleep(100)) assert.ok(Date.now() < deadline, `${session}'s freeze never began`);
+      const asked = Date.now();
+      const raced = await gatewayCall(token, "POST", "/bind");
+      const answeredMs = Date.now() - asked;
+      assert.equal(raced.status, 200, raced.said);
+      assert.ok(answeredMs < 15_000, `the request racing the freeze was answered in ${answeredMs} ms`);
+      await until(`${session} running after the race`, async () => ((await tierOf()) === "T0" ? true : undefined), 30_000);
+      const [thawedAtOnce] = await logged((line) => line.includes(`thawed ${key}'s pod `) && line.includes("at once, as it was asked of while it was frozen"));
+      t.diagnostic(`the bind racing the freeze answered ${answeredMs} ms after it was asked; ${thawedAtOnce ? thawedAtOnce.slice(Math.max(0, thawedAtOnce.indexOf("message="))) : "its freeze given up before its pause, or its bind thawed it"}`);
+      await kept(t, "the request racing the freeze");
+    });
+
+    test("an idle session is frozen, its pod kept and its Lease saying T1; a bind thaws it, the same pod answering with its state", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      const froze = await loggedNext(`the freeze of ${session}`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS);
+      t.diagnostic(froze);
+      assert.equal(await tierOf(), "T1");
+      assert.equal((await boundPodOf(session))?.name, pod);
+      // Thawed by a bind, as its next exec binds it through the gateway: the same pod, running again.
+      const asked = Date.now();
+      await kept(t, "the freeze, and the bind that thawed it");
+      t.diagnostic(`thawed by its bind, and answered, ${Date.now() - asked} ms after it was asked`);
+      assert.equal((await boundPodOf(session))?.name, pod);
+      assert.equal(await tierOf(), "T0");
+    });
+
+    test("a session frozen on a node being drained, cordoned first, is thawed, saved and released into its snapshot", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      t.diagnostic(await loggedNext(`${session} frozen again`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const node = (await sessionPod(session)).spec?.nodeName ?? "";
+      const since = Date.now();
+      await kube.patch(ref("Node", node), { spec: { unschedulable: true } });
+      try {
+        t.diagnostic(await loggedNext(`the drain of ${session}`, (line) => line.includes(`releasing ${key}, frozen on ${node}, which is being drained`), 0, 120_000));
+        await untilReleased(session, since, { savingMs: 300_000 });
+        assert.ok(await snapshotOf(session), `${session} was drained into no snapshot`);
+      } finally {
+        await kube.patch(ref("Node", node), { spec: { unschedulable: false } });
+      }
+    });
+
+    test("a message of the session's chat, delivered to the webhook intake as Telegram delivers it, promotes the session: restored ahead of any turn, its next bind joining it, which restores nothing again", async (t) => {
+      assert.equal(await boundPodOf(session), null);
+      // A command, which runs no turn: the session promoted for the chat's message alone.
+      const promotedLine = (line: string) => line.includes(`promoted ${key}, of chat `);
+      const seenBefore = (await logged(promotedLine)).length;
+      await tg.calls();
+      await tg.say("/service");
+      const promoted = await loggedNext(`the promote of ${session}`, promotedLine, seenBefore, 180_000);
+      t.diagnostic(promoted);
+      const into = /, into ([a-z0-9-]+)/u.exec(promoted)?.[1];
+      assert.ok(into, promoted);
+      await until(`${session} bound by its promote`, async () => ((await boundPodOf(session))?.name === into ? true : undefined), 120_000);
+      // Its next bind joins the promote's binding: the same pod, its sandbox restored whole once.
+      const seen = await repl.read(session, sessionId);
+      assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
+      assert.equal((await boundPodOf(session))?.name, into);
+      await kept(t, "the drain, and the promote that restored it");
+    });
+
+    test("a session frozen whose pod is deleted while the gateway is down, none to thaw it and save it, ends within its grace, ended outright by its node's agent, never thawed to run its stop, and is restored from its save as it idled once the gateway is back", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      t.diagnostic(await loggedNext(`${session} frozen again`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const grace = (await kube.get<V1Pod>(ref("Pod", pod, SESSIONS)))?.spec?.terminationGracePeriodSeconds ?? 30;
+      try {
+        await kube.patch(GATEWAY_DEPLOYMENT, { spec: { replicas: 0 } });
+        await until("no gateway left", async () => ((await gateways()).length === 0 ? true : undefined), 300_000);
+        // Deleted as a cut-over or an eviction deletes it, with no gateway to thaw it and save it first.
+        const deleted = Date.now();
+        await kube.remove(ref("Pod", pod, SESSIONS));
+        await until(`${pod} gone`, async () => ((await kube.get(ref("Pod", pod, SESSIONS))) === null ? true : undefined), (grace + 60) * 1000);
+        const endedMs = Date.now() - deleted;
+        t.diagnostic(`${pod}, frozen, ended ${endedMs} ms after its deletion, its grace ${grace} s`);
+        assert.ok(endedMs <= (grace + 30) * 1000, `${pod} ended ${endedMs} ms after its deletion, past its grace of ${grace} s`);
+      } finally {
+        await kube.patch(GATEWAY_DEPLOYMENT, { spec: { replicas: 1 } });
+        await until("a gateway ready again", async () => ((await gateways()).some((each) => !each.metadata?.deletionTimestamp && ready(each)) ? true : undefined), 300_000);
+      }
+      // Its binding lost with its pod, released into its save as it idled, which its next bind restores, into a pod of its own,
+      // running. (The gateway started again knows no chat's hint until its next turn: this comes after the promote's step.)
+      await kept(t, "its frozen pod's deletion with the gateway down");
+      assert.notEqual((await boundPodOf(session))?.name, pod);
+      assert.notEqual(await tierOf(), "T1");
+    });
+
+    test("a frozen session whose pod kubelet evicts, its DisruptionTarget condition written and its sandbox stopped as kubelet does, ends within a minute, ended by its node's agent if its stop does not end it, and is restored from its save as it idled", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      t.diagnostic(await loggedNext(`${session} frozen again`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const node = (await sessionPod(session)).spec?.nodeName ?? "";
+      const sandbox = (await onNode(node, `k3s crictl pods --namespace ${SESSIONS} --name '^${pod}$' --quiet`)).trim();
+      assert.match(sandbox, /^[0-9a-f]+$/u, `no one sandbox of ${pod} on ${node}: ${sandbox}`);
+      // As kubelet evicts a pod for its node's memory: its DisruptionTarget condition written first, then its sandbox stopped, with
+      // no grace, as a hard eviction gives none; its pod, which runs once, never started again.
+      const evicted = Date.now();
+      await kube.patchPodStatus(SESSIONS, pod, { conditions: [{ type: "DisruptionTarget", status: "True", reason: "TerminationByKubelet", message: "The node was low on resource: memory.", lastTransitionTime: new Date(evicted).toISOString() }] });
+      const stopped = await onNode(node, `began=$(date +%s%3N); timeout 120 k3s crictl stopp ${sandbox} 2>&1; echo "exit $? after $(( $(date +%s%3N) - began )) ms"`);
+      t.diagnostic(`the stop of ${pod}'s sandbox, frozen, as kubelet asks it of containerd: ${stopped.trim().split("\n").join("; ")}`);
+      const endedMs = await until(`${pod}'s sandbox ended`, async () => {
+        const now = await kube.get<V1Pod>(ref("Pod", pod, SESSIONS));
+        const statuses = now?.status?.containerStatuses ?? [];
+        return now === null || (statuses.length > 0 && statuses.every(({ state }) => state?.terminated !== undefined)) ? Date.now() - evicted : undefined;
+      }, 180_000);
+      t.diagnostic(`${pod}, frozen, ended ${endedMs} ms after its eviction began`);
+      assert.ok(endedMs <= 60_000, `${pod}, frozen, ended ${endedMs} ms after its eviction began, past a minute`);
+      // Its binding lost with its pod, released into its save as it idled, which its next bind restores, into a pod of its own.
+      await kept(t, "its frozen pod's eviction by kubelet");
+      assert.notEqual((await boundPodOf(session))?.name, pod);
+      assert.notEqual(await tierOf(), "T1");
+    });
+
+    test("a frozen session no bind thaws is held frozen past releaseAfter, as the tier policy holds it, its pod Ready and its binding kept throughout, never released early nor broken; then released once its hold, frozenHoldMax, is through, and comes back from its snapshot", async (t) => {
+      const pod = (await sessionPod(session)).metadata?.name ?? "";
+      const holdingLine = (line: string) => line.includes(`holding ${key} frozen: held `);
+      const holdsBefore = (await logged(holdingLine)).length;
+      t.diagnostic(await loggedNext(`${session} frozen once more`, frozeOf(pod), (await logged(frozeOf(pod))).length, FROZEN_WITHIN_MS));
+      const frozenAt = Date.now();
+      t.diagnostic(await loggedNext(`the hold of ${session}`, holdingLine, holdsBefore, 120_000));
+      // Its last request, as its Lease's active stamp says it: its hold counts from it.
+      const lastRequest = Number((await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[ACTIVE_ANNOTATION]);
+      assert.ok(lastRequest > 0, "its Lease says no last request");
+      const heldUntil = lastRequest + FROZEN_HOLD_MAX_SECONDS * 1000;
+      // Until its hold is all but through, past releaseAfter: Ready, as kubelet's probe of the paused sandbox says it, its binding
+      // held by the same pod, frozen, not being released.
+      let looks = 0;
+      for (; Date.now() < heldUntil - 10_000; await sleep(5_000)) {
+        const [now, lease] = [await kube.get<V1Pod>(ref("Pod", pod, SESSIONS)), await kube.get<V1Lease>(ref("Lease", leaseName(key), SESSIONS))];
+        assert.ok(ready(now), `${pod}, frozen ${Date.now() - frozenAt} ms, is not Ready`);
+        assert.equal(now?.metadata?.deletionTimestamp, undefined, `${pod} was deleted ${Date.now() - lastRequest} ms after its last request, short of its hold`);
+        assert.deepEqual([lease?.spec?.holderIdentity, lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.[RELEASING_ANNOTATION]], [pod, "T1", undefined]);
+        looks += 1;
+      }
+      assert.ok(Date.now() - lastRequest > RELEASE_AFTER_SECONDS * 1000, "the hold looked at ran no longer than releaseAfter");
+      t.diagnostic(`frozen, Ready and held, at each of ${looks} looks, until ${Math.round((Date.now() - lastRequest) / 1000)} s after its last request`);
+      const released = await loggedNext(`the release of ${session} past its hold`, (line) => line.includes(`releasing ${key}, frozen past its hold: held `), 0, (FROZEN_HOLD_MAX_SECONDS + 120) * 1000);
+      t.diagnostic(released);
+      const held = Number(/frozen past its hold: held (\d+) s idle/u.exec(released)?.[1]);
+      assert.equal(held, FROZEN_HOLD_MAX_SECONDS, `held ${held} s, not frozenHoldMax, as its break-even point is far past it`);
+      await untilReleased(session, frozenAt, { savingMs: 300_000 });
+      assert.ok(await snapshotOf(session), `${session} was released into no snapshot`);
+      await kept(t, "the release past its hold");
+    });
+
+    // Last, as it turns freezing off: a session frozen as its installation stops freezing sessions, by alasio up as an operator
+    // turns sessions.freeze off, is resumed by its node's agent as it starts again, or released whole, never left paused.
+    test("a session frozen as sessions.freeze is turned off, by alasio up, is resumed by its node's agent as it starts again, freezing none, and its next turn keeps its state: no freeze record is left, and its Lease runs, or it is released whole", { timeout: 40 * 60_000 }, async (t) => {
+      const pod = await sessionPod(session);
+      const [name, node] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? ""];
+      t.diagnostic(await loggedNext(`${session} frozen once more`, frozeOf(name), (await logged(frozeOf(name))).length, FROZEN_WITHIN_MS));
+      assert.equal(await tierOf(), "T1");
+      const records = async () => (await onNode(node, `ls ${frozenDir(NODE_AGENT_RUN_DIR)} 2>/dev/null || true`)).split("\n").filter((file) => file.endsWith(".json"));
+      assert.ok((await records()).length > 0, "its node's agent holds no record of its freeze");
+      const { configFile } = paths();
+      const config = JSON.parse(readFileSync(configFile, "utf8"));
+      config.install.sessions = { ...config.install.sessions, freeze: false };
+      writeFileSync(configFile, JSON.stringify(config));
+      await alasioOk("up", "--timeout", "20m");
+      // Its node's agent, started again freezing none, resumes what the one before froze, its record removed.
+      await until("its node's agent to resume what the one before froze", async () => ((await records()).length === 0 ? true : undefined), 300_000);
+      await kept(t, "freezing turned off");
+      const now = await boundPodOf(session);
+      const tier = await tierOf();
+      t.diagnostic(now?.name === name ? `resumed in place, its pod ${name}, its Lease ${tier}` : `released whole and restored, its pod now ${now?.name ?? "none"}, its Lease ${tier ?? "none"}`);
+      assert.ok(tier === "T0" || tier === null, `its Lease says ${tier}`);
+      assert.deepEqual(await records(), []);
+    });
+  });
+}
+
+if (inShard("hold")) {
+  describe("a session held frozen for an hour, as long as frozenHoldMax holds one by default", () => {
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+    });
+
+    after(() => {
+      telegram?.close();
+    });
+
+    test("a session frozen for an hour stays Ready, its readiness probe never failing, and a request then thaws it within the thaw's budget, its REPL and its workspace's file kept", { timeout: (HOLD_FROZEN_SECONDS + 1_800) * 1000 }, async (t) => {
+      const session = await newSession("none");
+      const key = sessionKey(session);
+      const pod = await sessionPod(session);
+      assert.ok(pod.spec?.runtimeClassName?.startsWith("gvisor"), `its pod runs under ${pod.spec?.runtimeClassName ?? "runc"}, of whose sandboxes the node agent freezes none`);
+      const [name, node, address] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? "", pod.status?.podIP ?? ""];
+      const value = `held frozen by ${session} for an hour`;
+      const { sessionId } = await repl.set(session, value);
+      const FILE = "/workspace/hold/kept";
+      const digest = await inSession(session, writeRandom(FILE));
+      // What a request through the gateway takes of a running session, its pod bound: the median of five, against which its
+      // thaw's is measured.
+      const running: number[] = [];
+      for (let asked = 0; asked < 5; asked += 1) {
+        const answered = await gatewayCall(await mainToken(session), "GET", "/status");
+        assert.equal(answered.status, 200, answered.said);
+        running.push(answered.ms);
+      }
+      const runningMs = median(running);
+      const readyBefore = readyCondition(await kube.get<V1Pod>(ref("Pod", name, SESSIONS)));
+      assert.equal(readyBefore?.status, "True", `${name} is not Ready before its freeze`);
+      const readySince = String(readyBefore.lastTransitionTime);
+      const netns = await networkNamespaceOf(node, name);
+      // Frozen as the gateway freezes an idle session: its Lease saying so, which the gateway's watch hears, then its pause by its
+      // node's agent. The gateway's tier policy holds it at least releaseAfter, a day in this shard, so only the test thaws it.
+      const lease = ref("Lease", leaseName(key), SESSIONS);
+      await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
+      await until(`the gateway's watch to hear ${session} is frozen`, async () => ((await gatewayCall(await mainToken(session), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+      assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
+      const frozenAt = Date.now();
+      // Every LOOK_MS, for the hour: its Ready condition, as kubelet's probe says it, and kubelet's events of its probe's failures,
+      // which a node keeps an hour; at each of MARKS_MINUTES, what listens in its pod's network namespace, as the host sees it,
+      // and the host's connections to its pod, by their state.
+      const LOOK_MS = 20_000;
+      const MARKS_MINUTES = [5, 15, 30, 60];
+      const notReady: string[] = [];
+      const failures = new Map<string, { readonly count: number; readonly message: string }>();
+      const marks: { readonly minute: number; readonly listening: string; readonly connections: string }[] = [];
+      const look = async () => {
+        const now = await kube.get<V1Pod>(ref("Pod", name, SESSIONS));
+        const ready = readyCondition(now);
+        const minute = Math.round((Date.now() - frozenAt) / 60_000);
+        if (now?.metadata?.deletionTimestamp !== undefined || ready?.status !== "True" || String(ready.lastTransitionTime) !== readySince) {
+          notReady.push(`at ${minute} min: Ready ${ready?.status ?? "unsaid"} since ${String(ready?.lastTransitionTime ?? "never")}${now?.metadata?.deletionTimestamp ? ", deleted" : ""}`);
+        }
+        for (const event of await kube.list<CoreV1Event>("Event", { namespace: SESSIONS, fieldSelector: `involvedObject.name=${name}` })) {
+          if (event.reason !== "Unhealthy") continue;
+          failures.set(event.metadata?.uid ?? event.metadata?.name ?? "", { count: event.count ?? 1, message: event.message ?? "" });
+        }
+      };
+      const mark = async (minute: number) => {
+        const said = await onNode(node, [
+          `nsenter --net=${netns} ss -Hltn 2>&1 || true`,
+          "echo ---",
+          `ss -Htan dst ${address} 2>&1 | awk '{ print $1 }' | sort | uniq -c || true`,
+        ].join("; ")).catch((error: unknown) => `unread: ${error instanceof Error ? error.message : String(error)}\n---\n`);
+        const [listening = "", connections = ""] = said.split("---\n");
+        marks.push({ minute, listening: listening.trim() || "none seen", connections: connections.trim() || "none" });
+        t.diagnostic(`frozen ${minute} min: listening in its network namespace: ${listening.trim().replaceAll("\n", "; ") || "none seen"}; the host's connections to it: ${connections.trim().replaceAll("\n", "; ") || "none"}`);
+      };
+      await mark(0);
+      for (const minute of MARKS_MINUTES) {
+        for (const at = frozenAt + minute * 60_000; Date.now() < at; await sleep(Math.min(LOOK_MS, Math.max(0, at - Date.now())))) await look();
+        await look();
+        await mark(minute);
+      }
+      const held = await kube.get<V1Lease>(lease);
+      assert.deepEqual([held?.spec?.holderIdentity, held?.metadata?.annotations?.[TIER_ANNOTATION]], [name, "T1"], `${session} was not held frozen by ${name} for the hour`);
+      // Thawed by a request through the gateway, as a turn's first exec thaws it: what it took past a running session's.
+      const frozenMs = Date.now() - frozenAt;
+      const thawed = await gatewayCall(await mainToken(session), "GET", "/status");
+      const addedMs = thawed.ms - runningMs;
+      t.diagnostic(`thawed by a request after ${Math.round(frozenMs / 1000)} s frozen: answered ${thawed.status} in ${thawed.ms} ms, ${addedMs} ms past a running session's ${runningMs} ms (${running.join(", ")})`);
+      await mark(Math.round((Date.now() - frozenAt) / 60_000));
+      await look();
+      // Where the thaw's time went, as its node's agent logged it: its resumes, and the rest.
+      const agentPod = (await nodeAgents()).get(node) ?? "";
+      const agentThaw = (await kube.logs(NAMESPACE, agentPod, "node-agent")).split("\n").filter((line) => line.includes(`thawed ${SESSIONS}/${name}, frozen `)).at(-1);
+      const agentSaid = agentThaw?.slice(Math.max(0, agentThaw.indexOf("thawed "))) ?? "none logged";
+      t.diagnostic(`its node's agent: ${agentSaid}`);
+      const gatewayThaw = (await gatewayLogs()).filter((line) => line.includes(`thawed ${key}'s pod ${name} for a bind in `)).at(-1);
+      const gatewaySaid = gatewayThaw?.slice(Math.max(0, gatewayThaw.indexOf("thawed "))) ?? "none logged";
+      t.diagnostic(`the gateway: ${gatewaySaid}`);
+      const seen = await repl.read(session, sessionId);
+      const read = await inSession(session, digestOf(FILE));
+      // Then THAW_SAMPLES short freezes, each thawed by a request seconds in, as the hour's was: the spread of what a thaw adds.
+      const THAW_SAMPLES = 20;
+      const sampled: number[] = [];
+      for (let n = 0; n < THAW_SAMPLES; n += 1) {
+        await kube.patch(lease, { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
+        await until(`the gateway's watch to hear ${session} is frozen again`, async () => ((await gatewayCall(await mainToken(session), "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+        assert.equal((await agentPost(node, "/freeze", { namespace: SESSIONS, pod: name })).status, 204);
+        await sleep(3_000);
+        const answered = await gatewayCall(await mainToken(session), "GET", "/status");
+        assert.equal(answered.status, 200, answered.said);
+        sampled.push(answered.ms - runningMs);
+      }
+      const [sampledP50, sampledP99] = [percentileOf(sampled, 0.5), percentileOf(sampled, 0.99)];
+      t.diagnostic(`${THAW_SAMPLES} short freezes' thaws added p50 ${sampledP50} ms, p99 ${sampledP99} ms: ${sampled.join(", ")}`);
+      // Where each one's time went, as the gateway logged its bind's steps.
+      const sampledSteps = (await gatewayLogs()).filter((line) => line.includes(`thawed ${key}'s pod ${name} for a bind in `)).slice(-THAW_SAMPLES)
+        .map((line) => line.slice(line.indexOf(" for a bind in ") + " for a bind in ".length));
+      t.diagnostic(`their binds: ${sampledSteps.join("; ")}`);
+      const failed = [...failures.values()];
+      const measured = {
+        frozenSeconds: Math.round(frozenMs / 1000),
+        notReady,
+        readinessFailures: failed.reduce((sum, { count }) => sum + count, 0),
+        readinessFailureMessages: [...new Set(failed.map(({ message }) => message))],
+        marks,
+        runningMs: running,
+        thawedMs: thawed.ms,
+        addedMs,
+        agentThaw: agentSaid,
+        gatewayThaw: gatewaySaid,
+        addedBudgetMs: THAW_ADDED_BUDGET_MS,
+        sampledAddedMs: sampled,
+        sampledAddedP50Ms: sampledP50,
+        sampledAddedP99Ms: sampledP99,
+        sampledBinds: sampledSteps,
+        replKept: seen.live === value,
+        fileKept: read === digest,
+      };
+      keptAsArtifact("hold.json", measured);
+      t.diagnostic(JSON.stringify(measured));
+      assert.ok(frozenMs >= HOLD_FROZEN_SECONDS * 1000, `frozen ${frozenMs} ms, short of the hour`);
+      assert.deepEqual(notReady, [], `${name}, frozen, was not Ready throughout`);
+      assert.equal(measured.readinessFailures, 0, `kubelet's readiness probe of ${name}, frozen, failed: ${measured.readinessFailureMessages.join("; ")}`);
+      assert.equal(thawed.status, 200, thawed.said);
+      assert.ok(addedMs <= THAW_ADDED_BUDGET_MS, `the request that thawed ${name} took ${addedMs} ms past a running session's, over the thaw's budget of ${THAW_ADDED_BUDGET_MS} ms`);
+      assert.equal(seen.live, value, `after the hour frozen, the session's REPL holds ${JSON.stringify(seen.live)}`);
+      assert.equal(read, digest, "after the hour frozen, the session's workspace file is not as it was written");
+      assert.ok(sampledP99 <= THAW_ADDED_BUDGET_MS, `the short freezes' thaws added ${sampledP99} ms at p99, over the thaw's budget of ${THAW_ADDED_BUDGET_MS} ms`);
+      assert.equal((await boundPodOf(session))?.name, name);
+    });
+  });
+}
+
+if (inShard("soak")) {
+  describe("conversations soaked for hours, their turns coming as the sample's gaps come, compressed, on an installation that freezes and promotes sessions", () => {
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+    });
+
+    after(() => {
+      telegram?.close();
+    });
+
+    test("conversations whose turns come as the sample's idle gaps do, six times as fast, for the soak's hours, lose no session's state, each turn answered; what alasio did of them kept, anonymous, as the job's artifact", { timeout: (SOAK_SECONDS + 3_600) * 1000 }, async (t) => {
+      const base = telegram?.base ?? "";
+      /** How many times faster than the sample's the gaps come. */
+      const COMPRESSION = 6;
+      /** How often the cluster is looked at, and the gateway's log read. */
+      const SAMPLE_MS = 60_000;
+      const LOGS_MS = 5 * 60_000;
+      const FILE = "/workspace/soak/kept";
+
+      /** A chat of the user `user`'s own, driven as the operator drives theirs: what alasio sends it alone. */
+      const chatOf = (user: number) => {
+        let seen = 0;
+        const own = (call: RecordedCall) => String(call.payload.chat_id) === String(user);
+        const say = (text: string) => throughForward("POST", `${base}/control/message`, { text, chatId: user, userId: user });
+        const waitFor = async (predicate: (call: RecordedCall) => boolean, timeoutMs = 300_000): Promise<RecordedCall> => {
+          for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await sleep(1_000)) {
+            const listed = (await throughForward("GET", `${base}/control/calls?since=${seen}`)) as CallsListing;
+            seen = listed.total;
+            const hit = listed.calls.filter(own).find(predicate);
+            if (hit) return hit;
+          }
+          throw new Error(`alasio sent the chat of ${user} nothing that matched within ${timeoutMs / 1000} s`);
+        };
+        const choose = async (label: RegExp) => {
+          const call = await waitFor((candidate) => tg.buttons(candidate).some((button) => label.test(button.text)));
+          const button = tg.buttons(call).find((candidate) => label.test(candidate.text));
+          const messageId = (call.result as { readonly message_id?: number } | undefined)?.message_id;
+          await throughForward("POST", `${base}/control/callback`, { data: button && "callback_data" in button ? button.callback_data : undefined, chatId: user, userId: user, ...(messageId === undefined ? {} : { messageId }) });
+        };
+        return { say, waitFor, choose, mark: async () => void (seen = ((await throughForward("GET", `${base}/control/calls?since=${seen}`)) as CallsListing).total) };
+      };
+
+      /** A random number generator of `seed`'s, so a run's gaps are the run before's (mulberry32). */
+      const randomOf = (seed: number) => () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
+        mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+      };
+      /** A gap as the sample's come, its bin drawn as their counts weigh it and its length evenly within it, compressed. */
+      const gapOf = (random: () => number): number => {
+        const total = SAMPLE_IDLE_GAPS.reduce((sum, count) => sum + count, 0);
+        let drawn = random() * total;
+        let bin = 0;
+        for (; bin < SAMPLE_IDLE_GAPS.length - 1 && drawn >= (SAMPLE_IDLE_GAPS[bin] ?? 0); bin += 1) drawn -= SAMPLE_IDLE_GAPS[bin] ?? 0;
+        const lower = bin === 0 ? 0 : (GAP_BINS_MS[bin - 1] ?? 0);
+        const upper = GAP_BINS_MS[bin] ?? 2 * lower;
+        return Math.round((lower + random() * (upper - lower)) / COMPRESSION);
+      };
+
+      /** Each conversation: its chat, its session, what its REPL holds and the digest of its workspace's file. */
+      const conversations: { readonly index: number; readonly chat: ReturnType<typeof chatOf>; readonly session: string; readonly sessionId: string; readonly value: string; readonly digest: string }[] = [];
+      for (const [index, user] of SOAK_OPERATORS.entries()) {
+        const chat = chatOf(user);
+        await chat.mark();
+        await chat.say("/workspace");
+        await chat.choose(/New empty workspace/u);
+        await chat.choose(/No internet/u);
+        const created = await chat.waitFor((call) => /Created and mounted session workspace/u.test(call.payload.text ?? ""));
+        const session = /fs-[0-9a-f]+/u.exec(created.payload.text ?? "")?.[0];
+        assert.ok(session, `alasio named no workspace: ${created.payload.text}`);
+        recordSession(session, "none");
+        await bindSession(session);
+        await chat.say("/service codex");
+        await chat.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+        const value = `kept by the soak's conversation ${index}`;
+        const { sessionId } = await repl.set(session, value);
+        const digest = await inSession(session, writeRandom(FILE));
+        conversations.push({ index, chat, session, sessionId, value, digest });
+      }
+      t.diagnostic(`${conversations.length} conversations, each of a chat and a session of its own, soaked for ${SOAK_SECONDS} s, their gaps ${COMPRESSION} times as fast as the sample's`);
+
+      // What the soak measures, by conversation and node index alone: no session, chat or node is named.
+      const began = Date.now();
+      const endsAt = began + SOAK_SECONDS * 1000;
+      const nodeIndex = new Map<string, number>();
+      const nodeOf = (node: string) => `node-${nodeIndex.get(node) ?? nodeIndex.set(node, nodeIndex.size).get(node)}`;
+      const tierOfPod = new Map<string, "T0" | "T1">();
+      const ended = new Map<string, { readonly tier: "T0" | "T1"; readonly why: "evicted" | "oom" }>();
+      const decisions: Record<string, number> = {};
+      const samples: unknown[] = [];
+      const arrivals: { readonly conversation: number; readonly at: number; readonly gapS: number; readonly prior: string; readonly statusMs?: number; readonly turnMs?: number; readonly kept?: boolean; readonly failed?: string }[] = [];
+      const lostState: { readonly conversation: number; readonly at: number; readonly prior: string; readonly what: string }[] = [];
+      const percentile = (values: readonly number[], share: number) => values.length === 0 ? null : values.toSorted((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(share * values.length) - 1)] ?? null;
+      const summary = () => {
+        const statusOf = (prior: string) => arrivals.flatMap((arrival) => (arrival.prior === prior && arrival.statusMs !== undefined ? [arrival.statusMs] : []));
+        const turnOf = (prior: string) => arrivals.flatMap((arrival) => (arrival.prior === prior && arrival.turnMs !== undefined ? [arrival.turnMs] : []));
+        const latencies = (values: readonly number[]) => ({ count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), p99: percentile(values, 0.99), max: percentile(values, 1) });
+        const byTier = (why: "evicted" | "oom") => ({ T0: [...ended.values()].filter((each) => each.why === why && each.tier === "T0").length, T1: [...ended.values()].filter((each) => each.why === why && each.tier === "T1").length });
+        return {
+          conversations: conversations.length,
+          compression: COMPRESSION,
+          seconds: Math.round((Math.min(Date.now(), endsAt) - began) / 1000),
+          arrivals: arrivals.length,
+          failedArrivals: arrivals.filter(({ failed }) => failed !== undefined).length,
+          lostState: lostState.length,
+          evictions: byTier("evicted"),
+          oomKills: byTier("oom"),
+          decisions,
+          requestMs: { running: latencies(statusOf("T0")), thawed: latencies(statusOf("T1")) },
+          turnMs: { running: latencies(turnOf("T0")), frozen: latencies(turnOf("T1")), released: latencies(turnOf("released")) },
+        };
+      };
+      const write = () => {
+        keptAsArtifact("soak.json", { summary: summary(), samples, arrivals, lostState });
+      };
+
+      /** Each SAMPLE_MS: sessions bound on each node, the tiers of the bound, each node's memory against its budget, and the sessions' pods ended by an eviction or an OOM kill. */
+      const sample = async () => {
+        const leases = await kube.list<V1Lease>("Lease", { namespace: SESSIONS });
+        for (const lease of leases) {
+          const holder = lease.spec?.holderIdentity;
+          if (holder) tierOfPod.set(holder, lease.metadata?.annotations?.[TIER_ANNOTATION] === "T1" ? "T1" : "T0");
+        }
+        const pods = await kube.list<V1Pod>("Pod", { namespace: SESSIONS });
+        const bound = pods.filter(({ metadata }) => metadata?.labels?.[BINDING_LABEL] !== undefined && metadata.deletionTimestamp === undefined);
+        const sessionsPerNode: Record<string, number> = {};
+        const tiers = { T0: 0, T1: 0, released: 0 };
+        for (const pod of bound) {
+          const node = nodeOf(pod.spec?.nodeName ?? "");
+          sessionsPerNode[node] = (sessionsPerNode[node] ?? 0) + 1;
+          tiers[tierOfPod.get(pod.metadata?.name ?? "") ?? "T0"] += 1;
+        }
+        tiers.released = Math.max(0, conversations.length - bound.length);
+        for (const pod of pods) {
+          const uid = pod.metadata?.uid ?? "";
+          if (ended.has(uid)) continue;
+          const tier = tierOfPod.get(pod.metadata?.name ?? "") ?? "T0";
+          const statuses = [...(pod.status?.containerStatuses ?? [])];
+          if (statuses.some(({ state, lastState }) => state?.terminated?.reason === "OOMKilled" || lastState?.terminated?.reason === "OOMKilled")) ended.set(uid, { tier, why: "oom" });
+          else if (pod.status?.reason === "Evicted" || pod.status?.conditions?.some(({ type, status, reason }) => type === "DisruptionTarget" && status === "True" && reason === "TerminationByKubelet")) ended.set(uid, { tier, why: "evicted" });
+        }
+        const nodes: Record<string, unknown> = {};
+        for (const node of (await nodeAgents()).keys()) {
+          const read = await agentGet(node, "/memory").catch(() => null);
+          const memory = read === null ? null : (JSON.parse(read) as { readonly totalBytes?: number; readonly availableBytes?: number; readonly budgetBytes?: number; readonly budgetedBytes?: number });
+          nodes[nodeOf(node)] = memory === null || memory.availableBytes === undefined ? null : { totalBytes: memory.totalBytes, availableBytes: memory.availableBytes, budgetBytes: memory.budgetBytes, budgetedBytes: memory.budgetedBytes };
+        }
+        samples.push({ at: Math.round((Date.now() - began) / 1000), sessionsPerNode, tiers, nodes });
+        write();
+      };
+
+      /** The tier policy's decisions, and the promotes, as the gateway logs them: counted by what they were, each line once. */
+      const DECIDED: readonly (readonly [string, RegExp])[] = [
+        ["T0 freeze", /froze \S+'s pod \S+, idle/u],
+        ["T0 release", /releasing \S+, idle for its wait, rather than freezing it/u],
+        ["T1 hold", /holding \S+ frozen: /u],
+        ["T1 release", /releasing \S+, frozen past its hold/u],
+        ["T1 budget", /releasing \S+, the oldest frozen session, .*(budget|available)/u],
+        ["T1 room", /releasing \S+, the oldest frozen session, (?!.*(budget|available))/u],
+        ["T1 drained", /releasing \S+, frozen on \S+, which is being drained/u],
+        ["thawed at once", /thawed \S+'s pod \S+ at once/u],
+        ["promoted", /promoted \S+, of chat /u],
+        ["promote unclaimed", /released \S+, promoted \d+ s ago, which no bind claimed/u],
+        ["promote failed", /the promote of chat \S+ of \S+ failed/u],
+      ];
+      const lastStamp = new Map<string, string>();
+      const readLogs = async () => {
+        const pods = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("sandbox-gateway")) });
+        for (const pod of pods) {
+          const name = pod.metadata?.name ?? "";
+          const lines = (await kube.logs(NAMESPACE, name, "sandbox-gateway", { timestamps: true }).catch(() => "")).split("\n");
+          const since = lastStamp.get(name) ?? "";
+          for (const line of lines) {
+            const stamp = line.slice(0, line.indexOf(" "));
+            if (!stamp || stamp <= since) continue;
+            lastStamp.set(name, stamp);
+            const decided = DECIDED.find(([, pattern]) => pattern.test(line));
+            if (decided) decisions[decided[0]] = (decisions[decided[0]] ?? 0) + 1;
+          }
+        }
+      };
+
+      /** A conversation's turns, each after a gap as the sample's, until the soak is through: each checked for its session's state. */
+      const converse = async (conversation: (typeof conversations)[number]) => {
+        const random = randomOf(1_000 + conversation.index);
+        for (let gap = gapOf(random); Date.now() + gap < endsAt; gap = gapOf(random)) {
+          await sleep(gap);
+          const at = Math.round((Date.now() - began) / 1000);
+          const bound = await boundPodOf(conversation.session).catch(() => null);
+          const lease = bound === null ? null : await kube.get<V1Lease>(ref("Lease", leaseName(sessionKey(conversation.session)), SESSIONS)).catch(() => null);
+          const prior = bound === null ? "released" : lease?.metadata?.annotations?.[TIER_ANNOTATION] === "T1" ? "T1" : "T0";
+          try {
+            // A running or frozen session's first request, timed through the gateway, which thaws a frozen one; a released one's
+            // turn comes first, as its chat's message promotes it.
+            const status = prior === "released" ? undefined : await gatewayCall(await mainToken(conversation.session), "GET", "/status");
+            const asked = Date.now();
+            await conversation.chat.mark();
+            await conversation.chat.say(`turn at ${at} s`);
+            await conversation.chat.waitFor((call) => call.method === "sendRichMessage" && call.payload.rich_message?.markdown === ANSWER, 600_000);
+            const turnMs = Date.now() - asked;
+            const seen = await repl.read(conversation.session, conversation.sessionId);
+            const read = await inSession(conversation.session, digestOf(FILE));
+            const kept = seen.live === conversation.value && read === conversation.digest;
+            if (!kept) lostState.push({ conversation: conversation.index, at, prior, what: seen.live === conversation.value ? "its workspace's file" : "its REPL" });
+            arrivals.push({ conversation: conversation.index, at, gapS: Math.round(gap / 1000), prior, ...(status === undefined ? {} : { statusMs: status.ms }), turnMs, kept });
+          } catch (error) {
+            arrivals.push({ conversation: conversation.index, at, gapS: Math.round(gap / 1000), prior, failed: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+          }
+        }
+      };
+      /** Runs `each` every `everyMs` until the soak is through, a failure of one said and the next run still. */
+      const every = async (everyMs: number, each: () => Promise<void>) => {
+        for (; Date.now() < endsAt; await sleep(everyMs)) await each().catch((error: unknown) => t.diagnostic(`a look failed: ${error instanceof Error ? error.message : String(error)}`));
+      };
+      await Promise.all([...conversations.map(converse), every(SAMPLE_MS, sample), every(LOGS_MS, readLogs)]);
+      await readLogs();
+      await sample();
+      const said = summary();
+      t.diagnostic(JSON.stringify(said));
+      assert.deepEqual(lostState, [], "a session's state was lost");
+      assert.deepEqual(arrivals.filter(({ failed }) => failed !== undefined), [], "a turn failed");
+      assert.ok(said.arrivals >= conversations.length, `the soak's conversations made ${said.arrivals} turns`);
     });
   });
 }

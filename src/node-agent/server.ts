@@ -150,6 +150,17 @@
  *   most, as the workspace's file at `path`, its directories made (204); 403 where any part of
  *   its path is a symlink, 413 where the body is over MAX_WRITE_BYTES, 503 where the node's
  *   mount does not hold the workspace's quota yet.
+ * - `POST /freeze`, `{ namespace, pod, lease? }`: freezes the sandbox of the pod `namespace`/`pod` on
+ *   this node, each of its containers' tasks paused through containerd (./freeze.ts) (204), as one
+ *   frozen already is left; 404 where no sandbox of it runs here, 409 where a container of it does
+ *   not run, as one restored and not yet resumed, or its binding's Lease `lease`, `{ name, version }`,
+ *   is at another version or says it runs; 502 where containerd failed, or the freeze was given
+ *   up, every task it was to pause resumed; 501 where the agent freezes none, as where its
+ *   installation freezes no session.
+ * - `POST /thaw`, `{ namespace, pod }`: thaws it, each task the freeze paused resumed (204), as one
+ *   not frozen is left; 502 where containerd failed. An agent that freezes none has nothing of its
+ *   own frozen, so it answers 204, but where it resumes what an earlier agent froze (./freeze.ts
+ *   makeFreezes resumes), which it thaws as asked.
  * - `GET /healthz`: 200 once it serves.
  *
  * A manifest is ./agent.ts Manifest.
@@ -163,12 +174,16 @@
  * way past its bound is said and left (../shared/http-serve.ts). A client that goes interrupts
  * its read or wait, and leaves its change to end.
  */
+import { readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { Cause, Config, Deferred, Effect, Option, Redacted, Schedule, Schema, type Scope, Stream } from "effect";
 import { type HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { type BindingLease, frozen as frozenLease } from "../binder/bindings.ts";
+import { BINDING_LABEL, KEY_ANNOTATION } from "../binder/names.ts";
+import { volumeIdOfKey } from "../sandbox/names.ts";
 import { INITIAL_EVENTS_END, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
@@ -196,6 +211,7 @@ import {
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
+import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
@@ -204,6 +220,10 @@ import {
   ATTACH_ROOT,
   BACKGROUND_READ_SECONDS_VARIABLE,
   CONTAINERD,
+  AGENT_KEEP_ALIVE_MS,
+  CONTAINERD_SOCKET,
+  frozenDir,
+  NODE_AGENT_FREEZES_VARIABLE,
   DELTA_AFTER_COLD_RESTORE_VARIABLE,
   GVISOR_RELEASES,
   HOLDINGS_WAIT_MS,
@@ -260,6 +280,8 @@ export interface NodeAgentServerOptions {
   readonly memory?: Effect.Effect<NodeMemory>;
   /** What the guard of the node's memory did of its sandboxes (./guard.ts GuardRecords), as `GET /memory/guard` answers it; none unless given. */
   readonly guard?: GuardRecords;
+  /** The freezes of the node's sandboxes (./freeze.ts), as `POST /freeze` and `POST /thaw` ask them; none unless given. */
+  readonly freezes?: Freezes;
   /** How long a request asking how a checkpoint or a prepare stands waits for it to end: OPERATION_ANSWER_MS, but for tests. */
   readonly answerWithinMs?: number;
   /** How long the API's stop waits for the requests under way to end once interrupted: HTTP_STOP_WAIT_MS, but for tests. */
@@ -327,6 +349,9 @@ const STATUS: Readonly<Record<string, number>> = {
   JuicefsError: 503,
   StandbyImageRefused: 403,
   StandbyUnavailable: 409,
+  NoSandbox: 404,
+  NotFreezable: 409,
+  ContainerdError: 502,
 };
 
 const SNAPSHOT = /^\/snapshots\/([^/]+)\/([^/]+)$/u;
@@ -458,6 +483,7 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   standbys = makeStandbyRestores(),
   memory,
   guard,
+  freezes,
   answerWithinMs = OPERATION_ANSWER_MS,
   stopWaitMs = HTTP_STOP_WAIT_MS,
 }: NodeAgentServerOptions): Effect.fn.Return<{ readonly port: number }, HttpServerError.ServeError, Scope.Scope> {
@@ -598,6 +624,12 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
     if (method === "GET" && url === "/memory/guard") {
       return Effect.succeed(guard === undefined ? answer(501, { error: "this node agent guards no memory of its node" }) : answer(200, { sandboxes: guard.all() }));
     }
+    if (method === "POST" && (url === "/freeze" || url === "/thaw")) {
+      // One that freezes none freezes no sandbox; it thaws what an earlier agent froze, where it resumes it, and has none else to thaw.
+      if (url === "/freeze" && !freezes?.freezing) return Effect.succeed(answer(501, { error: "this node agent freezes no sandbox" }));
+      if (freezes === undefined) return body(FreezeRequest).pipe(Effect.as(HttpServerResponse.empty({ status: 204 })));
+      return body(FreezeRequest).pipe(Effect.flatMap(url === "/freeze" ? freezes.freeze : freezes.thaw), Effect.as(HttpServerResponse.empty({ status: 204 })));
+    }
     if (method === "GET" && url === "/attachments") return workspaces.attachments.pipe(Effect.map((attachments) => answer(200, { attachments })));
     if (method === "POST" && url === "/sync") {
       return body(SyncRequest).pipe(Effect.flatMap(workspaces.sync), Effect.as(HttpServerResponse.empty({ status: 204 })));
@@ -645,7 +677,9 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   // Its waits interruptible, its changes run to their end, its stop bounded (../shared/http-serve.ts); before it
   // interrupts the waits, what is held for a change is refused at once.
   return yield* serveBounded(handle, {
-    server: () => createServer(),
+    // Its callers' connections kept open while they idle, as it tells them, so a thaw asked after minutes of quiet opens none of
+    // its own.
+    server: () => createServer({ keepAliveTimeout: AGENT_KEEP_ALIVE_MS }),
     port,
     host,
     name: "the node agent's API",
@@ -812,12 +846,57 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
     compacted: workspaces.setCompacted,
     restores,
   });
+  // Where its installation freezes idle sessions, its sandboxes frozen and thawed through containerd's task API, what it froze
+  // recorded beside its restores' tokens, and its sandboxes' tiers read from their bindings' Leases, as its gauges are read and
+  // its API answers, not by its guard, which looks far oftener, by what it froze. Where it freezes none, it reads no Lease,
+  // makes no client of containerd, and answers no freeze, as before freezes were.
+  const freezing = yield* Config.Boolean(NODE_AGENT_FREEZES_VARIABLE).pipe(Config.withDefault(false));
+  const leases = (namespace: string) =>
+    kube.list("coordination.k8s.io/v1", "Lease", namespace, BINDING_LABEL).pipe(
+      Effect.map((listed) => listed as readonly BindingLease[]),
+      Effect.catch((error) => Effect.as(Effect.logWarning(`could not read the binding Leases of ${namespace}, so its sandboxes' tiers are as the agent froze them: ${error.message}`), null)),
+    );
+  // Where it freezes none, but an earlier agent of its node, which froze, left what it froze recorded, as its installation froze
+  // sessions and freezes none since: those sandboxes resumed, by containerd's task API, which alone then makes it load
+  // containerd's client; none frozen is left paused.
+  const resuming = !freezing && (yield* Effect.promise(() => readdir(frozenDir(runDir)).then((files: readonly string[]) => files.some((file) => file.endsWith(".json")), () => false)));
+  if (resuming) yield* Effect.logInfo("resuming what an earlier node agent froze, as this one freezes none");
+  const freezes = freezing || resuming
+    ? makeFreezes({
+      resumes: resuming,
+      runsc,
+      // containerd's client, and gRPC's with it, loaded only where the agent freezes: one that freezes none loads neither.
+      tasks: yield* Effect.flatMap(Effect.promise(() => import("./containerd.ts")), ({ makeContainerdTasks }) => makeContainerdTasks({ socket: CONTAINERD_SOCKET })),
+      dir: frozenDir(runDir),
+      cluster: !freezing ? undefined : {
+        leases: (namespace) =>
+          Effect.map(leases(namespace), (listed) =>
+            listed?.map((lease) => ({ name: lease.metadata?.name ?? "", version: lease.metadata?.resourceVersion ?? "", holder: lease.spec?.holderIdentity ?? null, frozen: frozenLease(lease) })) ?? null),
+        deleting: (namespace, pod) =>
+          kube.read("v1", "Pod", namespace, pod).pipe(
+            Effect.map((read) => (read === null ? ("gone" as const) : (deletionBeganAt(read as V1Pod) ?? (evicting(read as V1Pod) ? ("evicted" as const) : ("running" as const))))),
+            Effect.orElseSucceed(() => null),
+          ),
+        // Its processes killed as an abandoned restore's are, by its pod's uid and its session's workspace.
+        end: (namespace, pod) =>
+          Effect.gen(function*() {
+            const read = (yield* kube.read("v1", "Pod", namespace, pod)) as V1Pod | null;
+            const uid = read?.metadata?.uid;
+            const workspace = volumeIdOfKey(read?.metadata?.annotations?.[KEY_ANNOTATION] ?? "");
+            if (!uid || !workspace) return yield* Effect.fail({ message: `${namespace}/${pod} names no session's workspace, or is gone` });
+            yield* agent.abandon({ environment: namespace, workspace, namespace, pod, uid });
+          }),
+      },
+    })
+    : undefined;
+  // What it recorded of its freezes looked at as the module says, every SWEEP_MS.
+  if (freezes) yield* Effect.forkScoped(Effect.repeat(freezes.sweep, Schedule.spaced(FREEZES_SWEEP_MS)));
   // What the node's memory holds, its sandboxes' and the budget of what is held ahead, as gauges and as its API answers it.
-  const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT };
+  const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT, ...(freezing ? { frozenDir: frozenDir(runDir), leases } : {}) };
   yield* observeNodeMemory(memory);
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
-  const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard });
+  const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });
   // What is attached on the node, kept to the pods the cluster has on it.
   yield* convergeAttachments({ node, workspaces }).pipe(Effect.provide(KubeClient.layer));
   // As it stops, before its API does: its restores' reads of the bucket done first.

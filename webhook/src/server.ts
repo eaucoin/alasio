@@ -13,8 +13,14 @@
  * before it registers one) and /metrics (Prometheus, for the stack's collector), with the
  * certificate's expiry, which an alert watches.
  *
+ * Where chats' sessions are promoted, it asks the sandbox gateway to promote each written
+ * update's chat's session, its one other reach, with a token that promotes alone (./intake.ts
+ * promoteBy).
+ *
  * Environment: WEBHOOK_PORT, HEALTH_PORT, WEBHOOK_TLS, WEBHOOK_ROUTES (the routes Secret's
- * directory), LOG_BROKERS, LOG_USERNAME, LOG_PASSWORD.
+ * directory), LOG_BROKERS, LOG_USERNAME, LOG_PASSWORD; and, where it promotes, PROMOTE_URL (the
+ * sandbox gateway's address) and PROMOTE_TOKEN_DIR (its token's Secret's directory, read again
+ * with the routes).
  */
 import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -24,7 +30,7 @@ import { join } from "node:path";
 
 import { ProduceAcks, Producer } from "@platformatic/kafka";
 
-import { intakeHandler, type Outcome, rateLimiter } from "./intake.ts";
+import { intakeHandler, type Outcome, promoteBy, rateLimiter, readPromoteToken } from "./intake.ts";
 import { readRoutes, type Route } from "./routes.ts";
 
 /** How often the routes and the certificate are read again: within the kubelet's own sync of a Secret's files. */
@@ -88,15 +94,40 @@ const produce = async (topic: string, key: string, value: Buffer): Promise<void>
   logReached = true;
 };
 
+// Where it promotes: each written update's chat's session, asked of the sandbox gateway; what fails of it logged, and counted.
+// Its token is its Secret's, mounted (PROMOTE_TOKEN_DIR), read again with the routes and the certificate: one given the gateway's
+// address before the stack's setup has written it promotes none until it has, said and exported, and takes Telegram's updates
+// all the same, as it is reached from the internet and must not stop for a promote's token; and one written anew, as its key
+// is rotated, is used from its next read.
+const promoteUrl = process.env["PROMOTE_URL"]?.trim();
+const promoteTokenDir = process.env["PROMOTE_TOKEN_DIR"]?.trim();
+let promoteToken: string | null = null;
+const loadPromoteToken = (): void => {
+  if (!promoteUrl || !promoteTokenDir) return;
+  const read = readPromoteToken(promoteTokenDir);
+  if ((read === null) !== (promoteToken === null)) log(read === null ? "promoting no chat's session, as no token for it is given yet" : "promoting chats' sessions, its token read", {});
+  promoteToken = read;
+};
+loadPromoteToken();
+let unpromoted = 0;
+let untokened = 0;
+const promote = promoteUrl
+  ? promoteBy(promoteUrl, () => promoteToken, (why) => {
+    unpromoted += 1;
+    log("a promote was not taken", { why });
+  }, () => void (untokened += 1))
+  : undefined;
+
 const server = createHttpsServer(
   { ...tls, minVersion: "TLSv1.2", requestTimeout: 15_000, headersTimeout: 10_000, keepAliveTimeout: 30_000 },
-  intakeHandler({ routes: () => routes, produce, allow: rateLimiter(RATE.perSecond, RATE.burst), counted }),
+  intakeHandler({ routes: () => routes, produce, allow: rateLimiter(RATE.perSecond, RATE.burst), counted, promote }),
 );
 server.listen(Number(required("WEBHOOK_PORT")), "0.0.0.0", () => log("serving Telegram's deliveries", { environments: [...routes.values()].map(({ environment }) => environment) }));
 
 const reload = setInterval(() => {
   try {
     loadRoutes();
+    loadPromoteToken();
     if (loadTls()) {
       server.setSecureContext(tls);
       log("certificate read again", { expiresAt: new Date(expiresAt * 1000).toISOString() });
@@ -129,6 +160,20 @@ const health = createHttpServer((request, response) => {
       "# HELP webhook_requests_total Requests the intake answered, by outcome and environment",
       "# TYPE webhook_requests_total counter",
       ...[...counts].map(([labels, count]) => `webhook_requests_total{${labels}} ${count}`),
+      // Where it promotes alone: what failed, and whether it has its token, the promotes it could not ask for want of one.
+      ...(promote
+        ? [
+          "# HELP webhook_promotes_failed_total Promotes the sandbox gateway did not take in time",
+          "# TYPE webhook_promotes_failed_total counter",
+          `webhook_promotes_failed_total ${unpromoted}`,
+          "# HELP webhook_promote_token_missing Whether the intake promotes chats' sessions but has no token for it yet (1), so promotes none",
+          "# TYPE webhook_promote_token_missing gauge",
+          `webhook_promote_token_missing ${promoteToken === null ? 1 : 0}`,
+          "# HELP webhook_promotes_untokened_total Promotes not asked, as the intake had no token for them",
+          "# TYPE webhook_promotes_untokened_total counter",
+          `webhook_promotes_untokened_total ${untokened}`,
+        ]
+        : []),
       "# HELP webhook_routes The environments the intake routes",
       "# TYPE webhook_routes gauge",
       `webhook_routes ${routes.size}`,

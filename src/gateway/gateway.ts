@@ -14,10 +14,11 @@
  * pools' refusals by the sandbox pods' policy are counted every REFUSALS_MS (./refusals.ts);
  * what of main's snapshots no workspace has a use for is collected every COLLECT_MS
  * (./snapshots.ts collect); the platform's pods waiting for room on the node their claims hold
- * them to are given it every ROOM_MS, by the one replica that holds the room's Lease (./room.ts); and, where restores read the bundled store from
- * the nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
- * (./store-admission.ts).
- * What stops it is logged.
+ * them to are given it every ROOM_MS, by the one replica that holds the room's Lease (./room.ts); where restores read the
+ * bundled store from the nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
+ * (./store-admission.ts); and, where its configuration says so, chats' sessions are promoted ahead of their turns as the
+ * webhook intake asks (./promotes.ts), and idle sessions frozen rather than released, held frozen for as long as the tier
+ * policy says (./sessions.ts, ./tiers.ts). What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
@@ -30,6 +31,7 @@ import { FetchHttpClient } from "effect/http";
 import { Binder } from "../binder/binder.ts";
 import { type BindingNamespaces, LiveBindings } from "../binder/live.ts";
 import { reconcile } from "../binder/bindings.ts";
+import { makeFreezes } from "../binder/freezes.ts";
 import { environmentKey } from "../binder/names.ts";
 import { serveBinder } from "../binder/server.ts";
 import type { HeldTo } from "../binder/tokens.ts";
@@ -49,12 +51,16 @@ import {
   GATEWAY_CONFIG_VARIABLE,
   GatewayConfig,
   heldToHarness,
+  promoteToken,
 } from "./names.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
+import { makePromotes, PROMOTE_HOLD_MS } from "./promotes.ts";
 import { makeRoomKeeper, ROOM_LEASE_MS, ROOM_MS } from "./room.ts";
+import { memoryRequestOf } from "./node-memory.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 import { keepNodesAdmitted } from "./store-admission.ts";
+import { makeTierInputs } from "./tiers.ts";
 
 /** How often bound pods are looked at for one to release, and at their sandboxes: each pod's bayma is asked no oftener than its polls (./sessions.ts). */
 const SWEEP_MS = 5_000;
@@ -103,6 +109,10 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     };
     const live = Context.get(yield* Layer.build(LiveBindings.layer({ namespaces })), LiveBindings);
     const baymaTelemetry = sandboxBaymaTelemetryEnv();
+    // The freezes of the sessions' pods, where they are frozen, which the front passes its requests by (../binder/freezes.ts).
+    const freezes = config.freeze ? makeFreezes() : undefined;
+    // What the tier policy reads of each session, as alasio's hints and the promotes tell it (./tiers.ts), where sessions are frozen.
+    const tierInputs = config.freeze ? makeTierInputs() : undefined;
     const sessions = yield* makeSessions(
       {
         environments,
@@ -115,10 +125,40 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         mainNamespace: config.environment.namespace,
         // Bound pods' bayma exports each signal the gateway exports, to the receiver, where the installation exports any.
         telemetry: config.receiver && Object.keys(baymaTelemetry).length > 0 ? { ...config.receiver, env: baymaTelemetry } : undefined,
+        // Idle sessions frozen rather than released, where the installation freezes them, once a save of theirs as they idled is in
+        // the store and holds them as they are.
+        freeze: freezes
+          ? {
+            freezes,
+            inputs: tierInputs,
+            holdMaxMs: config.frozenHoldMaxSeconds === null ? undefined : config.frozenHoldMaxSeconds * 1000,
+            promoteHoldMs: config.promote ? PROMOTE_HOLD_MS : undefined,
+          }
+          : undefined,
+        // A node's room, as the pods of alasio's own namespaces hold it, those whose bindings it watches, and its other pods' reserve.
+        roomNamespaces: namespaces.current,
+        otherPodsReserveBytes: config.otherPodsReserveBytes,
+        // A promote's restore's pod of a class one below a turn's.
+        ...(config.promotePriorityClass ? { promotePriorityClass: config.promotePriorityClass } : {}),
       },
       agents,
       binder,
     );
+    // Chats' sessions promoted ahead of their turns, where the installation promotes them (./promotes.ts); and alasio's hints
+    // heard, with its conversations' gaps, where it promotes them or freezes idle ones.
+    const promotes = config.promote || config.freeze
+      ? yield* makePromotes({
+        environments,
+        sessions,
+        binder,
+        agents,
+        token: promoteToken(callerKey),
+        requestBytes: (mode) => memoryRequestOf((config.snapshots?.templates[mode].current as V1PodTemplateSpec | undefined)?.spec),
+        inputs: tierInputs,
+        roomNamespaces: namespaces.current,
+        otherPodsReserveBytes: config.otherPodsReserveBytes,
+      })
+      : null;
     // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).
     const folders = config.folders
       ? yield* makeFolders({
@@ -228,14 +268,19 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       podPort: config.podPort,
       poolOf: (key, options) =>
         folders && folderOfKey(key) ? folders.place(key, options) : conversationOfHarnessKey(key) ? harnesses.place(key, options) : sessions.place(key, options),
-      // The folder instances' listing, where there are folder instances; the rest, the sessions'.
+      // The folder instances' listing, where there are folder instances; chats' hints, where sessions are promoted; the rest, the sessions'.
       operate: (claims, operation) =>
         folders && /^\/folders(\/|$)/u.test(operation.path)
           ? folders.operate(claims, operation)
           : /^\/harnesses(\/|$)/u.test(operation.path)
           ? harnesses.operate(claims, operation)
+          : promotes && /^\/hints(\/|$)/u.test(operation.path)
+          ? promotes.operate(claims, operation)
           : sessions.operate(claims, operation),
+      ...(promotes && config.promote ? { promote: promotes.promote } : {}),
       routeHeld: live.holds,
+      boundOf: live.boundOf,
+      freezes,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),
       // What a harness's bound host tells, told its environment's alasio as the gateway's, the host holding no principal of the log.

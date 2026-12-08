@@ -34,6 +34,8 @@ export const NODE_AGENT_RUN_DIR = "/run/alasio/node-agent";
 export const NODE_AGENT_RUN_DIR_VARIABLE = "ALASIO_NODE_AGENT_RUN_DIR";
 /** The socket a node agent serves the snapshots bucket on, on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
 export const storeSocket = (runDir: string): string => `${runDir}/store.sock`;
+/** The directory a node agent records the sandboxes it froze in (./freeze.ts), on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
+export const frozenDir = (runDir: string): string => `${runDir}/frozen`;
 /** The file a node agent keeps its restores' tokens in, on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
 export const storeTokensFile = (runDir: string): string => `${runDir}/tokens.json`;
 /** The file a node agent keeps the restores it follows the reads of by their gofers' counts in (./gofer-reads.ts), on its node, in `runDir`. */
@@ -132,6 +134,22 @@ export const GVISOR_RELEASE_VARIABLE = "ALASIO_GVISOR_RELEASE";
 /** The variable that gives the node agent the first gVisor release that restores straight from the bucket (restoresFromBucket). */
 export const RESTORES_FROM_BUCKET_SINCE_VARIABLE = "ALASIO_GVISOR_RESTORES_FROM_BUCKET_SINCE";
 
+/** The topics of the events containerd tells of a task paused and resumed (./containerd.ts). */
+export const PAUSED_TOPIC = "/tasks/paused";
+export const RESUMED_TOPIC = "/tasks/resumed";
+
+/**
+ * The variable that says the node agent freezes its node's sandboxes, as the installation's sessions.freeze says: "true" where
+ * it does (./freeze.ts), its sandboxes' tiers then read from their bindings' Leases (./memory.ts); none frozen, and no Lease read,
+ * unless it says so.
+ */
+export const NODE_AGENT_FREEZES_VARIABLE = "ALASIO_NODE_AGENT_FREEZES";
+/**
+ * Where k3s's containerd serves its API, under the node's /run, which the agent has at the same path
+ * (cli/src/manifests/node-agent.ts): k3s's alone, alasio's targets all running k3s. Where no containerd serves there, each
+ * freeze fails, answered 502, and its gateway releases the session as it would have unfrozen (../gateway/sessions.ts).
+ */
+export const CONTAINERD_SOCKET = "/run/k3s/containerd/containerd.sock";
 /** Where k3s's containerd reads its template, and runsc its options. */
 export const CONTAINERD = "/var/lib/rancher/k3s/agent/etc/containerd";
 
@@ -189,6 +207,35 @@ export const ATTACHED_FILES: readonly string[] = ["token", "env", BINDING_FILE, 
 export const NODE_MEMORY_RESERVED_BYTES = (1024 + 512) * 1024 ** 2;
 export const NODE_MEMORY_SOFT_EVICTION_BYTES = 1536 * 1024 ** 2;
 export const NODE_MEMORY_HARD_EVICTION_BYTES = 1024 ** 3;
+
+/**
+ * A node's memory as kubelet weighs it to evict: whether kubelet says the node is under memory pressure (its MemoryPressure
+ * condition); what it has available, null where that is not read; and the available memory below which its kubelet evicts,
+ * as its configuration (/configz) says it, null where that is not known.
+ */
+export interface NodeMemoryPressure {
+  readonly pressure: boolean;
+  readonly availableBytes: number | null;
+  readonly evictsBelowBytes: number | null;
+}
+
+/**
+ * Whether `node` is under memory pressure, or within `marginBytes` of it: its kubelet says so, or what it has available is
+ * under the threshold its kubelet evicts below, or NODE_MEMORY_SOFT_EVICTION_BYTES, the one alasio starts its kubelets with,
+ * where that is not known, plus `marginBytes`. The one judgement of it alasio makes: alasio status's (cli/src/capacity.ts)
+ * and the gateway's of a promote's node (src/gateway/promotes.ts). What is available is each one's own reading of it, and the
+ * two differ: status's is the node's memory less its working set, as the metrics server measures it; the gateway's
+ * MemAvailable, as the node's agent reads it (GET /memory), which counts what the kernel could reclaim of the page cache.
+ */
+export const underMemoryPressure = ({ pressure, availableBytes, evictsBelowBytes }: NodeMemoryPressure, marginBytes = 0): boolean =>
+  pressure || (availableBytes !== null && availableBytes < (evictsBelowBytes ?? NODE_MEMORY_SOFT_EVICTION_BYTES) + marginBytes);
+
+/**
+ * How long the node agent's API keeps a caller's connection open while it idles, which it tells its callers (Keep-Alive), and
+ * the gateway's fetch keeps it so, past the 4 s it keeps one by default: longer than the quiet before a frozen session's next
+ * request, so the thaw it waits on opens no connection.
+ */
+export const AGENT_KEEP_ALIVE_MS = 10 * 60_000;
 
 /** The root the gVisor shims run runsc with for Kubernetes' containers, under the node's /run. */
 export const RUNSC_ROOT = "/run/containerd/runsc/k8s.io";

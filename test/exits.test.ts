@@ -62,7 +62,7 @@ test("a file whose tests leave nothing running ends on its own once they have", 
   assert.ok(ended, said);
 });
 
-for (const file of ["test/gateway-sessions.test.ts", "test/http-serve.test.ts", "test/lake-drain.test.ts", "test/node-agent.test.ts", "test/upgrades.test.ts"]) {
+for (const file of ["test/agent-calls.test.ts", "test/gateway-freezes.test.ts", "test/gateway-promotes.test.ts", "test/gateway-sessions.test.ts", "test/gateway-tiers.test.ts", "test/http-serve.test.ts", "test/lake-drain.test.ts", "test/node-agent-freeze.test.ts", "test/node-agent.test.ts", "test/upgrades.test.ts"]) {
   test(`${file} passes, and its process ends on its own within ${ENDS_WITHIN_MS / 1000} s of its tests' end`, { timeout: 1_200_000 }, async (t) => {
     const { code, said, ended } = await ran(file, ENDS_WITHIN_MS, t.signal);
     assert.ok(ended, `${file} was held open past ${ENDS_WITHIN_MS / 1000} s after its tests ended, having said:\n${said}`);

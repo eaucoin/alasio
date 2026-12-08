@@ -10,7 +10,7 @@ import type { V1Lease, V1Pod } from "@kubernetes/client-node";
 import { BINDING_LABEL, keyHash, leaseName } from "../../src/binder/names.ts";
 import { STANDBY_ANNOTATION, STANDBY_LABEL } from "../../src/kube/sandbox-shape.ts";
 import type { Manifest } from "../../src/node-agent/agent.ts";
-import type { NodeMemory, SandboxState } from "../../src/node-agent/memory.ts";
+import { memoryByTier, type NodeMemory, type SandboxTier } from "../../src/node-agent/memory.ts";
 import { SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
@@ -78,8 +78,9 @@ export async function restore<D = null>(node: string, workspace: string, session
   // What the node agent reads of the node's memory (src/node-agent/memory.ts): this sandbox's, as its pod's cgroup and its Sentry
   // say it, and the node's budget of what is held ahead; none from an agent that does not answer it.
   const nodeMemory = await agentOk(node, "GET", "/memory").then((said) => JSON.parse(said) as NodeMemory, () => null);
-  // Its node's sandboxes', by their pods' state: the states alasio has, its tiers (frozen, reclaimed) yet to come with their control.
-  const byState = (state: SandboxState) => nodeMemory?.sandboxes.filter((sandbox) => sandbox.state === state).reduce((sum, { bytes }) => sum + (bytes ?? 0), 0) ?? null;
+  // Its node's sandboxes', by their pods' tier, as the agent's gauges say them (alasio.node_agent.sandboxes{,.memory}).
+  const tiers = nodeMemory === null ? null : memoryByTier(nodeMemory.sandboxes);
+  const byTier = (tier: SandboxTier) => tiers?.[tier].memory.cgroup ?? null;
   const agentMemory = nodeMemory === null ? null : {
     sandbox: nodeMemory.sandboxes.find((sandbox) => sandbox.pod === name) ?? null,
     available_bytes: nodeMemory.availableBytes,
@@ -92,6 +93,8 @@ export async function restore<D = null>(node: string, workspace: string, session
     agent_events: nodeMemory.agentEvents,
     budget_bytes: nodeMemory.budgetBytes,
     budgeted_bytes: nodeMemory.budgetedBytes,
+    // Each tier's sandboxes, their memory by part and the newest version of the Leases their tier was read from.
+    tiers,
   };
   // Restored into a standby of its node's (src/gateway/standbys.ts), or into a pod made for it.
   const standby = pod.metadata?.annotations?.[STANDBY_ANNOTATION] !== undefined;
@@ -125,9 +128,9 @@ export async function restore<D = null>(node: string, workspace: string, session
     standby_idle_bytes: standbyIdle,
     sandbox_oom_group: memory.oomGroup,
     sandbox_memory_max_bytes: memory.max,
-    sandboxes_bound_bytes: byState("bound"),
-    sandboxes_standby_bytes: byState("standby"),
-    sandboxes_free_bytes: byState("free"),
+    sandboxes_bound_bytes: byTier("bound"),
+    sandboxes_standby_bytes: byTier("standby"),
+    sandboxes_free_bytes: byTier("free"),
     layer_cache_bytes: layerCache,
     restore_kernel_load_ms: logged.kernelLoadMs,
     restore_memory_load_ms: logged.memoryLoadMs,

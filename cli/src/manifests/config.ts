@@ -526,6 +526,28 @@ const Sessions = Schema.Struct({
   pools: Scaling({ min: 1, max: 10 }, { floor: false, scaled: true }),
   /** The sandbox gateway, which binds a session's workspace to a pool's pod. */
   gateway: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "256Mi" }, limits: { memory: "256Mi" } }) }), {}),
+  /**
+   * Whether a chat's session is promoted, restored ahead of its turn as the chat's message reaches the webhook intake, which
+   * asks the gateway for it, alasio telling the gateway which session each chat's last turn ran in (src/gateway/promotes.ts).
+   */
+  promote: defaulted(Schema.Boolean, false),
+  /**
+   * Whether an idle session is frozen rather than released, its sandbox paused on its node, kept with all it holds and its
+   * pod's request, and thawed as it is asked of again, once its last save is in the store (src/gateway/sessions.ts).
+   */
+  freeze: defaulted(Schema.Boolean, false),
+  /**
+   * The longest a frozen session is held past its last request, where idle sessions are frozen, whatever the tier policy says
+   * (src/gateway/tiers.ts), never less than `snapshots.releaseAfter`: an hour by default, as a frozen session holds its pod's
+   * request, which nothing else may take, until a soak says how long holds may run; none, null, the policy alone deciding.
+   */
+  frozenHoldMax: defaulted(Schema.NullOr(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) > 0 || "must be a duration such as 2h"))), "1h"),
+  /**
+   * What the pods of a node outside alasio's namespaces request of its memory, which the sandbox gateway does not read, as it
+   * reckons a node's room for a promote's or a restore's pod, and keeps a sandbox's request of it free beside frozen sessions
+   * (src/gateway/node-memory.ts): k3s's own on alasio's own nodes; on a cluster whose nodes run other pods, what those request.
+   */
+  otherPodsReserve: defaulted(Size, "256Mi"),
   /** The session telemetry receiver, which bound pods' bayma exports to. */
   receiver: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "160Mi" }, limits: { memory: "256Mi" } }) }), {}),
 });

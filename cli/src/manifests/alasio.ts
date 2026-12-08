@@ -22,7 +22,14 @@ import type {
 
 import { BRANCH_PARENT_LABEL, branchSessionsNamespace, forksGroup, forksTopic, MAIN_ENVIRONMENT_NAME } from "../../../src/branch/names.ts";
 import { eventsGroup, eventsTopic } from "../../../src/events/names.ts";
-import { ALASIO_GATEWAY_CALLER_KEY_VARIABLE, ALASIO_GATEWAY_ENVIRONMENT_VARIABLE, ALASIO_GATEWAY_FOLDERS_VARIABLE, ALASIO_GATEWAY_URL_VARIABLE } from "../../../src/gateway/names.ts";
+import {
+  ALASIO_GATEWAY_CALLER_KEY_VARIABLE,
+  ALASIO_GATEWAY_ENVIRONMENT_VARIABLE,
+  ALASIO_GATEWAY_FOLDERS_VARIABLE,
+  ALASIO_GATEWAY_HINT_GAPS_VARIABLE,
+  ALASIO_GATEWAY_HINTS_VARIABLE,
+  ALASIO_GATEWAY_URL_VARIABLE,
+} from "../../../src/gateway/names.ts";
 import { STARTED_CONFIG_MAP } from "../../../src/kube/started-map.ts";
 import type { ApiServer } from "../api-server.ts";
 import { gvisorReleases, NODE_PINS } from "../cluster/node.ts";
@@ -200,6 +207,10 @@ function alasioEnv(config: InstallConfig, home: string, operatorHome: boolean, e
     { name: ALASIO_GATEWAY_CALLER_KEY_VARIABLE, valueFrom: { secretKeyRef: { name: SESSIONS_CALLER_SECRET, key: "caller-key" } } },
     // Main's folder workspaces, the gateway's folder instances, where the host profile renders them.
     ...(environment.branch === null && foldersRun(config) ? [{ name: ALASIO_GATEWAY_FOLDERS_VARIABLE, value: "1" }] : []),
+    // Which session each chat's turn ran in, told the gateway for its promotes, and, where sessions are frozen, its conversation's
+    // idle gaps, for its tier policy's decision log: main's alone, whose sessions alone are restored and frozen.
+    ...(environment.branch === null && (config.sessions.promote || config.sessions.freeze) ? [{ name: ALASIO_GATEWAY_HINTS_VARIABLE, value: "1" }] : []),
+    ...(environment.branch === null && config.sessions.freeze ? [{ name: ALASIO_GATEWAY_HINT_GAPS_VARIABLE, value: "1" }] : []),
     // Where its conversations' harnesses' pools' pods reach its environment's relay of its Codex login (./codex-login.ts).
     { name: "ALASIO_CODEX_LOGIN_URL", value: codexLoginUrl(environment) },
     ...branchEnv(environment),

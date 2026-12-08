@@ -27,6 +27,7 @@ function gateway({ files = new Map<string, Uint8Array>(), there = new Set<string
     endpoint: (volumeId, mode, held) => Effect.succeed({ url: "http://gateway:8080/mcp", headers: { Authorization: `Bearer ${volumeId}/${mode}${held ? ` held to ${held.binding}` : ""}` } }),
     bind: (volumeId, mode) => Effect.andThen(Effect.sync(() => void asked.push(`bind ${volumeId} ${mode}`)), refused("bind")),
     release: (volumeId, mode) => Effect.andThen(Effect.sync(() => void asked.push(`release ${volumeId} ${mode}`)), refused("release")),
+    hint: (volumeId, mode, chat) => Effect.andThen(Effect.sync(() => void asked.push(`hint ${volumeId} ${mode} of ${chat}`)), refused("hint")),
     create: (volumeId) => Effect.andThen(Effect.sync(() => (asked.push(`create ${volumeId}`), void there.add(volumeId))), refused("create")),
     remove: (volumeId) => Effect.andThen(Effect.sync(() => (asked.push(`remove ${volumeId}`), void there.delete(volumeId))), refused("remove")),
     quota: (volumeId) => Effect.sync(() => (asked.push(`quota ${volumeId}`), there.has(volumeId) ? { capacityBytes: 10, usedBytes: 1 } : null)),

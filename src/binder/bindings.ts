@@ -67,15 +67,28 @@ export const restarted = (pod: V1Pod): boolean =>
   (pod.status?.containerStatuses ?? []).some(({ restartCount, state, lastState }) => restartCount > 0 || state?.terminated !== undefined || lastState?.terminated !== undefined);
 
 /**
+ * Whether `pod` has ended, never to serve its binding again: its phase Failed or Succeeded, or each of its containers
+ * terminated, as kubelet's eviction of it ends it. What releases such a binding (src/gateway/sessions.ts) is a bind's to wait
+ * for.
+ */
+export const finished = (pod: V1Pod): boolean => {
+  const statuses = pod.status?.containerStatuses ?? [];
+  return pod.status?.phase === "Failed" || pod.status?.phase === "Succeeded" || (statuses.length > 0 && statuses.every(({ state }) => state?.terminated !== undefined));
+};
+
+/**
  * Whether `pod` runs ready, and is not being deleted: serving its binding. Ready as kubelet says
  * it; or, of a pod of readiness gates, once every condition they name is true, whatever kubelet
  * said of its containers before the last of them was set: what sets them checks the pod serves
  * before it does, as a restore's pod's resumed one is set once its node's agent found it accepting
- * on its port, as kubelet's probe would (src/gateway/snapshots.ts). kubelet takes a condition set
+ * on its port, as kubelet's probe would (src/gateway/snapshots.ts), and a pool's pod's serving one
+ * once its bind found it so (./binder.ts). kubelet takes a condition set
  * through the API server a second or more after it is set, and runs its readiness probe of a
  * container started before the pod could serve only every probe period, either of which a bind
  * would otherwise wait on. Its containers unready since, as of the same second or later, as the
  * API server keeps a condition's time, as a probe that fails after makes them, it serves no more.
+ * What it says is the pod's alone: a pod of a binding frozen (frozen) serves it not, whatever this
+ * says, as kubelet calls it Ready all the same; ./binder.ts asks both.
  */
 export const serving = (pod: V1Pod): boolean => {
   const conditions = pod.status?.conditions ?? [];
@@ -111,20 +124,23 @@ export type Taken = { readonly taken: true; readonly lease: BindingLease } | { r
 /**
  * Takes the Lease of `key`'s binding for `binder`: made, where there is none; or taken over,
  * by an update conditioned on the version read, where a binding under way names no holder
- * and has gone unrenewed for `staleMs`. Otherwise it is another binding's.
+ * and has gone unrenewed for `staleMs`. Otherwise it is another binding's. Read first, so a
+ * key bound already, as a frozen session's is as a request thaws it, costs its bind no write.
  */
 export const takeLease = Effect.fnUntraced(function*(pool: Pool, key: string, binder: string, staleMs: number = BINDING_TIMEOUT_MS): Effect.fn.Return<Taken, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
   for (;;) {
     const now = yield* Clock.currentTimeMillis;
-    const made = yield* kube.create(leaseUnderWay(pool, key, binder, now, staleMs)).pipe(
-      Effect.map((lease): Taken => ({ taken: true, lease })),
-      Effect.catchIf(hasStatus(409), () => Effect.succeed(null)),
-    );
-    if (made) return made;
     const held = yield* readLease(pool, key);
-    // Released between the two: made anew.
-    if (!held) continue;
+    if (!held) {
+      const made = yield* kube.create(leaseUnderWay(pool, key, binder, now, staleMs)).pipe(
+        Effect.map((lease): Taken => ({ taken: true, lease })),
+        Effect.catchIf(hasStatus(409), () => Effect.succeed(null)),
+      );
+      // Made by another between the two: read again.
+      if (made) return made;
+      continue;
+    }
     if (held.spec?.holderIdentity || !stale(held, staleMs, now)) return { taken: false, lease: held };
     const fresh = leaseUnderWay(pool, key, binder, now, staleMs);
     const over = yield* kube.replace({ ...held, metadata: { ...held.metadata, annotations: fresh.metadata?.annotations ?? {} }, spec: fresh.spec ?? {} }).pipe(
@@ -180,6 +196,73 @@ export const activeAt = (lease: BindingLease): number | null => {
   const at = Number(lease.metadata?.annotations?.[ACTIVE_ANNOTATION]);
   return Number.isFinite(at) && at > 0 ? at : null;
 };
+
+/**
+ * The annotation of a binding's Lease that says its tier: `T1` while its pod is frozen, its
+ * sandbox paused with all it holds, which kubelet still calls running and Ready, so it serves its
+ * binding only once thawed; `T0` once it runs again. A Lease that says none runs, as one never
+ * frozen does. Its version, as the Lease's, is the version of what it says.
+ */
+export const TIER_ANNOTATION = "alasio.dev/tier";
+
+/** A binding's tier, as TIER_ANNOTATION says it. */
+export type Tier = "T0" | "T1";
+
+/** Whether the binding `lease` is frozen, as its tier says. */
+export const frozen = (lease: BindingLease): boolean => lease.metadata?.annotations?.[TIER_ANNOTATION] === "T1";
+
+/**
+ * The annotation of a frozen binding's Lease that says which freeze froze it: the replica of the gateway's binder that froze it
+ * (Binder's `replica`), and when, `<replica>:<ms>`; none where none says. A freeze's own, so each freeze changes the Lease
+ * it marks, and a bind's mark after it thawed its pod (./binder.ts runningAgain) reads a freeze since as a change.
+ */
+export const FROZEN_BY_ANNOTATION = "alasio.dev/frozen-by";
+
+/**
+ * Writes `annotations` on the Lease `lease`, as read or listed, by an update conditioned on its version, each one given
+ * undefined removed: the Lease, or null where it changed meanwhile, or is gone.
+ */
+const annotated = Effect.fnUntraced(function*(lease: BindingLease, annotations: Readonly<Record<string, string | undefined>>): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
+  const kube = yield* KubeClient;
+  const merged: Record<string, string | undefined> = { ...lease.metadata?.annotations, ...annotations };
+  const written = Object.fromEntries(Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  // Of a Lease as a list gives it too, which says no kind.
+  return yield* kube.replace({ ...lease, apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { ...lease.metadata, annotations: written } }).pipe(
+    Effect.catchIf((error) => hasStatus(409)(error) || hasStatus(404)(error), () => Effect.succeed(null)),
+  );
+});
+
+/**
+ * Writes `tier` on the Lease `lease`, as read or listed, by an update conditioned on its version, with `annotations` beside,
+ * each one given undefined removed: the Lease, or null where it changed meanwhile.
+ */
+export const markTier = (lease: BindingLease, tier: Tier, annotations: Readonly<Record<string, string | undefined>> = {}): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
+  // Running, it names no freeze.
+  annotated(lease, { ...(tier === "T0" ? { [FROZEN_BY_ANNOTATION]: undefined } : {}), ...annotations, [TIER_ANNOTATION]: tier });
+
+/**
+ * The annotation of a binding's Lease that a promote holds for its session's turn: the stamp of the promote's own bind (Bound
+ * heldAt), which the hold's release reads as unclaimed while the Lease's stamp is still it (../gateway/promotes.ts hold). A bind
+ * of the binding claims it before it is through (claimPromoted), by an update conditioned on its version, so a release, by
+ * the version it read, never ends a session a turn's bind has bound, however late the front's own stamp is written.
+ */
+export const PROMOTED_ANNOTATION = "alasio.dev/promoted";
+
+/**
+ * Marks the Lease of `key`'s binding in `pool` held by a promote whose own bind stamped it at `heldAt`, where nothing stamped it
+ * since, by an update conditioned on the version read: whether it marked it, false where it is gone or a bind claimed it.
+ */
+export const markPromoted = Effect.fnUntraced(function*(pool: Pool, key: string, heldAt: number): Effect.fn.Return<boolean, KubeApiError, KubeClient> {
+  for (;;) {
+    const lease = yield* readLease(pool, key);
+    if (lease === null || activeAt(lease) !== heldAt) return false;
+    if ((yield* annotated(lease, { [PROMOTED_ANNOTATION]: String(heldAt) })) !== null) return true;
+  }
+});
+
+/** Claims the Lease `lease` a promote held, for a bind at `now`: stamped active, unmarked, by an update conditioned on its version; null where it changed meanwhile. */
+export const claimPromoted = (lease: BindingLease, now: number): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
+  annotated(lease, { [ACTIVE_ANNOTATION]: String(now), [PROMOTED_ANNOTATION]: undefined });
 
 /** The bindings of `pool` whose pods are named, as their Leases hold them. */
 export const heldLeases = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<readonly BindingLease[], KubeApiError, KubeClient> {

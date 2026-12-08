@@ -341,8 +341,9 @@ function logPolicy(config: InstallConfig): NetworkPolicy {
  * policy is what guards the port: what is forwarded to a pod, the policy's controller
  * accepts ahead of the machine's firewall, which never sees it (cli/src/cluster/node.ts);
  * the machine itself is admitted to its own pods all the same. It takes its health's port
- * from the collector's scraper; it reaches the cluster's DNS and the log's brokers alone,
- * so nothing it is sent can make it reach anything else.
+ * from the collector's scraper; it reaches the cluster's DNS and the log's brokers, and, where
+ * chats' sessions are promoted (sessions.promote), the sandbox gateway's port, which it asks for
+ * promotes alone, and nothing else, so nothing it is sent can make it reach anything more.
  */
 function webhookPolicy(config: InstallConfig): NetworkPolicy {
   const sources = config.webhook.exposure === "hostAddress" ? config.webhook.sources : ["0.0.0.0/0"];
@@ -359,6 +360,7 @@ function webhookPolicy(config: InstallConfig): NetworkPolicy {
         ports: [{ protocol: "UDP", port: 53 }, { protocol: "TCP", port: 53 }],
       },
       { to: [{ podSelector: { matchLabels: selectorLabels(LOG_COMPONENT) } }], ports: [{ protocol: "TCP", port: LOG_PORT }] },
+      ...(config.sessions.promote ? [{ to: [SANDBOX_GATEWAY], ports: [{ protocol: "TCP", port: SANDBOX_GATEWAY_PORT }] }] : []),
     ],
   });
 }
@@ -582,8 +584,9 @@ function poolPolicies(config: InstallConfig, environment: Environment): NetworkP
  *
  * - the gateway takes main's alasio and each branch environment's, which bind through it, its own replicas, which pass each
  *   other what is bound on the pods each holds, KEDA's operator (kedaOperator), which asks
- *   it how many binds wait for a pool, and the harness pools' hosts, which reach their turns'
- *   bayma and files through it, on its port alone; it reaches the cluster's DNS, the
+ *   it how many binds wait for a pool, the harness pools' hosts, which reach their turns'
+ *   bayma and files through it, and, where chats' sessions are promoted, the webhook intake,
+ *   which asks it for promotes, on its port alone; it reaches the cluster's DNS, the
  *   pools' pods of every environment on bayma's port, the harness pools' on their host's, the node agents, its replicas, the
  *   log, which it writes each environment's events to, the collector where it runs, and the
  *   API server;
@@ -608,7 +611,14 @@ function sandboxServicePolicies(config: InstallConfig, apiServer: ApiServer | nu
       ...SANDBOX_GATEWAY,
       policyTypes: ["Ingress", "Egress"],
       ingress: [{
-        from: [{ podSelector: { matchLabels: selectorLabels("alasio") } }, { namespaceSelector: BRANCH_NAMESPACES, podSelector: { matchLabels: selectorLabels("alasio") } }, SANDBOX_GATEWAY, kedaOperator(config), ...HARNESS_PEERS],
+        from: [
+          { podSelector: { matchLabels: selectorLabels("alasio") } },
+          { namespaceSelector: BRANCH_NAMESPACES, podSelector: { matchLabels: selectorLabels("alasio") } },
+          SANDBOX_GATEWAY,
+          kedaOperator(config),
+          ...HARNESS_PEERS,
+          ...(config.sessions.promote ? [{ podSelector: { matchLabels: selectorLabels(WEBHOOK_COMPONENT) } }] : []),
+        ],
         ports: [{ protocol: "TCP", port: SANDBOX_GATEWAY_PORT }],
       }],
       egress: [

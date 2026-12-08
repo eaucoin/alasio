@@ -34,13 +34,18 @@
  *   binding's token alone, never a caller's (401 for any other): while its binding is held, as
  *   the bindings' Leases are watched; 503 with a Retry-After while whether it is held is not
  *   known yet, and 401 once it is gone.
+ * - `POST /promote`: what the webhook intake asks of a chat's session ahead of its turn, with a
+ *   token of its own, which `promote` checks and answers, of PROMOTE_BYTES at most (413 past it);
+ *   404 where nothing is promoted.
  * - `GET /healthz`: 200 once it serves, asked without a token.
- * - `/workspace`, `/snapshots`, `/folders` and `/harnesses`, and what is under them: what the
+ * - `/workspace`, `/snapshots`, `/folders`, `/harnesses` and `/hints`, and what is under them: what the
  *   front answers itself of the token's key, beyond binding it, or of its caller, as `operate`
- *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most
- *   (413 past it).
+ *   says, such as the files of what the key binds; its body of MAX_OPERATION_BYTES at most, a
+ *   hint's of HINT_BYTES (413 past it).
  * - anything else: passed to the pod the token's key is bound to, the key bound first where
- *   it is not (./proxy.ts), but for a request that says it must bind nothing (NO_BIND_HEADER
+ *   it is not, or where its binding is frozen, as the watched Leases say, or as the freezes of
+ *   this replica say whatever its route (`freezes`), which its bind thaws, a freeze under way
+ *   waited for first (./proxy.ts), but for a request that says it must bind nothing (NO_BIND_HEADER
  *   `never`), as one that reads what a binding has, answered 409 `{ "bound": false }` where the
  *   key has no binding serving, its Lease untaken and no pod claimed; with the binding's token for the caller's, the key's Lease
  *   stamped active as it names its pod, as each bind of it is through and as its requests that may bind come, now and
@@ -94,14 +99,16 @@ import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { Clock, Deferred, Effect, Exit, Option, Schema, type Scope } from "effect";
+import type { V1Pod } from "@kubernetes/client-node";
+import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken } from "../shared/tokens.ts";
 import { type Attributes, requestTrace, spanEvent, type TraceCarrier, withAlasioSpan } from "../telemetry/index.ts";
-import { type BindOptions, Binder, type BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
-import { boundIn, counts, touchLease } from "./bindings.ts";
+import { type BindOptions, Binder, BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
+import { type BindingLease, boundIn, counts, touchLease } from "./bindings.ts";
+import type { Freezes } from "./freezes.ts";
 import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, RELEASE_HOLD_MS, STOP_GRACE_SECONDS } from "./names.ts";
 import { eventStream, type Proxied, proxy, type Route } from "./proxy.ts";
 import type { Held } from "./live.ts";
@@ -117,14 +124,21 @@ const CLOCKS_APART_MS = 5 * 60_000;
 /** The most a request the front answers itself may carry: a file of a workspace's, as its node agent writes one, with room. */
 export const MAX_OPERATION_BYTES = 64 * 1024 ** 2;
 
-/** The paths of the requests the front answers itself (`operate`): /workspace, /snapshots, /folders and /harnesses, and what is under them. */
-const OPERATED = /^\/(workspace|snapshots|folders|harnesses)(\/|$)/u;
+/** The paths of the requests the front answers itself (`operate`): /workspace, /snapshots, /folders, /harnesses and /hints, and what is under them. */
+const OPERATED = /^\/(workspace|snapshots|folders|harnesses|hints)(\/|$)/u;
 /** Where a caller asks the front to bind its token's key ahead of any request. */
 const BIND_PATH = "/bind";
 /** Where a caller asks the front to release its token's key's binding. */
 const RELEASE_PATH = "/release";
+/** Where the webhook intake asks the front to promote a chat's session ahead of its turn (`promote`). */
+export const PROMOTE_PATH = "/promote";
 /** The most a pod's telling may carry: an event's few fields, with room. */
 export const TOLD_BYTES = 4 * 1024;
+/** The most a promote may carry: an environment's name and a chat's id, with room. */
+export const PROMOTE_BYTES = 1024;
+/** The paths of alasio's hints, and the most one may carry: a conversation's gaps, a count for each of a few bins, with room. */
+const HINTS = /^\/hints(\/|$)/u;
+export const HINT_BYTES = 4 * 1024;
 
 /** Whether the front answers a request to `path` itself, passing none to a pod: what a bound pod serves is at none of them. */
 /** How many bindings not known yet the front remembers when each was first told of, at most (/events). */
@@ -132,7 +146,7 @@ export const FIRST_TOLD_KEPT = 1024;
 /** How long it remembers when one was first told of: past any watch's catching up, after which it is asked of anew. */
 const FIRST_TOLD_FOR_MS = 10 * 60_000;
 
-export const answeredByFront = (path: string): boolean => path === BIND_PATH || path === RELEASE_PATH || path === EVENTS_PATH || OPERATED.test(path);
+export const answeredByFront = (path: string): boolean => path === BIND_PATH || path === RELEASE_PATH || path === EVENTS_PATH || path === PROMOTE_PATH || OPERATED.test(path);
 
 /** Where a workspace's files are read and written, as the front answers them (`operate`). */
 const FILES_PATH = "/workspace/files";
@@ -145,7 +159,7 @@ const FILES_PATH = "/workspace/files";
  */
 const heldMayAsk = (method: string, path: string): boolean => !answeredByFront(path) || (path === FILES_PATH && (method === "GET" || method === "PUT"));
 
-/** A caller's request the front answers itself (`operate`): its method, its path, under /workspace, /snapshots, /folders or /harnesses, its query, and its body. */
+/** A caller's request the front answers itself (`operate`): its method, its path, under /workspace, /snapshots, /folders, /harnesses or /hints, its query, and its body. */
 export interface Operation {
   readonly method: string;
   readonly path: string;
@@ -196,6 +210,8 @@ export const peerKeyOf = (bindingKey: Buffer): Buffer => createHmac("sha256", bi
 
 /** How often a binding's Lease is stamped with its requests, at most, by one replica: well within any wait to release it. */
 const ACTIVE_STAMP_MS = 30_000;
+/** How many binds a request whose binding is found frozen asks in turn, each thawing it, before it is refused: one, and room for a freeze that came between. */
+const THAW_TRIES = 3;
 /**
  * The largest body of a request the front reads whole before it passes it on a route it knew
  * of, so it may pass it again where that route was of a binding gone: an MCP call's, with room.
@@ -255,16 +271,29 @@ export interface BinderServerOptions {
   readonly poolOf: (key: string, options: Readonly<Record<string, string>>) => Effect.Effect<Placement, PlacementRefused>;
   /** The addresses (`host:port`) of the binder's other replicas. */
   readonly peers?: () => Effect.Effect<readonly string[]>;
-  /** What the front answers itself of a caller's key, or its caller, as its token says them, under /workspace, /snapshots, /folders and /harnesses; none where it answers nothing. */
+  /** What the front answers itself of a caller's key, or its caller, as its token says them, under /workspace, /snapshots, /folders, /harnesses and /hints; none where it answers nothing. */
   readonly operate?: (claims: TokenClaims, operation: Operation) => Effect.Effect<Answer>;
   /**
    * Whether the binding `binding` of `key`, its Lease's uid in `namespace`, is held now, as the
    * bindings' Leases are watched (./live.ts): a route the front knew of a binding gone, as
    * another replica released it, is forgotten before a request is passed by it, and the key
-   * bound anew. None where routes are trusted until a request finds their pod unreached. Not
-   * known, for one not seen, where nothing has been heard of the bindings since `since`.
+   * bound anew; and one frozen is bound again, as a bind thaws it. None where routes are trusted
+   * until a request finds their pod unreached. Not known, for one not seen, where nothing has been
+   * heard of the bindings since `since`.
    */
   readonly routeHeld?: (key: string, binding: string, namespace: string, since?: number) => Effect.Effect<Held>;
+  /**
+   * What the bindings' watches say of the binding of `key` in `namespace`: its Lease and its pod, as last heard of; null where they
+   * cannot say. Given a bind of one frozen, which so reads neither before it thaws it (../binder/binder.ts BindOptions known).
+   */
+  readonly boundOf?: (key: string, namespace: string) => Effect.Effect<{ readonly lease: BindingLease; readonly pod: V1Pod } | null>;
+  /**
+   * The freezes of the pods it passes requests to (./freezes.ts), where they may be frozen: a request is passed to its
+   * pod only once a freeze of it under way is through, and one frozen only once a bind of it has thawed it, whatever its
+   * route and the watched Leases say; a request that binds nothing is answered as of no binding serving. None where no
+   * pod is frozen.
+   */
+  readonly freezes?: Freezes | undefined;
   /**
    * Whether a caller's token of `key` may be held to the binding `held` in place of a time it
    * stops (TokenClaims.held), as a harness bound elsewhere is given its workspace's; none may
@@ -279,6 +308,12 @@ export interface BinderServerOptions {
   readonly relay?: (bound: HeldTo, body: Uint8Array) => Effect.Effect<Answer>;
   /** Told of each request that may bind as it is passed to its binding's pod, with `binding`, the binding's Lease uid: nothing unless given. */
   readonly relayed?: (binding: string) => Effect.Effect<void>;
+  /**
+   * What the webhook intake asks of a chat's session ahead of its turn (`POST /promote`), of PROMOTE_BYTES at most (413 past
+   * it): the request's Authorization, which `promote` checks itself, as it is no caller's token, its body, and how it is
+   * answered; none where nothing is promoted, which is answered 404.
+   */
+  readonly promote?: (authorization: string | undefined, body: Uint8Array) => Effect.Effect<Answer>;
   /** How it stops, as the module says: STOP_CALLS_MS and STOP_LINGER_MS but for tests. */
   readonly stopping?: { readonly callsMs: number; readonly lingerMs: number };
   /** What the spans of a key's requests say of it beside its key, as the workspace it names: none unless given. */
@@ -327,7 +362,7 @@ const Flights = Schema.Struct({ flights: Schema.Number });
 const decodeFlights = Schema.decodeUnknownOption(Flights);
 
 /** Serves the front on `port` until the scope closes, as the module says. */
-export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, grants, relay, relayed = () => Effect.void, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
+export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, boundOf, freezes, grants, relay, relayed = () => Effect.void, promote, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
   const binder = yield* Binder;
   const kube = yield* KubeClient;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -341,6 +376,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
   const firstTold = new Map<string, number>();
   // When this replica last stamped each key's binding active, by the binding: a new binding's first request is stamped whatever its key's last was.
   const stamped = new Map<string, { readonly binding: string; readonly at: number }>();
+  // The binds' stamps written in the background, by slot, which a release of the key waits for first, so the stamp moves no Lease
+  // the release is marking.
+  const stamps = new Map<string, Fiber.Fiber<void>>();
   /** What the spans of `key`'s requests say of it. */
   const keyAttributes = (key: string): Attributes => ({ "alasio.sandbox.key": key, ...attributesOf(key) });
   /** The key of `key`, as `pool` binds it, in what the front keeps: a namespace has no slash. */
@@ -350,16 +388,25 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
    * Stamps the binding `binding` of `key`'s Lease in `pool` active now, so whatever releases it
    * sees it so: as a request comes, at most every ACTIVE_STAMP_MS a binding from this replica;
    * or, `bound`, as a bind of it is through, whatever was stamped before, so a binding is idle
-   * from when its bind was through at the earliest. Its Lease was stamped as it named its pod
+   * from when its bind was through at the earliest, written in the background as the bind's
+   * request is passed on. Its Lease was stamped as it named its pod
    * already (./bindings.ts holdLease), as a sweep may find it held before this stamp is.
    */
-  const active = (key: string, pool: Pool, binding: string, { bound = false }: { readonly bound?: boolean } = {}): Effect.Effect<void> =>
+  const active = (key: string, pool: Pool, binding: string, { bound = false, stamping = false }: { readonly bound?: boolean; readonly stamping?: boolean } = {}): Effect.Effect<void> =>
     Effect.gen(function*() {
       const now = yield* Clock.currentTimeMillis;
       const last = stamped.get(slot(pool, key));
       if (!bound && last?.binding === binding && now - last.at < ACTIVE_STAMP_MS) return;
       stamped.set(slot(pool, key), { binding, at: now });
-      yield* Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
+      // Stamped by its bind itself, in the background, as it marks its Lease running (../binder/binder.ts runningAgain).
+      if (stamping) return;
+      const touch = Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
+      // A bind's stamp written in the background, as a frozen pod's mark is, its request passed on meanwhile; a request's, as it goes.
+      if (bound) {
+        const at = slot(pool, key);
+        const fiber: Fiber.Fiber<void> = yield* Effect.forkDetach(touch.pipe(Effect.ensuring(Effect.sync(() => (stamps.get(at) === fiber ? stamps.delete(at) : undefined)))));
+        stamps.set(at, fiber);
+      } else yield* touch;
     });
 
   /**
@@ -372,16 +419,20 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
     Effect.gen(function*() {
       const { pool, held, settled, port, ...placed } = yield* poolOf(key, options);
       const known = anew ? undefined : routes.get(slot(pool, key));
-      // One whose binding is gone, as its watch says, is bound anew; one not yet known of is used as it is, no routing of
-      // its own to trace.
-      if (known && (!routeHeld || (yield* routeHeld(key, known.binding, known.pool.namespace)) !== "gone")) return { route: known, known: true };
+      // One whose binding is gone, as its watch says, is bound anew, and one frozen bound again, which thaws it; one not yet
+      // known of is used as it is, no routing of its own to trace.
+      const holding = known && routeHeld ? yield* routeHeld(key, known.binding, known.pool.namespace) : "held";
+      if (known && holding !== "gone" && holding !== "frozen") return { route: known, known: true };
       return yield* Effect.gen(function*() {
         routes.delete(slot(pool, key));
         if (!unbound && held) {
           const reason = yield* held;
           if (reason !== null) return yield* new PlacementHeld({ reason });
         }
-        const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, placed).pipe(
+        // Its Lease and its pod as the watches say them, whether or not its route was known, as a freeze forgets it: its bind reads
+        // neither before it thaws a frozen pod or serves a running one (../binder/binder.ts BindOptions known).
+        const known = !unbound && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
+        const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, { ...placed, known, markAfter: true }).pipe(
           // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end.
           Effect.tapError((error) => (error._tag === "BindTimeout" && error.waited === "binding" ? Effect.void : settled?.(error.message) ?? Effect.void)),
           Effect.tap(() => settled?.(null) ?? Effect.void),
@@ -389,8 +440,8 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         if (!bound) return null;
         const route = { address: bound.address, port: port ?? podPort, token: bindingToken(bindingKey, { key, binding: bound.binding, namespace: pool.namespace }), pool, binding: bound.binding };
         routes.set(slot(pool, key), route);
-        // Bound now, as a bind of it is through: idle from now at the earliest.
-        if (!unbound) yield* active(key, pool, bound.binding, { bound: true });
+        // Bound now, as a bind of it is through: idle from now at the earliest, and running, as a bind serves no binding frozen.
+        if (!unbound) yield* Effect.andThen(active(key, pool, bound.binding, { bound: true, stamping: bound.marking === true }), freezes?.ran(pool, key) ?? Effect.void);
         return { route, known: false };
       }).pipe(withAlasioSpan("alasio.front.route", { attributes: keyAttributes(key) }));
     });
@@ -464,6 +515,14 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         if (!asked || verifyToken(peerKey, asked[1], yield* Clock.currentTimeMillis)?.key !== flight) return answer(outgoing, 401, { error: "no peer's token of this binding" });
         return answer(outgoing, 200, { flights: flights.get(flight) ?? 0 });
       }
+      if (url.split("?", 1)[0] === PROMOTE_PATH) {
+        if (!promote) return answer(outgoing, 404, { error: "nothing is promoted here" });
+        if (incoming.method !== "POST") return answer(outgoing, 405, { error: `${incoming.method} ${PROMOTE_PATH} is no promote` });
+        const body = yield* Effect.promise(() => bodyOf(incoming, PROMOTE_BYTES));
+        if (body === null) return answer(outgoing, 413, { error: `a promote is ${PROMOTE_BYTES} bytes at most` });
+        const answered = yield* promote(incoming.headers.authorization, body);
+        return answer(outgoing, answered.status, answered.json, answered.headers);
+      }
       const bearer = Schema.decodeUnknownOption(BearerToken)(incoming.headers.authorization);
       const now = yield* Clock.currentTimeMillis;
       if (url.split("?", 1)[0] === EVENTS_PATH) {
@@ -531,8 +590,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       }
       const [path = "", search = ""] = url.split("?", 2);
       if (operate && OPERATED.test(path)) {
-        const body = yield* Effect.promise(() => bodyOf(incoming, MAX_OPERATION_BYTES));
-        if (body === null) return answer(outgoing, 413, { error: `a request answered here is ${MAX_OPERATION_BYTES} bytes at most` });
+        const most = HINTS.test(path) ? HINT_BYTES : MAX_OPERATION_BYTES;
+        const body = yield* Effect.promise(() => bodyOf(incoming, most));
+        if (body === null) return answer(outgoing, 413, { error: `a request answered here is ${most} bytes at most` });
         const answered = yield* operate(claims, { method: incoming.method ?? "GET", path, query: new URLSearchParams(search), body });
         if (answered.bytes !== undefined) return void outgoing.writeHead(answered.status, { ...answered.headers, "content-type": "application/octet-stream" }).end(answered.bytes);
         return answer(outgoing, answered.status, answered.json, answered.headers);
@@ -542,6 +602,11 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         const released = yield* poolOf(key, claims.options ?? {}).pipe(
           // Its requests under way through any replica let end first; then its route forgotten, as its binding is released.
           Effect.tap(({ pool }) => Effect.andThen(quiet(pool, key).pipe(withAlasioSpan("alasio.front.quiet", { attributes: keyAttributes(key) })), Effect.sync(() => routes.delete(slot(pool, key))))),
+          // A bind's stamp under way in the background let land first.
+          Effect.tap(({ pool }) => Effect.suspend(() => {
+            const stamp = stamps.get(slot(pool, key));
+            return stamp ? Effect.asVoid(Fiber.await(stamp)) : Effect.void;
+          })),
           Effect.flatMap(({ pool, release, reset }) => Effect.andThen(reset ?? Effect.void, binder.release(pool, key, release))),
           Effect.result,
         );
@@ -628,7 +693,43 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
             Effect.ensuring(Effect.sync(() => void flights.set(flight, (flights.get(flight) ?? 1) - 1))),
           );
         });
-      let proxied = yield* passed(route);
+      /**
+       * `to`, or, where its binding is frozen here, the route a bind of the key gives, which thaws it, as a freeze under way is
+       * waited for first (./freezes.ts entering), the request under way from then; null where the request, binding nothing, is
+       * to be answered as of no binding serving.
+       */
+      const unfrozen = (to: Routed) =>
+        Effect.gen(function*() {
+          if (!freezes) return to;
+          let at = to;
+          for (let tries = 1;; tries += 1) {
+            if ((yield* freezes.entering(at.pool, key)) === "running") return at;
+            if (unbound) return null;
+            if (tries > THAW_TRIES) return yield* new BindStepFailed({ reason: `its binding was frozen again each of the ${THAW_TRIES} times a bind thawed it` });
+            const again = yield* routeOf(key, options, { unbound: false, anew: true });
+            if (!again) return null;
+            at = again.route;
+          }
+        });
+      /** The request passed to `to`, its binding thawed first, as unfrozen says; null where it was answered otherwise. */
+      const passing = (to: Routed) =>
+        Effect.gen(function*() {
+          const entered = yield* unfrozen(to).pipe(Effect.result);
+          if (entered._tag === "Failure") return yield* Effect.as(refused(entered.failure), null);
+          const at = entered.success;
+          if (at === null) {
+            incoming.resume();
+            answer(outgoing, 409, { bound: false });
+            return null;
+          }
+          return yield* Effect.gen(function*() {
+            if (at !== to && movedFrom(at)) return null;
+            route = at;
+            return yield* passed(at);
+          }).pipe(Effect.ensuring(freezes?.left(at.pool, key) ?? Effect.void));
+        });
+      let proxied = yield* passing(route);
+      if (proxied === null) return;
       if (!proxied.reached && known && body !== undefined && !proxied.connected && NEVER_CONNECTED.has(proxied.code ?? "")) {
         // The pod not reached by a route it knew of, nothing of the request sent it: where its
         // binding is gone, released by another replica or by this one's sweep, the key is
@@ -643,7 +744,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           if (!again.success) return answer(outgoing, 409, { bound: false });
           route = again.success.route;
           if (movedFrom(route)) return;
-          proxied = yield* passed(route);
+          const passedAgain = yield* passing(route);
+          if (passedAgain === null) return;
+          proxied = passedAgain;
         }
       }
       if (proxied.reached) return;

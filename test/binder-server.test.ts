@@ -5,16 +5,16 @@ import { Agent, createServer, type IncomingHttpHeaders, request as httpRequest }
 import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
-import type { V1Pod } from "@kubernetes/client-node";
+import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import { SpanKind } from "@opentelemetry/api";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { ACTIVE_ANNOTATION, activeAt, readLease, takeLease, touchLease } from "../src/binder/bindings.ts";
+import { ACTIVE_ANNOTATION, activeAt, markTier, readLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { baymaIdleness } from "../src/binder/sweep.ts";
 import { LiveBindings } from "../src/binder/live.ts";
 import { environmentKey, freeLabels, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool } from "../src/binder/names.ts";
-import { type BinderServer, type BinderServerOptions, FIRST_TOLD_KEPT, MAX_CALLER_TOKEN_MS, MAX_OPERATION_BYTES, type Operation, peerKeyOf, type Placement, PlacementRefused, serveBinder, TOLD_BYTES } from "../src/binder/server.ts";
+import { type BinderServer, type BinderServerOptions, FIRST_TOLD_KEPT, HINT_BYTES, MAX_CALLER_TOKEN_MS, MAX_OPERATION_BYTES, type Operation, peerKeyOf, type Placement, PlacementRefused, serveBinder, TOLD_BYTES } from "../src/binder/server.ts";
 import { bindingToken, mintToken, type TokenClaims, verifyToken } from "../src/binder/tokens.ts";
 import { heldToHarness } from "../src/gateway/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
@@ -86,7 +86,7 @@ async function front(
     peers = [] as string[],
     placed = [] as Readonly<Record<string, string>>[],
     release = undefined as Placement["release"],
-    told = {} as Pick<Placement, "held" | "settled" | "reset" | "port">,
+    told = {} as Pick<Placement, "held" | "settled" | "reset" | "port" | "thaw">,
     keyOf = callerKey as Buffer | ((claims: TokenClaims) => Buffer | null),
     operate = undefined as ((claims: TokenClaims, operation: Operation) => Effect.Effect<{ status: number; json?: unknown; bytes?: Uint8Array; headers?: Record<string, string> }>) | undefined,
     watched = false,
@@ -99,10 +99,12 @@ async function front(
     traced = undefined as BinderServerOptions["attributesOf"],
     // Stopped at once as a test ends, but where a test says how it stops.
     stopping = { callsMs: 1_000, lingerMs: 0 } as NonNullable<BinderServerOptions["stopping"]>,
+    // Its client of the API server as `client` makes it of its own, where a test says.
+    client = undefined as ((kube: KubeClient["Service"]) => KubeClient["Service"]) | undefined,
   } = {},
 ): Promise<BinderServer & { close: () => Promise<void> }> {
   const scope = await Effect.runPromise(Scope.make());
-  const binders = Layer.provideMerge(Binder.layer({ waitMs }), Layer.fresh(KubeClient.layer));
+  const binders = Layer.provideMerge(Binder.layer({ waitMs }), client ? Layer.effect(KubeClient, Effect.map(KubeClient, client)).pipe(Layer.provide(Layer.fresh(KubeClient.layer))) : Layer.fresh(KubeClient.layer));
   const layer = traced ? Layer.merge(binders, TracingLayer) : binders;
   // Its routes checked against the bindings' Leases as they are watched, where it is told to.
   const live = watched
@@ -157,6 +159,40 @@ test("a caller's request binds its key and reaches the key's pod with the bindin
     assert.equal(served.inFlight(of, key), 0);
   } finally {
     await served.close();
+    stand.close();
+  }
+});
+
+test("a request of a key whose binding is frozen, as the watched Leases say, binds it again, which thaws it before the request is passed, its Lease running again, then thaws it once more; one that binds nothing finds it unbound and thaws nothing", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await pods();
+  try {
+    const thawed: string[] = [];
+    const served = await front(of, stand.port, { watched: true, told: { thaw: (pod) => Effect.sync(() => void thawed.push(pod.metadata?.name ?? "")) } });
+    const key = "sessionfs:frozen";
+    const ask = (headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key), ...headers }, body: "{}", signal: AbortSignal.timeout(10_000) });
+    assert.equal((await ask()).status, 200);
+    const held = await run(readLease(of, key));
+    assert.ok(await run(markTier(held!, "T1")));
+    // Asked by the route the front knows, until its watch has heard of it frozen: thawed before it is passed, then once more as
+    // its Lease says it runs, by its bind.
+    for (const deadline = Date.now() + 10_000; thawed.length === 0; await new Promise((resolve) => setTimeout(resolve, 50))) {
+      assert.ok(Date.now() < deadline, "the frozen binding was never thawed");
+      assert.equal((await ask()).status, 200);
+    }
+    assert.deepEqual(thawed, [held?.spec?.holderIdentity, held?.spec?.holderIdentity]);
+    const running = await run(readLease(of, key));
+    assert.equal(running?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+    const sent = stand.sent.length;
+    assert.equal((await ask()).status, 200);
+    assert.equal(stand.sent.length, sent + 1);
+    assert.equal(thawed.length, 2);
+    // Frozen again: a request that binds nothing finds it unbound, passes nothing, and thaws nothing.
+    assert.ok(await run(markTier(running!, "T1")));
+    assert.equal((await ask({ [NO_BIND_HEADER]: "never" })).status, 409);
+    assert.deepEqual([thawed.length, stand.sent.length], [2, sent + 1]);
+  } finally {
     stand.close();
   }
 });
@@ -786,6 +822,42 @@ test("a caller's release resets what its placement keeps of its binds, bound or 
   }
 });
 
+test("a release just after a bind lets the bind's stamp, written in the background, land first, so the release is never answered busy for it", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await pods();
+  // The bind's stamp, a patch of its Lease, held until the release writes the Lease, then landing just before that write, as a stamp
+  // written late may; or after half a second, where no write comes.
+  let write = () => {};
+  const written = Promise.race([new Promise<void>((resolve) => (write = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 500))]);
+  let patched = () => {};
+  const landed = Promise.race([new Promise<void>((resolve) => (patched = resolve)), new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+  let racing = false;
+  const served = await front(of, stand.port, {
+    client: (kube) => ({
+      ...kube,
+      patch: (...args: Parameters<typeof kube.patch>) =>
+        racing && args[1] === "Lease" ? Effect.promise(() => written).pipe(Effect.andThen(kube.patch(...args)), Effect.ensuring(Effect.sync(patched))) : kube.patch(...args),
+      replace: <T extends KubernetesObject>(object: T) =>
+        racing && object.kind === "Lease" ? Effect.sync(write).pipe(Effect.andThen(Effect.promise(() => landed)), Effect.andThen(kube.replace(object))) : kube.replace(object),
+    }),
+  });
+  try {
+    const bind = () => fetch(`http://127.0.0.1:${served.port}/bind`, { method: "POST", headers: { authorization: caller("sessionfs:raced") } });
+    // Bound, then bound again, as a turn's bind of a session bound already is, its stamp raced against the release after it.
+    assert.equal((await bind()).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    racing = true;
+    assert.equal((await bind()).status, 200);
+    const released = await fetch(`http://127.0.0.1:${served.port}/release`, { method: "POST", headers: { authorization: caller("sessionfs:raced") } });
+    assert.equal(released.status, 204, await released.text());
+    assert.equal(await run(readLease(of, "sessionfs:raced")), null);
+  } finally {
+    await served.close();
+    stand.close();
+  }
+});
+
 test("a bind that waited out another's bind of its key in vain tells of no failure of its own", async () => {
   const of = await pool();
   const stand = await pods();
@@ -1043,9 +1115,13 @@ test("a request under /workspace or /snapshots is answered by the front itself, 
     const over = await fetch(`http://127.0.0.1:${served.port}/workspace/files`, { method: "PUT", headers: { authorization: caller(key) }, body: Buffer.alloc(MAX_OPERATION_BYTES + 1) });
     assert.equal(over.status, 413);
     assert.equal(asked.length, 4);
+    // A hint, a few bins' counts, of HINT_BYTES at most.
+    const hint = (bytes: number) => fetch(`http://127.0.0.1:${served.port}/hints/main/1`, { method: "PUT", headers: { authorization: caller(key) }, body: Buffer.alloc(bytes, 0x20) }).then((answered) => answered.status);
+    assert.deepEqual([await hint(HINT_BYTES + 1), asked.length], [413, 4]);
+    assert.deepEqual([await hint(HINT_BYTES), asked.length], [201, 5]);
     // Without a caller's token, nothing is asked.
     assert.equal((await fetch(`http://127.0.0.1:${served.port}/workspace`, { method: "POST" })).status, 401);
-    assert.deepEqual([await run(readLease(of, key)), stand.sent.length, asked.length], [null, 0, 4]);
+    assert.deepEqual([await run(readLease(of, key)), stand.sent.length, asked.length], [null, 0, 5]);
   } finally {
     await served.close();
     stand.close();

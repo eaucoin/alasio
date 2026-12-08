@@ -196,6 +196,7 @@ test("an alasio forks a session one of its conversations knows for the branch wh
     harnessDirectory: () => directory,
     ensureSession: () => Effect.die("the parent brings no session up for a branch"),
     bindSession: () => Effect.die("the parent binds no session for a branch"),
+    hint: () => Effect.die("the parent hints no session for a branch"),
     readFile: () => Effect.die("the parent reads no file for a branch"),
     writeFile: () => Effect.die("the parent writes no file for a branch"),
   });
@@ -407,6 +408,7 @@ test("a branch environment mounts and makes no folder, forks no workspace itself
     harnessDirectory: () => "/nonexistent",
     ensureSession: () => Effect.die("no session is brought up"),
     bindSession: () => Effect.die("no session is bound"),
+    hint: () => Effect.die("no session is hinted"),
     readFile: () => Effect.die("no file is read"),
     writeFile: () => Effect.die("no file is written"),
   });

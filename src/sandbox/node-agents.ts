@@ -17,6 +17,7 @@ import { FetchHttpClient } from "effect/http";
 
 import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { daemonPodNode } from "../kube/daemon-pods.ts";
+import { watchedList } from "../kube/watched.ts";
 import type { Gofer } from "../node-agent/names.ts";
 import { type AbandonRequest, type CheckpointRequest, type Killed, Manifest, type PrepareRequest, type ResumeRequest, resumeMs, type WorkspaceRef } from "../node-agent/agent.ts";
 import { HOLDINGS_WAIT_MS, NODE_AGENT_TOKEN_VARIABLE, OPERATION_LIMIT_SECONDS } from "../node-agent/names.ts";
@@ -74,6 +75,20 @@ export type Prepared = typeof Prepared.Type;
 /** What a node's memory budget for what is held ahead of a session's need is, and what is held so, as its agent says (../node-agent/memory.ts nodeMemory). */
 const MemoryBudget = Schema.Struct({ budgetBytes: Schema.Number, budgetedBytes: Schema.Number });
 export type MemoryBudget = typeof MemoryBudget.Type;
+/** What of a node's memory is available, as its kernel says it (MemAvailable), as its agent says (../node-agent/memory.ts nodeMemory). */
+const MemoryAvailable = Schema.Struct({ availableBytes: Schema.Number });
+/**
+ * What a node's memory holds, as the tier policy reads it (../gateway/tiers.ts), as its agent says (../node-agent/memory.ts
+ * nodeMemory): what is available, the budget of what is held ahead and what is, and each sandbox's memory, as its pod's
+ * cgroup counts it, null where it was not found.
+ */
+const NodeMemoryView = Schema.Struct({
+  availableBytes: Schema.Number,
+  budgetBytes: Schema.Number,
+  budgetedBytes: Schema.Number,
+  sandboxes: Schema.Array(Schema.Struct({ namespace: Schema.String, pod: Schema.String, bytes: Schema.NullOr(Schema.Number) })),
+});
+export type NodeMemoryView = typeof NodeMemoryView.Type;
 
 /** What a node's guard of its memory did of a sandbox of late, as its agent says (../node-agent/guard.ts GuardRecord). */
 const Guarded = Schema.Struct({ namespace: Schema.String, pod: Schema.String, limitBytes: Schema.NullOr(Schema.Number), endedBytes: Schema.NullOr(Schema.Number) });
@@ -166,6 +181,10 @@ export interface NodeAgents {
   readonly holdings: (node: string) => Effect.Effect<Holdings, NodeAgentError | KubeApiError>;
   /** What `node`'s memory budget for what is held ahead of a session's need is, and what is held so, as its agent says now. */
   readonly memoryBudget: (node: string) => Effect.Effect<MemoryBudget, NodeAgentError | KubeApiError>;
+  /** How many bytes of `node`'s memory are available, as its agent says now. */
+  readonly availableMemory: (node: string) => Effect.Effect<number, NodeAgentError | KubeApiError>;
+  /** What `node`'s memory holds, its sandboxes' and the budget of what is held ahead, as its agent says now. */
+  readonly memory: (node: string) => Effect.Effect<NodeMemoryView, NodeAgentError | KubeApiError>;
   /** What the guard of `node`'s memory did of its sandboxes of late, the limit in force it set and what one it ended held, as its agent says now. */
   readonly guarded: (node: string) => Effect.Effect<readonly Guarded[], NodeAgentError | KubeApiError>;
   /**
@@ -219,6 +238,13 @@ export interface NodeAgents {
    * container; refused as a stop is.
    */
   readonly sync: (node: string, request: SyncRequest) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /**
+   * Freezes the sandbox of the pod `pod` of `namespace`, on `node` (../node-agent/freeze.ts), of its binding's Lease `lease` at
+   * its version alone, where it is given; one frozen already is left so.
+   */
+  readonly freeze: (node: string, namespace: string, pod: string, lease?: { readonly name: string; readonly version: string }) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /** Thaws it; one not frozen is left so. */
+  readonly thaw: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** The pods of `node` a workspace is attached into, each by whether what is attached is reachable still. */
   readonly attachments: (node: string) => Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean }[], NodeAgentError | KubeApiError>;
   /** The snapshot the workspace was last released into, as any agent reads its record of it; null where none is recorded. */
@@ -269,6 +295,12 @@ const SHORT_CALL: Duration.Input = "30 seconds";
 const HOLDINGS_CALL: Duration.Input = Duration.millis(HOLDINGS_WAIT_MS + Duration.toMillis(SHORT_CALL));
 /** How long a sandbox's sync may take: what it writes through, which the agent waits a minute for. */
 const SYNC_CALL: Duration.Input = "90 seconds";
+/**
+ * How long a freeze or thaw of a pod's sandbox may take: its two tasks' pauses or resumes, each bounded by the agent's own
+ * call of containerd (../node-agent/containerd.ts CALL_TIMEOUT_MS), and their events' wait, with room. Short, as a request of
+ * the session waits on it; one given up is undone by the agent, and thawed by its caller (../gateway/sessions.ts).
+ */
+const FREEZE_CALL: Duration.Input = "15 seconds";
 
 /**
  * A call of an agent: what, with what (JSON, or bytes as they are), for how long; with
@@ -323,8 +355,14 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
   };
   /** What is read within ADDRESSES_TTL is taken as it is; a read that failed is not kept. */
   const briefly = <A>(read: Effect.Effect<A, KubeApiError>) => Effect.cachedWithTTL(read, (exit) => (Exit.isSuccess(exit) ? ADDRESSES_TTL : Duration.zero));
-  /** Each node's ready agent, by its node, as their pods were listed (agentsOf), which every call is sent to: of the pods alone. */
-  const addresses: Effect.Effect<ReadonlyMap<string, Agent>, KubeApiError> = yield* briefly(Effect.map(pods, (found) => agentsOf(found).ready));
+  /** The agents' pods, as a watch of them keeps them (../kube/watched.ts), so a call reads no list of them as it is sent. */
+  const watched = yield* watchedList<V1Pod>(kube, { apiVersion: "v1", plural: "pods", namespace: location.namespace, labelSelector: location.selector });
+  const listed = yield* briefly(Effect.map(pods, (found) => agentsOf(found).ready));
+  /**
+   * Each node's ready agent, by its node, as their pods are (agentsOf), which every call is sent to: of the pods alone, as
+   * their watch keeps them, or, where it cannot say, as they are listed.
+   */
+  const addresses: Effect.Effect<ReadonlyMap<string, Agent>, KubeApiError> = Effect.flatMap(watched.current, (found) => (found === null ? listed : Effect.succeed(agentsOf(found).ready)));
   /**
    * The agents, as their pods were listed (agentsOf), and how many nodes their DaemonSet runs a pod on, or is to, as it says
    * (none where there is no DaemonSet): the pods and it read together, so the count is of the moment the pods are, for a
@@ -506,6 +544,9 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     attachments: (node) =>
       ask(node, "say what is attached on it", { method: "GET", path: "/attachments", timeout: SHORT_CALL }, Attachments).pipe(Effect.map(({ attachments }) => attachments)),
     stop: (node, request) => send(node, `tell ${request.namespace}/${request.pod}'s bayma to go on with its stop`, { method: "POST", path: "/stop", body: request, timeout: SHORT_CALL }).pipe(Effect.asVoid),
+    freeze: (node, namespace, pod, lease) =>
+      send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod, ...(lease ? { lease } : {}) }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
+    thaw: (node, namespace, pod) => send(node, `thaw ${namespace}/${pod}`, { method: "POST", path: "/thaw", body: { namespace, pod }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
     sync: (node, request) =>
       send(node, `have ${request.namespace}/${request.pod}'s sandbox write its files through`, { method: "POST", path: "/sync", body: request, timeout: SYNC_CALL }).pipe(Effect.asVoid),
     released: (workspace) =>
@@ -593,6 +634,8 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
       ),
     holdings: (node) => ask(node, "say what it holds", { method: "GET", path: "/holdings", timeout: SHORT_CALL }, Holdings),
     memoryBudget: (node) => ask(node, "say what its node's memory holds", { method: "GET", path: "/memory", timeout: SHORT_CALL }, MemoryBudget),
+    availableMemory: (node) => ask(node, "say what of its node's memory is available", { method: "GET", path: "/memory", timeout: SHORT_CALL }, MemoryAvailable).pipe(Effect.map(({ availableBytes }) => availableBytes)),
+    memory: (node) => ask(node, "say what its node's memory holds", { method: "GET", path: "/memory", timeout: SHORT_CALL }, NodeMemoryView),
     guarded: (node) => ask(node, "say what the guard of its node's memory did", { method: "GET", path: "/memory/guard", timeout: SHORT_CALL }, GuardedSandboxes).pipe(Effect.map(({ sandboxes }) => sandboxes)),
     held: (node) =>
       Effect.suspend(() => {

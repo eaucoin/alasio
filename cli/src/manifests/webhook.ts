@@ -15,6 +15,10 @@
  * registers each bot (../webhook.ts), read as the kubelet updates it; its certificate is
  * the stack's setup's (neon/control/certificate.ts). Its health, its routes' environments
  * and its metrics are served inside the cluster on a port of their own.
+ *
+ * Where chats' sessions are promoted (sessions.promote), it reaches the sandbox gateway too, to
+ * promote each written update's chat's session, with a token that promotes alone, from the
+ * Secret the stack's setup writes (PROMOTE_SECRET).
  */
 import type { KubernetesObject, V1ContainerPort, V1Deployment, V1Service } from "@kubernetes/client-node";
 
@@ -23,6 +27,7 @@ import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { componentName, imagePullSecrets, labels, NAMESPACE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
+import { GATEWAY, GATEWAY_PORT } from "./sandbox-gateway.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
 
 /** Its name, its pods' component, and its Service's. */
@@ -32,6 +37,9 @@ export const WEBHOOK_COMPONENT = "webhook";
 export const ROUTES_SECRET = componentName("webhook-routes");
 /** The Secret of its certificate and key, which the stack's setup writes. */
 export const TLS_SECRET = componentName("webhook-tls");
+/** The Secret of its token for the sandbox gateway's promotes, which the stack's setup writes, and where it is mounted. */
+export const PROMOTE_SECRET = componentName("webhook-promote");
+const PROMOTE_TOKEN_DIR = "/etc/webhook/promote";
 /** The port its health, its environments and its metrics are served on, inside the cluster. */
 export const WEBHOOK_HEALTH_PORT = 8080;
 
@@ -83,18 +91,32 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
               { name: "LOG_BROKERS", value: LOG_BROKERS },
               { name: "LOG_USERNAME", valueFrom: { secretKeyRef: { name: logPrincipalSecret("webhook"), key: "username" } } },
               { name: "LOG_PASSWORD", valueFrom: { secretKeyRef: { name: logPrincipalSecret("webhook"), key: "password" } } },
+              // The sandbox gateway, where it promotes chats' sessions, and its token for that alone.
+              ...(config.sessions.promote
+                ? [
+                  { name: "PROMOTE_URL", value: `http://${GATEWAY}.${NAMESPACE}.svc.cluster.local:${GATEWAY_PORT}` },
+                  { name: "PROMOTE_TOKEN_DIR", value: PROMOTE_TOKEN_DIR },
+                ]
+                : []),
             ],
             ports: [https, { name: "health", containerPort: WEBHOOK_HEALTH_PORT }],
             readinessProbe: { httpGet: { path: "/readyz", port: "health" }, periodSeconds: 5 },
             livenessProbe: { httpGet: { path: "/healthz", port: "health" }, periodSeconds: 20, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
             resources: webhook.resources,
-            volumeMounts: [{ name: "tls", mountPath: "/etc/webhook/tls", readOnly: true }, { name: "routes", mountPath: "/etc/webhook/routes", readOnly: true }],
+            volumeMounts: [
+              { name: "tls", mountPath: "/etc/webhook/tls", readOnly: true },
+              { name: "routes", mountPath: "/etc/webhook/routes", readOnly: true },
+              ...(config.sessions.promote ? [{ name: "promote", mountPath: PROMOTE_TOKEN_DIR, readOnly: true }] : []),
+            ],
           }],
           volumes: [
             { name: "tls", secret: { secretName: TLS_SECRET } },
             // None until alasio's command line registers a bot: the intake serves no route until then.
             { name: "routes", secret: { secretName: ROUTES_SECRET, optional: true } },
+            // Its promote token, optional, as the stack's setup writes it after: the intake reads it again with its routes, and
+            // promotes nothing until it has it, taking Telegram's updates all the same.
+            ...(config.sessions.promote ? [{ name: "promote", secret: { secretName: PROMOTE_SECRET, optional: true } }] : []),
           ],
         },
       },

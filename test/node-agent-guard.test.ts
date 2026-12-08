@@ -39,7 +39,7 @@ const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
 /** A sandbox as the guard plans for it, its pod's and its own cgroup's holding the same, grown by `grown` over the guard's window, by `grownRecently` (all of it unless said) over its last 2 s. */
-const sandbox = (key: string, state: Guarded["state"], bytes: number, grown = 0, grownRecently = grown): Guarded => ({ key, state, bytes, scopeBytes: bytes, grown, grownRecently });
+const sandbox = (key: string, tier: Guarded["tier"], bytes: number, grown = 0, grownRecently = grown): Guarded => ({ key, tier, bytes, scopeBytes: bytes, grown, grownRecently });
 
 test("each bound sandbox may grow by what the node has left, up to 1 GiB, the slack at the least, unlimited where its share is ample, and those not bound are left as they are", () => {
   const sandboxes = [sandbox("a", "bound", 3 * GIB), sandbox("b", "bound", GIB), sandbox("free", "free", 30 * MIB), sandbox("standby", "standby", 20 * MIB)];
@@ -69,6 +69,19 @@ test("as the node comes near its end, the sandbox that grew the most is ended, n
   assert.deepEqual([guardPlan(0, -GIB, sandboxes, true, 0).end, guardPlan(0, -GIB, sandboxes, true, 0).foreign], [null, false]);
   // Room enough before kubelet evicts at once: none, however much one grew.
   assert.deepEqual([guardPlan(0, SANDBOX_MEMORY_SLACK_BYTES, sandboxes, false, 0).end, guardPlan(0, SANDBOX_MEMORY_SLACK_BYTES, sandboxes, false, 0).foreign], [null, false]);
+});
+
+test("a frozen sandbox is limited as a bound one is, its share counted among theirs, but never ended as the one grown, as it cannot grow frozen", () => {
+  const sandboxes = [sandbox("a", "bound", GIB, GROWN_BYTES), sandbox("f", "frozen", 3 * GIB, 2 * GIB), sandbox("free", "free", 30 * MIB)];
+  // Two shares of 768 MiB: each limited, the frozen one among them.
+  const less = guardPlan(1.5 * GIB, 6 * GIB, sandboxes, false, 0);
+  assert.deepEqual([...less.limits], [["a", GIB + SANDBOX_MEMORY_HEADROOM_BYTES], ["f", 3 * GIB + SANDBOX_MEMORY_HEADROOM_BYTES]]);
+  // Near its end, the room falling by what they grew: the bound one that grew is ended, never the frozen one that grew more.
+  const near = guardPlan(0, SANDBOX_MEMORY_SLACK_BYTES - 1, sandboxes, false, GROWN_BYTES + 2 * GIB);
+  assert.deepEqual([near.end, near.foreign], ["a", false]);
+  // The frozen one alone grown: none ended.
+  const frozenAlone = guardPlan(0, SANDBOX_MEMORY_SLACK_BYTES - 1, [sandbox("a", "bound", GIB), sandbox("f", "frozen", 3 * GIB, 2 * GIB)], false, 2 * GIB);
+  assert.equal(frozenAlone.end, null);
 });
 
 test("as the node comes near its end, a sandbox that grew is ended only where the sandboxes took the most of what the node lost, not where another pod took more", () => {
@@ -180,9 +193,17 @@ function guardedNode() {
     }
     return dir;
   };
+  /** Where the agent records what it froze (src/node-agent/freeze.ts). */
+  const frozenDir = join(root, "frozen");
+  /** Freezes the pod `name`, as the agent does: its containers paused, as runsc holds them, and recorded frozen. */
+  const froze = (name: string) => {
+    for (const container of [`${name}-pause`, `${name}-bayma`]) releases.held(container, "paused");
+    mkdirSync(frozenDir, { recursive: true });
+    writeFileSync(join(frozenDir, `alasio-sessions_${name}.json`), JSON.stringify({ containers: [`${name}-pause`, `${name}-bayma`], state: "frozen", at: Date.now() }));
+  };
   const runsc = makeRunsc({ releasesDir: releases.releasesDir, containerdDir: releases.containerdDir, root: RUNSC_ROOT, procRoot: releases.procRoot, current: RELEASE });
   const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim() : null);
-  return { root, releases, nodeRoot, attachRoot, runsc, memory, pod, read, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, releases, nodeRoot, attachRoot, frozenDir, runsc, memory, pod, froze, read, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 test("a look limits each bound sandbox's scope to what it holds and its share, killing as a group, lifts the limit as the share grows ample, and leaves a free pod's as kubelet made it", async () => {
@@ -214,6 +235,24 @@ test("a look limits each bound sandbox's scope to what it holds and its share, k
     assert.equal(records.all().find(({ pod }) => pod === "sandboxes-none-0aaa")?.limitBytes, null);
     // None ended while there is room, and nothing written to a pod's own cgroup.
     assert.deepEqual([a, b, free].flatMap((pod) => [node.read(join(pod, "cgroup.kill")), node.read(join(pod, "cri-containerd-pause.scope", "cgroup.kill")), node.read(join(pod, "memory.max"))]), Array(9).fill(null));
+  } finally {
+    node.done();
+  }
+});
+
+test("a look keeps a sandbox the agent froze, its containers paused, in its view, and limits its scope as a bound one's, its share among theirs", async () => {
+  const node = guardedNode();
+  try {
+    // 1.5 GiB left: two shares of 768 MiB.
+    node.memory(9 * GIB, 5 * GIB, 6.5 * GIB);
+    const a = node.pod("sandboxes-none-0aaa", "aaaa-0001", 2 * GIB, true);
+    const f = node.pod("sandboxes-none-1fff", "ffff-0002", GIB, true);
+    node.froze("sandboxes-none-1fff");
+    const records = new GuardRecords();
+    await Effect.runPromise(guardOnce({ runsc: node.runsc, nodeRoot: node.nodeRoot, attachRoot: node.attachRoot, frozenDir: node.frozenDir, records }, newGuardState()));
+    const scope = (pod: string, file: string) => node.read(join(pod, "cri-containerd-pause.scope", file));
+    assert.deepEqual([scope(a, "memory.max"), scope(f, "memory.max"), scope(f, "memory.oom.group")], [String(2 * GIB - MIB + GIB), String(GIB - MIB + GIB), "1"]);
+    assert.deepEqual(records.all().map(({ pod }) => pod).toSorted(), ["sandboxes-none-0aaa", "sandboxes-none-1fff"]);
   } finally {
     node.done();
   }

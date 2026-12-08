@@ -57,6 +57,7 @@ export function branchObjects(config: InstallConfig, name: string, cpuBaseline: 
     ...sandboxPoolObjects(config, environment, cpuBaseline),
     ...harnessPoolObjects(config, environment),
     // That the node agents may read the pods of the branch's namespaces they attach into, its harness pools' and its sessions'.
-    ...[environment.namespace, branchSessionsNamespace(name)].flatMap(nodeAgentPodReaders),
+    ...nodeAgentPodReaders(environment.namespace, false),
+    ...nodeAgentPodReaders(branchSessionsNamespace(name), config.sessions.freeze),
   ].map((object) => branchLabelled(object, name));
 }
