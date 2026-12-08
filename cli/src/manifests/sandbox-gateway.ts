@@ -81,6 +81,7 @@ import {
   imagePullSecrets,
   labels,
   MAIN_ENVIRONMENT,
+  MOVABLE,
   NAMESPACE,
   otelEnv,
   RELEASE,
@@ -91,7 +92,7 @@ import {
   sha256,
   TINI_SUBREAPER,
 } from "./common.ts";
-import { resumedConditionPolicy, sandboxPodPolicy } from "./admission.ts";
+import { resumedConditionPolicy, ROOM_LEASE, sandboxPodPolicy } from "./admission.ts";
 import { durationSeconds, type InstallConfig, type Scale } from "./config.ts";
 import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { nodesAdmittedToStore, STORE_FROM_NODES_POLICY } from "./node-agent.ts";
@@ -192,7 +193,7 @@ function unhashedPoolTemplate(config: InstallConfig, pool: Pool, mode: keyof typ
   const snapshotted = poolsSnapshotted(cpuBaseline);
   return {
     metadata: {
-      labels: { "app.kubernetes.io/part-of": "alasio", "app.kubernetes.io/instance": RELEASE, "app.kubernetes.io/component": POOL_COMPONENT, [NET_MODE_LABEL]: mode, ...freeLabels(pool) },
+      labels: { "app.kubernetes.io/part-of": "alasio", "app.kubernetes.io/instance": RELEASE, "app.kubernetes.io/component": POOL_COMPONENT, [NET_MODE_LABEL]: mode, ...freeLabels(pool), ...MOVABLE },
       // Under gVisor, /tmp is a tmpfs of the sandbox's own, by gVisor's mount hints, rather
       // than the emptyDir's directory on the node: a snapshot of the sandbox holds it.
       annotations: {
@@ -358,8 +359,9 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     harnesses: harnessesConfig(config),
     // The policy that admits the nodes to the bundled store, which it writes, where restores read the store from the nodes' networks.
     storeFromNodes: nodesAdmittedToStore(config) ? { namespace: NAMESPACE, name: STORE_FROM_NODES_POLICY, storeLabels: selectorLabels("seaweedfs") } : null,
-    // The platform's pods it makes room for on the node their claims hold them to, and the floor's components it may move for them.
-    room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor") },
+    // The platform's pods it makes room for on the node their claims hold them to, the floor's components it may move for them,
+    // and the Lease whose holder alone of its replicas does.
+    room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor"), lease: ROOM_LEASE },
   };
 }
 
@@ -445,8 +447,9 @@ function storeAdmitter(): KubernetesObject[] {
  * claims hold them to (src/gateway/room.ts): list the cluster's nodes and pods, which are what
  * each node has and holds, read the volumes and alasio's claims, which hold a pod to its node,
  * delete a component of the floor in alasio's namespace, of those that may run on another node
- * alone (./admission.ts harnessPodPolicy), and give a pod there an event of what it did or why
- * the pod waits. A pool's pods it deletes as its pools' Roles let it.
+ * alone (./admission.ts harnessPodPolicy), give a pod there an event of what it did or why
+ * the pod waits, and keep ROOM_LEASE, whose holder alone of its replicas makes room. A pool's
+ * pods it deletes as its pools' Roles let it.
  */
 function roomKeeper(): KubernetesObject[] {
   const name = `${GATEWAY}-room`;
@@ -470,6 +473,8 @@ function roomKeeper(): KubernetesObject[] {
       { apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get"] },
       { apiGroups: [""], resources: ["pods"], verbs: ["delete"] },
       { apiGroups: [""], resources: ["events"], verbs: ["get", "create", "patch"] },
+      { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["create"] },
+      { apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["get", "update"], resourceNames: [ROOM_LEASE] },
     ],
   };
   const binding: V1RoleBinding = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: { ...metadata, namespace: NAMESPACE }, subjects, roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name } };

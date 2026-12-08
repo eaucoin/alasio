@@ -44,7 +44,7 @@ import type {
 
 import { COMPUTE_CTL_PORT } from "../../../neon/control/branches.ts";
 import { imageReference } from "../images.ts";
-import { COLLECTOR_PORT, collectorRuns, componentName, given, goJson, lakeRuns, NAMESPACE, ONE, replicasOf, restrictedContainer, scaled, selectorLabels, sha256, stackLabels, stackPodSpec } from "./common.ts";
+import { COLLECTOR_PORT, collectorRuns, componentName, given, goJson, lakeRuns, MOVABLE, NAMESPACE, ONE, replicasOf, restrictedContainer, scaled, selectorLabels, sha256, stackLabels, stackPodSpec } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { LOG_BROKERS, LOG_METRICS_PORT, LOG_RECORD_BYTES, logPrincipalSecret, TELEMETRY_TOPICS } from "./log.ts";
 import { replicaBudget, spread } from "./disruption.ts";
@@ -333,7 +333,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(GATEWAY_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(GATEWAY_COMPONENT), annotations: { "checksum/config": sha256(goJson(configuration)) } },
+        metadata: { labels: { ...stackLabels(GATEWAY_COMPONENT), ...MOVABLE }, annotations: { "checksum/config": sha256(goJson(configuration)) } },
         spec: {
           serviceAccountName: COLLECTOR,
           automountServiceAccountToken: false,
@@ -377,7 +377,7 @@ function scraperObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(SCRAPER_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(SCRAPER_COMPONENT), annotations: { "checksum/config": sha256(goJson(configuration)) } },
+        metadata: { labels: { ...stackLabels(SCRAPER_COMPONENT), ...MOVABLE }, annotations: { "checksum/config": sha256(goJson(configuration)) } },
         spec: {
           serviceAccountName: SCRAPER,
           ...priority("floor"),

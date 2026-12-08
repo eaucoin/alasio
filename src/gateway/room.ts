@@ -13,16 +13,25 @@
  *    Deployment's, of no claim, deleted only where another node has room for it as it asks, of
  *    its node selector, its affinity and its node's taints, so it is scheduled there at once.
  *
+ * A pool's pod or a component is deleted only where it says it may be, by MOVABLE_LABEL, which
+ * alasio up gives the pools' pods and the components cheap to make again, and none else: not
+ * the gateway's own replicas, whose relayed requests would be cut, nor main's database, whose
+ * every connection would be. The admission policy of what the gateway deletes holds it to the
+ * same (cli/src/manifests/admission.ts harnessPodPolicy). And of the gateway's replicas, the
+ * one that holds the Lease RoomOptions names alone makes room (../kube/leader.ts): two would
+ * each free for the same pod, and say each wait twice.
+ *
  * It never deletes a bound session's pod, a pod that runs turns, nor one of the platform's. A
- * pod whose node is cordoned or not Ready has nothing freed for it, as it would not be
- * scheduled there; one whose node has room for it, or will once the pods ending there have
- * ended, is left to the scheduler, which places the platform's before every lower pod as room
- * frees; so each pod has one round of deletions at a time. Where nothing on its node frees enough, nothing is deleted,
+ * pod whose node is cordoned or not Ready, not of its node selector or affinity, or of a taint
+ * it does not tolerate, has nothing freed for it, as it would not be scheduled there; one
+ * whose node has room for it, or will once the pods ending there have ended, is left to the
+ * scheduler, which places the platform's before every lower pod as room frees; so each pod has
+ * one round of deletions at a time. Where nothing on its node frees enough, nothing is deleted,
  * and the pod waits: the gateway logs why, as the reason changes, and gives the pod an event
  * that says it (WAITS_FOR_ROOM_REASON), which `alasio status` shows. What it frees is logged,
  * and given the pod as an event too (FREED_ROOM_REASON).
  */
-import type { CoreV1Event, V1Node, V1NodeSelectorTerm, V1Pod, V1PersistentVolume, V1PersistentVolumeClaim, V1Taint, V1Toleration } from "@kubernetes/client-node";
+import type { CoreV1Event, V1Node, V1Pod, V1PersistentVolume, V1PersistentVolumeClaim } from "@kubernetes/client-node";
 import { Effect } from "effect";
 
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, type Pool, POOL_LABEL } from "../binder/names.ts";
@@ -30,11 +39,17 @@ import { BUSY_LABEL } from "../kube/busy-label.ts";
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { STANDBY_LABEL } from "../kube/sandbox-shape.ts";
+import { barred, matchesAny, takes } from "../kube/schedulable.ts";
 import { withLogScope } from "../shared/log.ts";
-import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "./names.ts";
+import { FREED_ROOM_REASON, MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "./names.ts";
+
+export { takes } from "../kube/schedulable.ts";
 
 /** How often the platform's pods waiting for room are looked at. */
 export const ROOM_MS = 10_000;
+
+/** How long the Lease of the replica that makes room holds after it renews it, each round: three rounds, so one slow round loses it to no other. */
+export const ROOM_LEASE_MS = 3 * ROOM_MS;
 
 /** How often the event of a pod that still waits, for the same reason, is said again, so it outlives the cluster's hour of events. */
 export const WAIT_EVENT_EVERY_MS = 10 * 60_000;
@@ -73,52 +88,7 @@ const describe = ({ cpu, memory }: Resources): string =>
 
 const nameOf = (pod: V1Pod): string => `${pod.metadata?.namespace}/${pod.metadata?.name}`;
 
-/** Whether `node` matches `term`: each of its expressions, of the node's labels, and each of its fields, of its name. */
-function matchesTerm(node: V1Node, { matchExpressions = [], matchFields = [] }: V1NodeSelectorTerm): boolean {
-  const labels = node.metadata?.labels ?? {};
-  const fields: Readonly<Record<string, string>> = { "metadata.name": node.metadata?.name ?? "" };
-  const matches = (of: Readonly<Record<string, string>>) => ({ key, operator, values = [] }: { key: string; operator: string; values?: string[] }) => {
-    const value = of[key];
-    switch (operator) {
-      case "In":
-        return value !== undefined && values.includes(value);
-      case "NotIn":
-        return value === undefined || !values.includes(value);
-      case "Exists":
-        return value !== undefined;
-      case "DoesNotExist":
-        return value === undefined;
-      case "Gt":
-        return value !== undefined && Number(value) > Number(values[0]);
-      case "Lt":
-        return value !== undefined && Number(value) < Number(values[0]);
-      default:
-        return false;
-    }
-  };
-  return matchExpressions.every(matches(labels)) && matchFields.every(matches(fields));
-}
 
-/** Whether `node` matches any of `terms`, as a node affinity's required terms are read. */
-const matchesAny = (node: V1Node, terms: readonly V1NodeSelectorTerm[]): boolean => terms.some((term) => matchesTerm(node, term));
-
-/** Whether `tolerations` tolerate `taint`. */
-const tolerated = (tolerations: readonly V1Toleration[], taint: V1Taint): boolean =>
-  tolerations.some(({ key, operator, value, effect }) =>
-    (effect === undefined || effect === "" || effect === taint.effect) &&
-    (operator === "Exists" ? key === undefined || key === "" || key === taint.key : key === taint.key && (value ?? "") === (taint.value ?? ""))
-  );
-
-/** Whether `pod` may be scheduled onto `node` as the node is: Ready, not cordoned, of its node selector, its required node affinity, and its taints. */
-export function takes(node: V1Node, pod: V1Pod): boolean {
-  if (node.spec?.unschedulable === true) return false;
-  if (node.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return false;
-  const labels = node.metadata?.labels ?? {};
-  if (!Object.entries(pod.spec?.nodeSelector ?? {}).every(([key, value]) => labels[key] === value)) return false;
-  const required = pod.spec?.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms;
-  if (required && !matchesAny(node, required)) return false;
-  return (node.spec?.taints ?? []).filter(({ effect }) => effect === "NoSchedule" || effect === "NoExecute").every((taint) => tolerated(pod.spec?.tolerations ?? [], taint));
-}
 
 /** Whether `pod` is ending: deleted, and not yet gone. */
 const ending = (pod: V1Pod): boolean => pod.metadata?.deletionTimestamp !== undefined;
@@ -164,15 +134,19 @@ export type RoomPlan =
   | { readonly _tag: "Free"; readonly freed: readonly Freed[] }
   | { readonly _tag: "Waits"; readonly reason: string };
 
-/** Whether `pod` is one of the gateway's pools' that holds no session: a free pod, or a standby. */
+/** Whether `pod` says it may be deleted to make room, by MOVABLE_LABEL. */
+const saysMovable = (pod: V1Pod): boolean => pod.metadata?.labels?.[MOVABLE_LABEL] === "true";
+
+/** Whether `pod` is one of the gateway's pools' that holds no session and says it may be deleted to make room: a free pod, or a standby. */
 const freePoolPod = (pod: V1Pod, pools: ReadonlySet<string>): boolean => {
   const labels = pod.metadata?.labels ?? {};
-  return !holdsWork(pod) && pools.has(`${pod.metadata?.namespace}/${labels[POOL_LABEL]}`) && (labels[FREE_LABEL] === "true" || labels[STANDBY_LABEL] !== undefined);
+  return saysMovable(pod) && !holdsWork(pod) && pools.has(`${pod.metadata?.namespace}/${labels[POOL_LABEL]}`) &&
+    (labels[FREE_LABEL] === "true" || labels[STANDBY_LABEL] !== undefined);
 };
 
-/** Whether `pod` is a component of the floor that may run on another node: a Deployment's, in alasio's namespace, of no claim, and not the gateway's own. */
+/** Whether `pod` is a component of the floor that says it may move to another node: a Deployment's, in alasio's namespace, of no claim, and not the gateway's own. */
 const movable = (pod: V1Pod, view: RoomView): boolean =>
-  !holdsWork(pod) && pod.metadata?.namespace === view.namespace && pod.metadata.name !== view.own && pod.spec?.priorityClassName === view.floorClass &&
+  saysMovable(pod) && !holdsWork(pod) && pod.metadata?.namespace === view.namespace && pod.metadata.name !== view.own && pod.spec?.priorityClassName === view.floorClass &&
   (pod.metadata.ownerReferences ?? []).some(({ kind, controller }) => kind === "ReplicaSet" && controller === true) &&
   !(pod.spec.volumes ?? []).some(({ persistentVolumeClaim }) => persistentVolumeClaim !== undefined);
 
@@ -195,9 +169,10 @@ export function planRoom(pending: V1Pod, node: string, view: RoomView, frozen: r
   const name = nameOf(pending);
   const target = view.nodes.find(({ metadata }) => metadata?.name === node);
   if (!target) return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is gone` };
-  // Nothing freed where the pod would not be scheduled for it.
-  if (target.spec?.unschedulable === true) return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is cordoned` };
-  if (target.status?.conditions?.find(({ type }) => type === "Ready")?.status !== "True") return { _tag: "Waits", reason: `${name} waits for its node ${node}, which is not Ready` };
+  // Nothing freed where the pod would not be scheduled for it, however much room there were:
+  // its pool's pods would be deleted, made again there, and deleted again, each round.
+  const why = barred(target, pending);
+  if (why !== null) return { _tag: "Waits", reason: `${name} waits for its node ${node}, ${why}` };
   const ask = requestsOf(pending);
   const there = view.pods.filter(({ spec }) => spec?.nodeName === node);
   const room = minus(allocatableOf(target), sum(there.map(requestsOf)));
@@ -298,13 +273,20 @@ export interface FrozenSessions {
 
 export const NO_FROZEN_SESSIONS: FrozenSessions = { on: () => Effect.succeed([]), release: () => Effect.void };
 
-/** How the gateway makes room: as `RoomView` says, of the pools `pools` gives each round, the platform's class `platformClass`, and the sessions `frozen` gives. */
+/**
+ * How the gateway makes room: as `RoomView` says, of the pools `pools` gives each round, the
+ * platform's class `platformClass`, and the sessions `frozen` gives; and, each round, only
+ * where `leads` says this replica is the one that makes room (../kube/leader.ts).
+ */
 export interface RoomOptions {
   readonly namespace: string;
   readonly platformClass: string;
   readonly floorClass: string;
   readonly own: string | null;
   readonly pools: Effect.Effect<readonly Pool[]>;
+  readonly leads: Effect.Effect<boolean, KubeApiError, KubeClient>;
+  /** Whether this replica still holds the Lease, of its last renewal, asked before each deletion of a round, which stops where it does not. */
+  readonly fresh: Effect.Effect<boolean>;
   readonly frozen?: FrozenSessions;
 }
 
@@ -312,10 +294,12 @@ export interface RoomOptions {
 export type RoomRound = ReadonlyMap<string, { readonly freed: readonly string[] } | { readonly waits: string }>;
 
 /**
- * The room keeper, as the module says: each round lists the nodes and pods, and, for each of
- * the platform's pods the scheduler found no room for on the node its claims hold it to, one
- * pod a node, plans the room (planRoom), deletes what it frees, each as of the version it read,
- * and says so, or says why it waits, as the reason changes and every WAIT_EVENT_EVERY_MS.
+ * The room keeper, as the module says: each round of the replica that leads lists alasio's
+ * namespace's Pending pods, and, where one of the platform's waits, the nodes and pods; and,
+ * for each of the platform's pods the scheduler found no room for on the node its claims hold
+ * it to, one pod a node, plans the room (planRoom), deletes what it frees, each as of the
+ * version it read, and says so, or says why it waits, as the reason changes and every
+ * WAIT_EVENT_EVERY_MS.
  */
 export const makeRoomKeeper = (options: RoomOptions) => {
   const frozen = options.frozen ?? NO_FROZEN_SESSIONS;
@@ -364,15 +348,29 @@ export const makeRoomKeeper = (options: RoomOptions) => {
 
   const round: Effect.Effect<RoomRound, KubeApiError, KubeClient> = Effect.gen(function*() {
     const kube = yield* KubeClient;
+    // Another replica makes room: what this one said is forgotten, so it is said again once this one does.
+    if (!(yield* options.leads)) {
+      said.clear();
+      return new Map();
+    }
+    // The platform's pods that wait, of alasio's namespace's Pending pods alone: the cluster's nodes and pods are listed only
+    // where one does, as a list of every pod each round would cost the API server, and the gateway, for nothing.
+    const pending = (yield* kube.list("v1", "Pod", options.namespace, "", "status.phase=Pending")) as V1Pod[];
+    const waiting = pending.filter((pod) => waitingPlatformPod(pod, options.namespace, options.platformClass)).toSorted((a, b) => madeAt(a) - madeAt(b) || nameOf(a).localeCompare(nameOf(b)));
+    if (waiting.length === 0) {
+      said.clear();
+      return new Map();
+    }
     const nodes = (yield* kube.list("v1", "Node", "", "")) as V1Node[];
     const pods = (yield* kube.list("v1", "Pod", "", "", "status.phase!=Succeeded,status.phase!=Failed")) as V1Pod[];
     const pools = new Set((yield* options.pools).map(({ namespace, name }) => `${namespace}/${name}`));
     const view: RoomView = { nodes, pods, pools, namespace: options.namespace, floorClass: options.floorClass, own: options.own };
-    const waiting = pods.filter((pod) => waitingPlatformPod(pod, options.namespace, options.platformClass)).toSorted((a, b) => madeAt(a) - madeAt(b) || nameOf(a).localeCompare(nameOf(b)));
     const done = new Map<string, { readonly freed: readonly string[] } | { readonly waits: string }>();
     const planned = new Set<string>();
     const looked = new Set<string>();
+    let stale = false;
     for (const pod of waiting) {
+      if (stale) break;
       const uid = pod.metadata?.uid ?? "";
       looked.add(uid);
       const node = yield* heldToNode(pod, nodes);
@@ -398,6 +396,11 @@ export const makeRoomKeeper = (options: RoomOptions) => {
       said.delete(uid);
       const freed: string[] = [];
       for (const each of plan.freed) {
+        // A round that has run so long another replica may have taken the Lease deletes nothing more: the next one asks again.
+        if (!(yield* options.fresh)) {
+          stale = true;
+          break;
+        }
         const deleted = each.as === "frozen"
           ? frozen.release(each.pod).pipe(Effect.as(true))
           : kube.remove("v1", "Pod", each.pod.metadata?.namespace ?? "", each.pod.metadata?.name ?? "", each.pod.metadata?.resourceVersion).pipe(Effect.as(true));
@@ -407,6 +410,7 @@ export const makeRoomKeeper = (options: RoomOptions) => {
         if (!ok) continue;
         freed.push(describeFreed(each));
       }
+      if (stale) yield* Effect.logWarning(`stopped making room for ${nameOf(pod)} midway, as this replica's hold of the room's Lease is no longer fresh`);
       if (freed.length === 0) continue;
       const message = `made room for ${nameOf(pod)} on ${node}, the node its claims hold it to: ${freed.join(", ")}`;
       done.set(nameOf(pod), { freed });

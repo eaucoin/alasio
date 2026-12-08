@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { request } from "node:https";
 import { before, test } from "node:test";
 
-import type { KubernetesObject, V1Deployment, V1Pod, V1PodSpec } from "@kubernetes/client-node";
+import type { KubernetesObject, V1Deployment, V1Lease, V1Pod, V1PodSpec } from "@kubernetes/client-node";
 import { Effect, Layer, Result } from "effect";
 
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../src/binder/names.ts";
@@ -22,10 +22,12 @@ import { KubeApi } from "../cli/src/kube/api.ts";
 import { applyObjects } from "../cli/src/kube/apply.ts";
 import { branchEnvironment, branchObjects } from "../cli/src/manifests/branch.ts";
 import { MAIN_ENVIRONMENT } from "../cli/src/manifests/common.ts";
+import { ROOM_LEASE } from "../cli/src/manifests/admission.ts";
 import { harnessPoolObjects } from "../cli/src/manifests/harness-pools.ts";
 import { decodeInstallConfig, type InstallConfig, manifests, NOTHING_CARRIED } from "../cli/src/manifests/index.ts";
-import { HARNESS_CONTAINER } from "../src/gateway/names.ts";
+import { HARNESS_CONTAINER, MOVABLE_LABEL } from "../src/gateway/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
+import { makeLeader } from "../src/kube/leader.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
@@ -288,18 +290,27 @@ test("the gateway writes no Lease of an environment's namespace but its harness 
     assert.ok(typeof answer !== "string" && answer.refused.includes("alasio-harness-pods"), `${what}: ${JSON.stringify(answer)}`);
   }
   assert.equal(await askedByGateway("DELETE", `${leases}/binding-of-harness`, undefined), "binding-of-harness");
+  // The room's Lease, which its replicas take and renew, but never delete.
+  assert.equal(await askedByGateway("POST", leases, lease(ROOM_LEASE, {})), ROOM_LEASE);
+  assert.equal(await askedByGateway("PATCH", `${leases}/${ROOM_LEASE}`, { spec: { holderIdentity: "gateway-b" } }), ROOM_LEASE);
+  const deleted = await askedByGateway("DELETE", `${leases}/${ROOM_LEASE}`, undefined);
+  assert.ok(typeof deleted !== "string" && deleted.refused.includes("alasio-harness-pods"), JSON.stringify(deleted));
 });
 
-test("the gateway deletes, of alasio's namespace, a component of the floor that may run on another node, which it moves to make room for the platform's: none of a claim, of a StatefulSet, of another class, nor of a branch's namespace", async () => {
+test("the gateway deletes, of alasio's namespace, a component of the floor that may run on another node and says it may move, which it moves to make room for the platform's: none unlabelled, as the gateway's own replicas and main's database are, of a claim, of a StatefulSet, of another class, nor of a branch's namespace", async () => {
   const owner = (kind: string) => [{ apiVersion: "apps/v1", kind, name: "owner", uid: "00000000-0000-0000-0000-000000000001", controller: true }];
+  const movable = { [MOVABLE_LABEL]: "true" };
   const pods: readonly (readonly [string, string, Record<string, unknown>, Record<string, unknown>])[] = [
-    ["alasio", "grafana", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor" }],
-    ["alasio", "lake", { ownerReferences: owner("StatefulSet") }, { priorityClassName: "alasio-floor" }],
-    ["alasio", "claimed", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor", volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data" } }] }],
-    ["alasio", "bare", {}, { priorityClassName: "alasio-floor" }],
-    ["alasio", "turn", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-turn" }],
-    ["alasio", "safekeeper", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-platform" }],
-    ["alasio-branch-try", "branch-grafana", { ownerReferences: owner("ReplicaSet") }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "grafana", { ownerReferences: owner("ReplicaSet"), labels: movable }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "gateway-other", { ownerReferences: owner("ReplicaSet"), labels: { "app.kubernetes.io/component": "sandbox-gateway" } }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "neon-compute", { ownerReferences: owner("ReplicaSet"), labels: { "app.kubernetes.io/component": "neon-compute" } }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "said-not", { ownerReferences: owner("ReplicaSet"), labels: { [MOVABLE_LABEL]: "false" } }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "lake", { ownerReferences: owner("StatefulSet"), labels: movable }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "claimed", { ownerReferences: owner("ReplicaSet"), labels: movable }, { priorityClassName: "alasio-floor", volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data" } }] }],
+    ["alasio", "bare", { labels: movable }, { priorityClassName: "alasio-floor" }],
+    ["alasio", "turn", { ownerReferences: owner("ReplicaSet"), labels: movable }, { priorityClassName: "alasio-turn" }],
+    ["alasio", "safekeeper", { ownerReferences: owner("ReplicaSet"), labels: movable }, { priorityClassName: "alasio-platform" }],
+    ["alasio-branch-try", "branch-grafana", { ownerReferences: owner("ReplicaSet"), labels: movable }, { priorityClassName: "alasio-floor" }],
   ];
   await withKube((kube) =>
     Effect.gen(function*() {
@@ -315,6 +326,18 @@ test("the gateway deletes, of alasio's namespace, a component of the floor that 
     const answer = await askedByGateway("DELETE", `/api/v1/namespaces/${namespace}/pods/${name}`, undefined);
     assert.ok(typeof answer !== "string" && answer.refused.includes("alasio-harness-pods"), `${name}: ${JSON.stringify(answer)}`);
   }
+});
+
+test("a replica takes the Lease its leader election names, and renews it, and another takes it not while it is renewed, as the API server takes a Lease's times, of microseconds", async () => {
+  const lease = { namespace: "alasio", name: "alasio-leader-probe", durationMs: 30_000, renewEveryMs: 10_000 };
+  const a = makeLeader({ ...lease, identity: "gateway-a" });
+  const b = makeLeader({ ...lease, identity: "gateway-b" });
+  assert.equal(await run(a.leads), true);
+  assert.equal(await run(a.leads), true);
+  assert.equal(await run(b.leads), false);
+  const held = (await withKube((kube) => kube.read("coordination.k8s.io/v1", "Lease", lease.namespace, lease.name))) as V1Lease | null;
+  assert.equal(held?.spec?.holderIdentity, "gateway-a");
+  assert.equal(held?.spec?.leaseDurationSeconds, 30);
 });
 
 test("a pod of no harness pool is left to what else holds the namespace", async () => {

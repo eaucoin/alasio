@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# An installation of alasio 10.0.29 upgraded to this release, with what the release needs done
+# An installation of alasio 10.0.30 upgraded to this release, with what the release needs done
 # by hand around its upgrade: what the box's cut-over runs, and what the end-to-end run's
-# upgrade shard proves, on an installation of 10.0.29 it put data in (test/e2e/alasio.test.ts).
+# upgrade shard proves, on an installation of 10.0.30 it put data in (test/e2e/alasio.test.ts).
 # Run as root on the host, kubectl reaching the cluster (KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 # for k3s on this machine). Everything is recorded in OUT, which is to be on a disk that
 # outlives a restart of the machine, as /tmp may not.
 #
-#   UPGRADE=<command> UPGRADE_CHECK=<command> CONFIG=<file> OUT=<dir> [FAIL_AT=<point>] upgrades/from-10.0.29.sh
+#   UPGRADE=<command> UPGRADE_CHECK=<command> CONFIG=<file> OUT=<dir> [FAIL_AT=<point>] upgrades/from-10.0.30.sh
 #
 # CONFIG is the configuration's file, the owner's alasio/config.json, which UPGRADE upgrades
 # by and the steps below read, and change where they say.
@@ -14,8 +14,13 @@
 # UPGRADE runs the release's upgrade as the configuration's owner, which replaces alasio,
 # ending the turn it runs, with this release's: started at its count where that is fixed, or,
 # where KEDA scales it, once an update, event or bound harness wakes it. UPGRADE_CHECK proves,
-# before the upgrade, that it can, and that the release accepts the installation as it is. On
-# a machine whose node is on the owner's PATH alone, as sudo's secure_path drops it:
+# before the upgrade, that it can, and that the release accepts the installation as it is, the
+# room its workloads would ask as they roll among it: `alasio upgrade --check` prints that plan,
+# a line a workload with the room before and after it, every amount in MiB, and last whether it
+# fits and by how much ("fits: asks <n> MiB of <m> MiB unrequested, <k> MiB left"), which
+# upgrade-check.log keeps, and refuses where the nodes are short, before the point of no return,
+# as UPGRADE refuses again before it changes anything. On a machine whose node is on the
+# owner's PATH alone, as sudo's secure_path drops it:
 #
 #   as='sudo -u <owner> env HOME=/home/<owner> PATH=<node bin>:/usr/local/bin:/usr/bin:/bin'
 #   UPGRADE="$as npx --yes alasio@<v> upgrade --timeout 30m"
@@ -28,7 +33,7 @@
 # as the upgrade shard rehearses a failure at each.
 #
 # It upgrades main alone, as alasio upgrade does, which refuses while a branch environment
-# 10.0.29 made exists: it refuses then too, before it changes anything. Delete each first
+# 10.0.30 made exists: it refuses then too, before it changes anything. Delete each first
 # (alasio branch delete <name>), and make it again once upgraded.
 #
 # The changes this release is made of add their steps to it, with what those steps need:
@@ -48,12 +53,16 @@
 # that reads all of its input (FILENAME == ARGV[1]), a match in a string by a here-string or
 # [[ =~ ]], and a mount by its type whole (fuse is neither fusectl nor fuse.rawBridge).
 #
-# The upgrade takes an installation of 10.0.29 to this release, its apply pruning the
-# PriorityClass 10.0.29 gave the StatefulSets their claims hold to a node, alasio-bound, with
-# the rest of what this release no longer has, and making the platform's pods again under
-# alasio-platform; and replacing the sandbox gateway's Role in the folder namespace with one
-# that reads no pod's use. What it does not prune, as no manifest made it, one section deletes
-# after it.
+# Where what the upgrade waits for, each cheap to make again, waits for room alone, it ends
+# degraded rather than failing, and the cut-over is through, saying so and why ("through,
+# degraded: <what waits for room on which node, short of how much>").
+#
+# The upgrade takes an installation of 10.0.30 to this release, letting the folder instances
+# go, saved, before it applies the workloads where their template changes; rolling the
+# platform's Deployments only once the nodes have room for their surge pods too, and each
+# other Deployment without a surge pod where they have no room for it. What the release before the
+# last left, which the cut-over from it deleted and which may have been written again as that
+# cut-over ran, one section deletes again after it.
 #
 # Run again, it goes on from where it stopped: a run that failed before the point of no
 # return starts over. Once past it (OUT/point-of-no-return), a run again goes on from there,
@@ -67,7 +76,7 @@ mkdir -p "$OUT"
 # what a run again reads, and what it says of each step. An OUT that names no cut-over yet holds any of these is another's.
 RECORDS="cut-over point-of-no-return upgrade upgrade.log upgrade-check.log upgraded"
 # The release this one is upgraded from, as OUT/cut-over names it.
-RELEASE_BEFORE=10.0.29
+RELEASE_BEFORE=10.0.30
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$OUT/events.log" >&2; }
 fail() {
   log "FAILED: $*"
@@ -125,13 +134,23 @@ fi
 
 log "upgraded at $(cat "$OUT/upgraded")"
 
-# BEGIN the folders' memory peaks: 10.0.29's sandbox gateway kept each folder's memory peaks in a Lease of the folder namespace,
-# labelled alasio.dev/folder-sizing and named folder-sizing-<hash of the folder's key>, which it sized each folder instance's
-# request by. This release's requests the folder template's alone and keeps none: they are deleted once the release before's
-# gateway, which would keep them again, is gone, in every namespace, as the folder namespace is the configuration's.
-log "deleting the folders' memory peaks the release before's sandbox gateway kept (Leases alasio.dev/folder-sizing=true)"
+# BEGIN the folders' memory peaks left over: 10.0.29's sandbox gateway kept each folder's memory peaks in a Lease of the folder
+# namespace, labelled alasio.dev/folder-sizing, which no release since reads. The cut-over to 10.0.30 deleted them once its
+# upgrade returned, but that gateway, still ending then, could write one again as it let a folder instance go. Deleted again
+# here, in every namespace, as the folder namespace is the configuration's, 10.0.30's gateway, which writes none, having long
+# replaced it; on a machine without any, nothing is. Here, not in the gateway, which would carry a release's leftover for
+# good: what a release before left is its cut-over's to delete, once.
+log "deleting the folders' memory peaks 10.0.29's sandbox gateway may have written again (Leases alasio.dev/folder-sizing=true)"
 kubectl delete lease --all-namespaces -l alasio.dev/folder-sizing=true --ignore-not-found >>"$OUT/events.log" 2>&1 ||
   fail "the folders' memory peaks could not be deleted: the cut-over run again deletes them"
-# END the folders' memory peaks
+# END the folders' memory peaks left over
 
-log "through"
+# What the upgrade said waits for room alone, each cheap to make again, as alasio then runs degraded rather than failing the
+# upgrade (its "degraded: " lines, cli/src/commands/up.ts): said as the cut-over ends, through all the same, with why each waits.
+# Of its last attempt alone, after the last line saying where alasio runs, as upgrade.log keeps every attempt's.
+degraded=$(awk '/^alasio [^ ]+ runs in / { said = ""; n = 0 } /^degraded: / { sub(/^degraded: /, ""); said = said (n++ ? "; " : "") $0 } END { printf "%s", said }' "$OUT/upgrade.log" 2>/dev/null || true)
+if [ -n "$degraded" ]; then
+  log "through, degraded: $degraded"
+else
+  log "through"
+fi

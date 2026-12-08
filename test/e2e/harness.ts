@@ -772,6 +772,8 @@ export const PREVIOUS_COOLDOWN_SECONDS = 24 * 60 * 60;
  * do: so KEDA lets it run for PREVIOUS_COOLDOWN_SECONDS, which the cut-over carries, until
  * alasio is fixed at one. With the default 300 s, it slept under them that long after its last
  * update, as 45870579579's upgrade shard's did, before its seeds ever said a thing to Telegram.
+ * The cooldown runs from when KEDA last saw it active, which it may never have: the shard wakes
+ * it first, as alasioWaking says.
  */
 export function alasioScaleOf(of: "previous" | "release", shard: Shard | undefined): { readonly cooldownSeconds?: number; readonly scaling?: { readonly min: number; readonly max: number } } {
   if (of === "previous") return { cooldownSeconds: PREVIOUS_COOLDOWN_SECONDS };
@@ -781,13 +783,44 @@ export function alasioScaleOf(of: "previous" | "release", shard: Shard | undefin
 }
 
 /**
+ * What the upgrade shard does next, before its seeds, to have the release before's alasio, at
+ * the default scale, from none, run under them and the cut-overs: wake it, where KEDA has put it
+ * to sleep, as an operator's message wakes it; wait; or nothing more, once KEDA has seen it
+ * active (`seenActive`, or KEDA scales it not at all) and a pod of it runs. KEDA lets alasio run
+ * its cooldown from when it last saw one of its triggers active, and one it has never seen so it
+ * puts to sleep at its first look, whatever its cooldown: as 47903533452's upgrade shard's, from
+ * 10.0.30, which nothing had woken as it was installed, slept as KEDA first looked at it, before
+ * the seeds, and the first two found no pod of it to reach the gateway from. Once woken, KEDA has
+ * seen it active, and lets it run for PREVIOUS_COOLDOWN_SECONDS.
+ */
+export function alasioWaking({ seenActive, replicas, running }: { readonly seenActive: boolean; readonly replicas: number; readonly running: boolean }): "wake" | "wait" | "awake" {
+  if (seenActive && running) return "awake";
+  if (replicas === 0) return "wake";
+  // Starting, or running unseen, which KEDA puts to sleep at its next look unless it sees it active then.
+  return "wait";
+}
+
+/**
+ * What the upgrade shard says, every run, of the release before's alasio as it first found it,
+ * its `replicas` and whether KEDA had `seenActive` it, and of what it did (alasioWaking): woke it
+ * through /service, `wokenInMs` from the message to its panel's answer, or needed not, waiting
+ * `waitedMs` for KEDA to see it active and a pod of it to run; so a run shows whether the path
+ * that wakes it ran, failing or not. Pure, for tests.
+ */
+export function describeAlasioWaking({ replicas, seenActive, wokenInMs, waitedMs }: { readonly replicas: number; readonly seenActive: boolean; readonly wokenInMs: number | null; readonly waitedMs: number }): string {
+  const found = replicas === 0 ? "asleep (0 replicas)" : `awake (${replicas} replica${replicas === 1 ? "" : "s"})${seenActive ? "" : ", KEDA not yet having seen it active"}`;
+  const did = wokenInMs === null ? `no wake needed, running within ${waitedMs} ms` : `woke it through /service in ${wokenInMs} ms`;
+  return `the release before's alasio was ${found}: ${did}`;
+}
+
+/**
  * The install configuration the run starts alasio with: its images, pulled from where they
  * were pushed, alasio's with the stand-in for Codex, the stand-ins, small volumes, and
  * requests small enough that the whole of it schedules on a CI runner's two CPUs. Of the
  * previous release, its own images, which its package pins, but for alasio's, the stand-in
  * built on it, and the settings it has, as its alasio init writes them. A setting the
  * previous release does not have is given to this checkout's alone, as that release refuses
- * a configuration with a setting it does not know: 10.0.29 has every setting this checkout
+ * a configuration with a setting it does not know: 10.0.30 has every setting this checkout
  * has, so far.
  */
 function installation(of: "previous" | "release"): Record<string, unknown> {

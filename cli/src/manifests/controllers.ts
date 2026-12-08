@@ -1,13 +1,14 @@
 /**
  * What the autoscalers' controllers alasio installs (./keda.ts, ./vpa.ts) have alike:
  * one replica each, in alasio's namespace, restricted, on their pinned distroless images'
- * user, under the floor's priority, as they scale and size what sleeps, or the platform's
+ * user, under the floor's priority, as they scale and size what sleeps, and movable to make
+ * room for a platform's pod (MOVABLE), as they are cheap to make again; or the platform's
  * where the rest cannot run without them a moment, as nothing KEDA sleeps wakes without its
  * operator and metrics API server.
  */
 import type { KubernetesObject, V1Container, V1Deployment, V1PolicyRule, V1Volume } from "@kubernetes/client-node";
 
-import { componentName, imagePullSecrets, labels, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
+import { componentName, imagePullSecrets, labels, MOVABLE, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { priority, type Tier } from "./priorities.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -25,7 +26,7 @@ function controllerDeployment(config: InstallConfig, component: string, serviceA
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: labels(component) },
+        metadata: { labels: { ...labels(component), ...(tier === "floor" ? MOVABLE : {}) } },
         spec: {
           serviceAccountName,
           ...priority(tier),

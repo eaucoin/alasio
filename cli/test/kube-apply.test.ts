@@ -8,23 +8,32 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KubeConfig, type KubernetesObject } from "@kubernetes/client-node";
+import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1DaemonSet, type V1Deployment, type V1Node, type V1Pod, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
+import { POOL_LABEL, RELEASE_HOLD_MS } from "../../src/binder/names.ts";
+import { FOLDER_RELEASE_WITHIN_MS, folderTemplateChanged, letGoFirst, releaseFolders } from "../src/folders.ts";
+import { FOLDER_GONE_MS, FOLDER_POOL, folderPodSpec, RELEASE_VERSION_LABEL } from "../../src/gateway/names.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
-import { applyInstallation, applyObjects, configReadBy, removeInstallation } from "../src/kube/apply.ts";
+import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
-import { platformRoom } from "../src/kube/room.ts";
-import { awaitRolled, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf } from "../src/kube/rollout.ts";
+import { describeRoomPlan, makeRollPlan, platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
+import { awaitRolled, neverFits, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
+import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter } from "../src/manifests/common.ts";
+import type { VerticalPodAutoscaler } from "../src/manifests/sizing.ts";
+import { VERSION } from "../src/release.ts";
+import { MOVABLE_LABEL } from "../../src/gateway/names.ts";
 import { type FakeKube, serveFakeKube } from "./support/fake-kube.ts";
 
 const WAIT = { timeout: "2 seconds", poll: "10 millis" } as const;
@@ -45,6 +54,8 @@ interface Rig {
 
 async function rig(t: TestContext, { busyFor }: { readonly busyFor?: number } = {}): Promise<Rig> {
   const kube = await serveFakeKube();
+  // Its workloads' pods request what their templates do, as the room an apply weighs counts them.
+  kube.podsRequest = true;
   const directory = mkdtempSync(join(tmpdir(), "alasio-apply-"));
   t.after(async () => {
     await kube.close();
@@ -600,6 +611,510 @@ test("the room for the platform's pods counts a folder instance as it is, by its
   const ended = pod("folder-bayma-0", "alasio-host", "4Gi", "Succeeded");
   assert.deepEqual(platformRoom([], [node], [folder, ended]), { added: 0, room: (13_438 - 4096) * MIB });
   assert.deepEqual(platformRoom([], [node], [{ ...folder, spec: { ...folder.spec, containers: [{ ...folder.spec.containers[0]!, resources: { requests: { memory: "2240Mi" } } }] } }]), { added: 0, room: (13_438 - 2240) * MIB });
+});
+
+/** `objects`' Deployments as the cluster runs them, applied of another template than theirs, as before an upgrade: each the apply rolls. */
+const runningBefore = (objects: readonly KubernetesObject[], kinds: readonly string[] = ["Deployment"]): KubernetesObject[] =>
+  objects.filter(({ kind: of }) => kinds.includes(of ?? "")).map((object) => ({ ...object, metadata: { ...object.metadata, annotations: { ...object.metadata?.annotations, [TEMPLATE_HASH_ANNOTATION]: "of-the-release-before" } } }));
+
+/** A Ready node, `machine`, of `bytes` of memory for pods. */
+const machineOf = (bytes: number) => ({ apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${bytes}` }, conditions: [{ type: "Ready", status: "True" }] } });
+
+/** The memory the surge pods of the Deployments `names` (`namespace/name`) of `objects` ask, each of one replica. */
+const surgeOf = (objects: readonly KubernetesObject[], names: readonly string[]): number =>
+  (objects as V1Deployment[]).filter(({ kind: of, metadata }) => of === "Deployment" && names.includes(`${metadata?.namespace}/${metadata?.name}`))
+    .reduce((sum, { spec }) => sum + (spec?.template.spec?.containers ?? []).reduce((all, { resources }) => all + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0), 0);
+
+test("the room an apply waits for counts the surge pod of each of the platform's Deployments it rolls, and rolls each of the host profile's others without one where what is left has no room for it, those asking least keeping theirs; none it does not roll", () => {
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } }).map((object) => (object.kind === "Deployment" || object.kind === "DaemonSet" ? withTemplateHash(object as V1Deployment) : object));
+  const before = runningBefore(objects);
+  const GIB = 2 ** 30;
+  const platform = platformRoom(objects, [machineOf(64 * GIB) as V1Node], []);
+  const roomy = rollRoom(objects, [machineOf(64 * GIB) as V1Node], [], before);
+  assert.ok(platform && roomy);
+  // Every Deployment rolled: the platform's surge pods counted beside what it asks more; the rest keep theirs, the room holding them.
+  assert.ok(roomy.added > platform.added, `${roomy.added} against ${platform.added}`);
+  assert.deepEqual(roomy.unsurged, []);
+  // Room for what the platform asks alone: each other Deployment that would make a surge pod rolls without one, the lake's intake among them.
+  const tight = rollRoom(objects, [machineOf(roomy.added) as V1Node], [], before);
+  assert.ok(tight);
+  assert.ok(tight.unsurged.includes("alasio/alasio-lake-intake"), tight.unsurged.join(", "));
+  // None of them that is not cheap to make again: neither the platform's, nor the gateway, Neon's proxy or the receiver.
+  const movable = new Set(objects.filter(({ kind: of }) => of === "Deployment").filter((object) => (object as V1Deployment).spec?.template.metadata?.labels?.[MOVABLE_LABEL] === "true").map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`));
+  assert.deepEqual(tight.unsurged.filter((name) => !movable.has(name)), []);
+  // Room for the surge pod that asks least: that one keeps it, and every other rolls without.
+  const least = tight.unsurged.map((name) => [name, surgeOf(objects, [name])] as const).toSorted(([a, x], [b, y]) => x - y || a.localeCompare(b))[0];
+  assert.ok(least);
+  const one = rollRoom(objects, [machineOf(roomy.added + least[1]) as V1Node], [], before);
+  assert.deepEqual(one?.unsurged, tight.unsurged.filter((name) => name !== least[0]));
+  // As the cluster runs them already: nothing rolls, so no surge pod is counted, nor given up.
+  const unchanged = rollRoom(objects, [machineOf(platform.added) as V1Node], [], objects);
+  assert.ok(unchanged);
+  assert.deepEqual([unchanged.room, unchanged.unsurged, unchanged.asks.filter(({ rolls }) => rolls).map(({ name }) => name)], [platform.added, [], []]);
+});
+
+test("an apply rolls a Deployment without a surge pod where the node has no room for it beside the platform's, and waits for room for the platform's surge pods, failing once its timeout runs out", async (t) => {
+  const objects = objectsOf();
+  const stamped = objects.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object));
+  const before = runningBefore(stamped);
+  const GIB = 2 ** 30;
+  const measured = rollRoom(stamped, [machineOf(64 * GIB) as V1Node], [], before);
+  const platform = platformRoom(stamped, [machineOf(64 * GIB) as V1Node], []);
+  assert.ok(measured && platform && measured.added > platform.added);
+  const setUp = (kube: FakeKube, memory: number) => {
+    kube.put("nodes", machineOf(memory));
+    for (const deployment of before) kube.put("deployments", labelled(deployment) as never);
+  };
+  const deployment = (kube: FakeKube, name: string) => kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined;
+  // Room for the platform's, its surge pods among it, and for no other's: the lake's intake rolled without one, as said.
+  const tight = await rig(t);
+  setUp(tight.kube, measured.added);
+  await tight.run(applyInstallation(objects, WAIT));
+  assert.deepEqual(deployment(tight.kube, "alasio-lake-intake")?.spec?.strategy, UNSURGED);
+  // The gateway, not cheap to make again, keeps its surge pod: the room waited for counted it.
+  assert.notDeepEqual(deployment(tight.kube, "alasio-sandbox-gateway")?.spec?.strategy, UNSURGED);
+  assert.ok(tight.progress.includes("rolling alasio/alasio-lake-intake without a surge pod, its old pod stopped before its new one is made, as the nodes have no room for both beside what else the apply asks"), tight.progress.join("\n"));
+  // Room for both: rolled as its manifest says.
+  const roomy = await rig(t);
+  setUp(roomy.kube, 64 * GIB);
+  await roomy.run(applyInstallation(objects, WAIT));
+  assert.equal(deployment(roomy.kube, "alasio-lake-intake")?.spec?.strategy, undefined);
+  // Room for what the platform asks more, but not for its surge pods beside: none of the platform's rolled, its timeout run out.
+  const short = await rig(t);
+  setUp(short.kube, platform.added);
+  await assert.rejects(short.run(applyInstallation(objects, WAIT)), /the platform's pods ask .* more memory than they hold/u);
+  assert.equal(short.kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/statefulsets/alasio-seaweedfs-master")), false);
+});
+
+test("what an apply runs before its workloads, as an upgrade lets the folder instances go, runs once what they need is applied, before any of them is, and before the room they ask is weighed", async (t) => {
+  const objects = objectsOf();
+  const GIB = 2 ** 30;
+  const { kube, progress, run } = await rig(t);
+  kube.put("nodes", machineOf(platformAsks(objects) + GIB));
+  // A folder instance bound, holding 2 GiB, which leaves a GiB less than the platform asks.
+  const folder = { apiVersion: "v1", kind: "Pod", metadata: { name: "bayma-0123456789abcdef-a1b2c", namespace: "alasio-host" }, spec: { nodeName: "machine", containers: [{ name: "bayma", image: "bayma", resources: { requests: { memory: `${2 * GIB}` } } }] }, status: { phase: "Running" } };
+  kube.put("pods", folder);
+  let at = -1;
+  const released = Effect.sync(() => {
+    at = kube.changes.length;
+    kube.drop("/api/v1/namespaces/alasio-host/pods/bayma-0123456789abcdef-a1b2c");
+  });
+  await run(applyInstallation(objects, WAIT, { beforeWorkloads: released }));
+  const workload = ({ method, path }: { readonly method: string; readonly path: string }) => method === "PATCH" && /\/(?:deployments|statefulsets|daemonsets)\//u.test(path);
+  assert.ok(at > 0);
+  // What the workloads need, the Jobs that make it among it, applied before; no workload.
+  assert.ok(kube.changes.slice(0, at).some(({ method, path }) => method === "PATCH" && path.includes("/jobs/")));
+  assert.equal(kube.changes.slice(0, at).some(workload), false);
+  assert.ok(kube.changes.slice(at).some(workload));
+  // The room weighed after: what the folder instance held, freed, waited for by none.
+  assert.ok(!progress.some((line) => line.includes("waiting for room")), progress.join("\n"));
+});
+
+test("letting the folder instances go waits on a gateway that takes a call and never answers no longer than its bound, saying so, and an apply goes on past what runs before its workloads once its timeout runs out", async (t) => {
+  const { kube, progress, run } = await rig(t);
+  await run(applyInstallation(objectsOf(), WAIT));
+  kube.put("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: "alasio-sessions-caller", namespace: "alasio" }, data: { "caller-key": Buffer.from("key").toString("base64") } });
+  /** A gateway's front, forwarded to as the command line reaches it, which lists one folder instance bound, unless `listing` is false, and answers no release. */
+  const wedged = async (listing: boolean) => {
+    const front = createHttpServer((request, response) => {
+      if (listing && request.method === "GET" && request.url === "/folders") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ folders: [{ key: "folder:claude:c1", harness: "claude", conversation: "c1", pod: "bayma-0123456789abcdef-a1b2c", boundAt: null, lastExecAt: null, failing: null }] }));
+      }
+    });
+    await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => (front.close(resolve), front.closeAllConnections())));
+    kube.forwarded.set("alasio-sandbox-gateway-0:8080", (front.address() as AddressInfo).port);
+  };
+  for (const [listing, said] of [
+    [true, "c1's folder instance under claude was not confirmed let go before the workloads were applied, and may hold its old template's request until it is: the sandbox gateway did not answer within 0.5s"],
+    [false, "the folder instances were not confirmed let go before the workloads were applied, as the sandbox gateway did not list them: it did not answer within 0.5s"],
+  ] as const) {
+    await wedged(listing);
+    const began = Date.now();
+    await run(releaseFolders({ withinMs: 500 }));
+    assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
+    assert.ok(progress.includes(said), progress.slice(-5).join("\n"));
+  }
+  // Of the gateway's real bound, as long as a release may take: its hold while requests under way end, then its wait for the
+  // folder instance's pod to stop, its REPL sessions dumped, and the release's wait past it.
+  const grace = (folderPodSpec({ containers: [] }, "", "").terminationGracePeriodSeconds ?? 0) * 1000;
+  assert.ok(grace >= 600_000 && FOLDER_GONE_MS > grace && RELEASE_HOLD_MS >= 300_000, `a grace of ${grace} ms, a hold of ${RELEASE_HOLD_MS} ms`);
+  assert.ok(FOLDER_RELEASE_WITHIN_MS > RELEASE_HOLD_MS + FOLDER_GONE_MS, `${FOLDER_RELEASE_WITHIN_MS} ms against a hold of ${RELEASE_HOLD_MS} ms and ${FOLDER_GONE_MS} ms for the pod to be gone`);
+  // What runs before the workloads that never ends holds the apply its timeout's worth alone, the workloads applied after it.
+  const changes = kube.changes.length;
+  await run(applyInstallation(objectsOf(), WAIT, { beforeWorkloads: Effect.never }));
+  assert.ok(progress.some((line) => line.startsWith("what runs before the workloads, letting the folder instances go, did not end within what was left of the apply's timeout")), progress.slice(-5).join("\n"));
+  assert.ok(kube.changes.slice(changes).some(({ method, path }) => method === "PATCH" && path.endsWith("/deployments/alasio-sandbox-gateway")));
+});
+
+test("an upgrade lets the folder instances go before the workloads where the gateway's configuration gives them another template than the one its gateway runs, and only then", () => {
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } });
+  const gateway = objects.find(({ kind: of, metadata }) => of === "ConfigMap" && metadata?.name === "alasio-sandbox-gateway") as V1ConfigMap | undefined;
+  const config = JSON.parse(gateway?.data?.["config.json"] ?? "{}") as { folders: { template: V1PodTemplateSpec } | null };
+  assert.ok(config.folders);
+  const live = (change: (template: V1PodTemplateSpec) => void) => {
+    const before = structuredClone(config);
+    if (before.folders) change(before.folders.template);
+    return JSON.stringify(before);
+  };
+  assert.equal(folderTemplateChanged(JSON.stringify(config), objects), false);
+  // The release before's template, which requested more memory.
+  assert.equal(folderTemplateChanged(live((template) => void (template.spec!.containers[0]!.resources = { requests: { memory: "4Gi" } })), objects), true);
+  // No folder instance runs where the gateway has none, nor where no gateway runs yet.
+  assert.equal(folderTemplateChanged(JSON.stringify({ ...config, folders: null }), objects), false);
+  assert.equal(folderTemplateChanged(undefined, objects), false);
+  // The release the template is labelled with is not read: of another release, or of none, as one before labelled none, the same.
+  assert.equal(config.folders.template.metadata?.labels?.[RELEASE_VERSION_LABEL], VERSION);
+  assert.equal(folderTemplateChanged(live((template) => void (template.metadata!.labels![RELEASE_VERSION_LABEL] = "10.0.30")), objects), false);
+  assert.equal(folderTemplateChanged(live((template) => void delete template.metadata!.labels![RELEASE_VERSION_LABEL]), objects), false);
+});
+
+test("the room an upgrade weighs before it changes anything counts the folder instances it lets go first as gone, where it lets them go, and those alone", () => {
+  const objects = objectsOf({ host: { enabled: true, uid: 1001, gid: 1002, home: "/home/operator", mounts: [{ name: "home", hostPath: "/home/operator", mountPath: "/home/operator" }] } });
+  const gateway = objects.find(({ kind: of, metadata }) => of === "ConfigMap" && metadata?.name === "alasio-sandbox-gateway") as V1ConfigMap | undefined;
+  const config = JSON.parse(gateway?.data?.["config.json"] ?? "{}") as { folders: { namespace: string; template: V1PodTemplateSpec } | null };
+  assert.ok(config.folders);
+  const namespace = config.folders.namespace;
+  const MIB = 2 ** 20;
+  /** A pod on the machine, of `namespace`, labelled `labels`, requesting `mib`. */
+  const podOf = (name: string, of: string, labels: Record<string, string>, mib: number) =>
+    ({ metadata: { name, namespace: of, labels }, spec: { nodeName: "machine", containers: [{ name: "main", resources: { requests: { memory: `${mib}Mi` } } }] }, status: { phase: "Running" } }) as V1Pod;
+  const folder = podOf("bayma-0123456789abcdef-a1b2c", namespace, { [POOL_LABEL]: FOLDER_POOL }, 2240);
+  const pool = podOf("sandboxes-none-0", "alasio-sessions", { [POOL_LABEL]: "none" }, 512);
+  const elsewhere = podOf("bayma-other", "elsewhere", { [POOL_LABEL]: FOLDER_POOL }, 256);
+  // Of the release before's template, which requested more: its folder instances alone, of its folder namespace.
+  const older = structuredClone(config);
+  older.folders!.template.spec!.containers[0]!.resources = { requests: { memory: "4Gi" } };
+  const letGo = letGoFirst(JSON.stringify(older), objects);
+  assert.ok(letGo);
+  assert.deepEqual([folder, pool, elsewhere].filter(letGo).map(({ metadata }) => metadata?.name), [folder.metadata?.name]);
+  // Of the same template, none.
+  assert.equal(letGoFirst(JSON.stringify(config), objects), undefined);
+  // Weighed so: what the folder instance requests counted unrequested, and said.
+  const node = [machineOf(8192 * MIB) as V1Node];
+  const kept = rollRoom([], node, [folder, pool], []);
+  const gone = rollRoom([], node, [folder, pool], [], { letGo });
+  assert.ok(kept && gone);
+  assert.equal(gone.room - kept.room, 2240 * MIB);
+  assert.deepEqual(describeRoomPlan(gone).slice(0, 2), [
+    "room on machine: 8192 MiB for pods, 512 MiB requested, 7680 MiB unrequested",
+    "  the folder instances let go before the workloads roll: 1 pod, 2240 MiB requested, counted unrequested",
+  ]);
+  assert.deepEqual(describeRoomPlan(kept).slice(0, 2), ["room on machine: 8192 MiB for pods, 2752 MiB requested, 5440 MiB unrequested", "fits: asks 0 MiB of 5440 MiB unrequested, 5440 MiB left"]);
+});
+
+test("a pod waits for room where the scheduler finds no node with the memory or CPU it requests, said of the node it is least short on, and of what it lacks there", () => {
+  const MIB = 2 ** 20;
+  const node = (name: string, memory: number) => ({ ...machineOf(memory * MIB), metadata: { name } }) as V1Node;
+  const holding = (name: string, on: string, memory: number) => ({ metadata: { name }, spec: { nodeName: on, containers: [{ name: "main", resources: { requests: { memory: `${memory}Mi` } } }] }, status: { phase: "Running" } }) as V1Pod;
+  const pending = (message: string): V1Pod => ({
+    metadata: { name: "alasio-lake-intake-0" },
+    spec: { containers: [{ name: "intake", resources: { requests: { memory: "700Mi", cpu: "100m" } } }] },
+    status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message }] },
+  }) as V1Pod;
+  const nodes = [node("node1", 13_400), node("node2", 2_000)];
+  const pods = [holding("folder", "node1", 13_300), holding("grafana", "node2", 1_900)];
+  assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 Insufficient memory."), nodes, pods), "alasio-lake-intake-0 waits for room on node1: 600 MiB of memory short");
+  // Of CPU too, where the nodes say what they have of it.
+  const cpu = [{ ...nodes[0]!, status: { ...nodes[0]!.status, allocatable: { memory: `${13_400 * MIB}`, cpu: "120m" } } }];
+  const busy = { ...pods[0]!, spec: { ...pods[0]!.spec, containers: [{ name: "main", resources: { requests: { memory: "13300Mi", cpu: "70m" } } }] } } as V1Pod;
+  assert.equal(waitsForRoom(pending("0/1 nodes are available: 1 Insufficient cpu, 1 Insufficient memory."), cpu, [busy]), "alasio-lake-intake-0 waits for room on node1: 600 MiB of memory and 50m CPU short");
+  // Not for room: asking more than any node has for pods, which no room freed makes up; or short of nothing, nothing ending there.
+  assert.equal(waitsForRoom({ ...pending("1 Insufficient memory"), spec: { containers: [{ name: "intake", resources: { requests: { memory: "64Gi" } } }] } }, [node("node1", 4_096)], []), null);
+  assert.equal(neverFits({ ...pending("1 Insufficient memory"), spec: { containers: [{ name: "intake", resources: { requests: { memory: "64Gi" } } }] } }, [node("node1", 4_096)]), "pod alasio-lake-intake-0 asks 64.0 GiB of memory, where a node has 4.0 GiB at most for pods: no node will ever take it as it is");
+  assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 Insufficient memory."), nodes, []), null);
+  // Short of nothing but what a pod ending there frees: it waits for that.
+  const ending = { ...holding("ending", "node1", 13_300), metadata: { name: "ending", deletionTimestamp: new Date() } } as V1Pod;
+  assert.equal(waitsForRoom(pending("0/1 nodes are available: 1 Insufficient memory."), [node("node1", 14_100)], [ending]), "alasio-lake-intake-0 waits for room on node1, as the pods ending there free it");
+  // Of the nodes it may be scheduled onto alone: pinned to a full node, it waits there, and never fits where it asks more than that
+  // node has, however much room another node has.
+  const labelled = (name: string, memory: number) => ({ ...node(name, memory), metadata: { name, labels: { "kubernetes.io/hostname": name } } }) as V1Node;
+  const pinned = (memory: string): V1Pod => ({ ...pending("0/2 nodes are available: 1 Insufficient memory, 1 node(s) didn't match Pod's node affinity/selector."), spec: { nodeSelector: { "kubernetes.io/hostname": "full" }, containers: [{ name: "intake", resources: { requests: { memory } } }] } }) as V1Pod;
+  const two = [labelled("full", 4_096), labelled("roomy", 16_384)];
+  assert.equal(waitsForRoom(pinned("700Mi"), two, [holding("held", "full", 4_000)]), "alasio-lake-intake-0 waits for room on full: 604 MiB of memory short");
+  assert.equal(neverFits(pinned("8Gi"), two), "pod alasio-lake-intake-0 asks 8.0 GiB of memory, where a node has 4.0 GiB at most for pods: no node will ever take it as it is");
+  // Not for room: a taint, a claim's node, or scheduled.
+  assert.equal(waitsForRoom(pending("0/2 nodes are available: 2 node(s) had untolerated taint {dedicated: gpu}."), nodes, pods), null);
+  assert.equal(waitsForRoom({ ...pending("1 Insufficient memory"), spec: { ...pending("").spec!, nodeName: "node1" } }, nodes, pods), null);
+});
+
+test("an apply whose workloads still waited for, each cheap to make again, wait for room alone ends degraded, saying why each waits, once they have for a while or as its timeout runs out; the gateway, Neon's proxy or one of the platform's that waits fails it, as does a pod no node could hold, or one short of nothing", async (t) => {
+  const objects = objectsOf();
+  const MIB = 2 ** 20;
+  // What the room waited for counts of a cluster that runs none of it yet: the platform's, and the DaemonSets'.
+  const asks = rollRoom(objects, [machineOf(64 * 2 ** 30) as V1Node], [], [])?.added ?? 0;
+  /**
+   * Once `workload`'s pod is made, it is not scheduled, as the scheduler finds no node with the memory it asks, `memory`, 700Mi
+   * unless given; the node then left 100 MiB beside what the other pods there hold, or, `held` false, a GiB.
+   */
+  const roomless = (kube: FakeKube, workload: string, { memory = "700Mi", held = true, namespace = "alasio" }: { readonly memory?: string; readonly held?: boolean; readonly namespace?: string } = {}) => {
+    kube.put("nodes", machineOf(asks + 100 * MIB));
+    kube.stuck.add(workload);
+    const path = `/api/v1/namespaces/${namespace}/pods/${workload}-0`;
+    const waiting = setInterval(() => {
+      const made = kube.get(path);
+      if (!made) return;
+      if (!(made.status?.["phase"] === "Pending" && (made.status["conditions"] as { reason?: string }[] | undefined)?.[0]?.reason === "Unschedulable")) {
+        kube.put("pods", {
+          ...made,
+          spec: { containers: [{ name: "main", image: "main", resources: { requests: { memory } } }] },
+          status: { phase: "Pending", conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: "0/1 nodes are available: 1 Insufficient memory." }] },
+        });
+      }
+      // The node kept so, as the rest of the apply's pods are made beside it.
+      const others = [...kube.objects].filter(([at, object]) => at !== path && object.kind === "Pod" && object.spec?.["nodeName"] === "machine" && !["Succeeded", "Failed"].includes(String(object.status?.["phase"])))
+        .reduce((sum, [, object]) => sum + ((object.spec?.["containers"] as { resources?: { requests?: Record<string, string> } }[] | undefined) ?? []).reduce((all, { resources }) => all + memoryBytes(resources?.requests?.["memory"] ?? "0"), 0), 0);
+      kube.put("nodes", machineOf(others + (held ? 100 * MIB : 1024 * MIB)));
+    }, 10);
+    t.after(() => clearInterval(waiting));
+  };
+  const why = "alasio-lake-intake: alasio-lake-intake-0 waits for room on machine: 600 MiB of memory short";
+  // Waiting for room alone as the timeout runs out: degraded, not failed.
+  const late = await rig(t);
+  roomless(late.kube, "alasio-lake-intake");
+  assert.deepEqual(await late.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), [why]);
+  // Waiting so for a while, well within the timeout: degraded then.
+  const settled = await rig(t);
+  roomless(settled.kube, "alasio-lake-intake");
+  const began = Date.now();
+  assert.deepEqual(await settled.run(applyInstallation(objects, { timeout: "60 seconds", poll: "10 millis" }, { roomWaitSettlesMs: 1_000 })), [why]);
+  assert.ok(Date.now() - began < 30_000);
+  // One alasio cannot do without a while waiting so fails the apply, as it did before: the sandbox gateway, which serves every
+  // message and makes the platform's room, Neon's proxy, before main's database, and one of the platform's.
+  // And a pool's, of the turns' class, cheap to make again as its free pods are, but without which no conversation binds.
+  for (const [workload, namespace] of [["alasio-sandbox-gateway", "alasio"], ["alasio-neon-proxy", "alasio"], ["alasio-keda-operator", "alasio"], ["harness-claude", "alasio"], ["sandboxes-none", "alasio-sessions"]] as const) {
+    const failing = await rig(t);
+    roomless(failing.kube, workload, { namespace });
+    await assert.rejects(failing.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), (error: Error) => {
+      assert.match(error.message, new RegExp(`^not ready within [^\\n]*\\n  Deployment ${namespace}/${workload}: `, "u"), workload);
+      return true;
+    });
+  }
+  // One that asks more than the node has for pods at all waits for nothing: the apply fails, saying so.
+  const never = await rig(t);
+  roomless(never.kube, "alasio-lake-intake", { memory: "64Gi" });
+  await assert.rejects(never.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), (error: Error) => {
+    assert.match(error.message, /pod alasio-lake-intake-0 asks 64\.0 GiB of memory, where a node has [0-9.]+ GiB at most for pods: no node will ever take it as it is/u);
+    return true;
+  });
+  // One that a node has room for, though the scheduler said otherwise, waits for something else: the apply fails, with its own reason.
+  const unshort = await rig(t);
+  roomless(unshort.kube, "alasio-lake-intake", { memory: "50Mi", held: false });
+  await assert.rejects(unshort.run(applyInstallation(objects, { timeout: "3 seconds", poll: "10 millis" })), (error: Error) => {
+    assert.match(error.message, /pod alasio-lake-intake-0 is not scheduled: 0\/1 nodes are available: 1 Insufficient memory\./u);
+    assert.doesNotMatch(error.message, /waits for room/u);
+    return true;
+  });
+});
+
+test("the room for a rolled Deployment counts its peak once: its surge pod beside its old ones, or what it grows by where that is more, not both", () => {
+  const MIB = 2 ** 20;
+  const GIB = 2 ** 30;
+  /** A Deployment of the platform's, `name`, of `replicas` asking `memory` each, as the apply gives it its template's hash. */
+  const deploymentOf = (name: string, replicas: number, memory: string) =>
+    withTemplateHash({
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: { name, namespace: "alasio" },
+      spec: { replicas, selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name } }, spec: { priorityClassName: "alasio-platform", containers: [{ name: "main", resources: { requests: { memory } } }] } } },
+    });
+  /** Its pods as the cluster runs them, of the template before, asking `memory` each. */
+  const podsOf = (name: string, replicas: number, memory: string) =>
+    Array.from({ length: replicas }, (_, at) => ({ metadata: { name: `${name}-${at}`, namespace: "alasio", labels: { app: name } }, spec: { nodeName: "machine", containers: [{ name: "main", resources: { requests: { memory } } }] }, status: { phase: "Running" } }) as V1Pod);
+  const node = [machineOf(64 * GIB) as V1Node];
+  const room = (deployment: V1Deployment, pods: V1Pod[]) => rollRoom([deployment], node, pods, runningBefore([deployment]))?.added;
+  // Of one replica, from 512 MiB to 1 GiB: the old pod held, and the new one beside it, 1 GiB more, not its growth and its surge pod both.
+  assert.equal(room(deploymentOf("one", 1, "1Gi"), podsOf("one", 1, "512Mi")), GIB);
+  // Of four, one surging, from 512 MiB to 1 GiB: four new beside the last old one as it is replaced, 2.5 GiB more, beyond their growth, 2 GiB.
+  assert.equal(room(deploymentOf("four", 4, "1Gi"), podsOf("four", 4, "512Mi")), 2.5 * GIB);
+  // Shrinking, from 1 GiB to 512 MiB: its surge pod alone.
+  assert.equal(room(deploymentOf("less", 1, "512Mi"), podsOf("less", 1, "1Gi")), 512 * MIB);
+});
+
+test("the room for a rolled DaemonSet counts its surge pods, as its maxSurge says, and what it grows by on each node it runs a pod on", () => {
+  const MIB = 2 ** 20;
+  const GIB = 2 ** 30;
+  /** A DaemonSet, `name`, its pods asking `memory`, rolled with `maxSurge` where given, as the apply gives it its template's hash. */
+  const setOf = (name: string, memory: string, maxSurge?: number) =>
+    withTemplateHash({
+      apiVersion: "apps/v1",
+      kind: "DaemonSet",
+      metadata: { name, namespace: "alasio" },
+      spec: {
+        selector: { matchLabels: { app: name } },
+        ...(maxSurge === undefined ? {} : { updateStrategy: { type: "RollingUpdate", rollingUpdate: { maxSurge, maxUnavailable: 0 } } }),
+        template: { metadata: { labels: { app: name } }, spec: { priorityClassName: "alasio-floor", containers: [{ name: "main", resources: { requests: { memory } } }] } },
+      },
+    } as V1DaemonSet);
+  /** Its pods as the cluster runs them, of the template before, one on each of `nodes`, asking `memory` each. */
+  const podsOf = (name: string, nodes: readonly string[], memory: string) =>
+    nodes.map((node) => ({ metadata: { name: `${name}-${node}`, namespace: "alasio", labels: { app: name } }, spec: { nodeName: node, containers: [{ name: "main", resources: { requests: { memory } } }] }, status: { phase: "Running" } }) as V1Pod);
+  const nodes = ["one", "two"].map((name) => ({ ...machineOf(64 * GIB), metadata: { name } }) as V1Node);
+  const room = (set: V1DaemonSet, pods: V1Pod[]) => rollRoom([set], nodes, pods, runningBefore([set], ["DaemonSet"]))?.added;
+  // Surging on one node at a time, from 128 MiB to 256 MiB on two nodes: the new pod beside the old one on one node, the other
+  // node's grown, 384 MiB; not its growth alone, 256 MiB.
+  assert.equal(room(setOf("mount", "256Mi", 1), podsOf("mount", ["one", "two"], "128Mi")), 384 * MIB);
+  // Of no surge, as a DaemonSet's default: what it grows by on each node, 256 MiB.
+  assert.equal(room(setOf("agent", "256Mi"), podsOf("agent", ["one", "two"], "128Mi")), 256 * MIB);
+});
+
+test("the room for a DaemonSet that runs no pod yet counts a pod on each node its controller would run one on: cordoned, not Ready or under pressure as any other, of its selector and the taints it tolerates alone", () => {
+  const MIB = 2 ** 20;
+  const GIB = 2 ** 30;
+  const set = withTemplateHash({
+    apiVersion: "apps/v1",
+    kind: "DaemonSet",
+    metadata: { name: "mount", namespace: "alasio" },
+    spec: {
+      selector: { matchLabels: { app: "mount" } },
+      template: { metadata: { labels: { app: "mount" } }, spec: { nodeSelector: { "alasio.dev/mounts": "true" }, containers: [{ name: "main", resources: { requests: { memory: "100Mi" } } }] } },
+    },
+  } as V1DaemonSet);
+  /** A node of the set's selector, `name`, as `change` makes it. */
+  const nodeOf = (name: string, change: (node: V1Node) => void = () => {}) => {
+    const node = { ...structuredClone(machineOf(64 * GIB)), metadata: { name, labels: { "alasio.dev/mounts": "true" } } } as V1Node;
+    change(node);
+    return node;
+  };
+  const nodes = [
+    nodeOf("ready"),
+    nodeOf("cordoned", (node) => void (node.spec = { unschedulable: true, taints: [{ key: "node.kubernetes.io/unschedulable", effect: "NoSchedule" }] })),
+    nodeOf("unready", (node) => {
+      node.status!.conditions = [{ type: "Ready", status: "False" }];
+      node.spec = { taints: [{ key: "node.kubernetes.io/not-ready", effect: "NoExecute" }] };
+    }),
+    nodeOf("pressed", (node) => void (node.spec = { taints: [{ key: "node.kubernetes.io/memory-pressure", effect: "NoSchedule" }] })),
+    // Of a taint it does not tolerate, and of no label of its selector: none there.
+    nodeOf("dedicated", (node) => void (node.spec = { taints: [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }] })),
+    { ...nodeOf("unlabelled"), metadata: { name: "unlabelled" } } as V1Node,
+  ];
+  // A new DaemonSet, applied for the first time: what it grows by, a pod on each of the four.
+  assert.equal(rollRoom([set], nodes, [], [])?.added, 4 * 100 * MIB);
+});
+
+test("the room counts a new pod at what VPA sizes it, where its VerticalPodAutoscaler sizes the pods it targets as they are made: its recommendation, or what the live pods request now, not its template's", () => {
+  const MIB = 2 ** 20;
+  const GIB = 2 ** 30;
+  /** The object store's gateway, of the platform's, one replica asking 672 MiB by its template, as the apply gives it its hash. */
+  const deployment = withTemplateHash({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name: "alasio-seaweedfs", namespace: "alasio" },
+    spec: {
+      replicas: 1,
+      selector: { matchLabels: { app: "s3" } },
+      template: { metadata: { labels: { app: "s3" } }, spec: { priorityClassName: "alasio-platform", containers: [{ name: "s3", resources: { requests: { memory: "672Mi" } } }, { name: "buckets", resources: { requests: { memory: "16Mi" } } }] } },
+    },
+  } as V1Deployment);
+  /** Its pod as the cluster runs it, VPA having resized its s3 container in place to `s3`, and as its node has given it `given`. */
+  const podOf = (s3: string, given?: string) =>
+    ({
+      metadata: { name: "alasio-seaweedfs-0", namespace: "alasio", labels: { app: "s3" } },
+      spec: { nodeName: "machine", containers: [{ name: "s3", resources: { requests: { memory: s3 } } }, { name: "buckets", resources: { requests: { memory: "16Mi" } } }] },
+      status: { phase: "Running", ...(given ? { containerStatuses: [{ name: "s3", image: "s3", imageID: "", ready: true, restartCount: 0, resources: { requests: { memory: given } } }] } : {}) },
+    }) as V1Pod;
+  /** Its VerticalPodAutoscaler, of `mode`, of what `policy` says of its s3 container, recommending `target` where given. */
+  const sizerOf = (mode: string, target?: string, policy: Record<string, unknown> = {}): VerticalPodAutoscaler => ({
+    apiVersion: "autoscaling.k8s.io/v1",
+    kind: "VerticalPodAutoscaler",
+    metadata: { name: "alasio-seaweedfs", namespace: "alasio" },
+    spec: { targetRef: { apiVersion: "apps/v1", kind: "Deployment", name: "alasio-seaweedfs" }, updatePolicy: { updateMode: mode }, resourcePolicy: { containerPolicies: [{ containerName: "s3", ...policy }] } },
+    ...(target ? { status: { recommendation: { containerRecommendations: [{ containerName: "s3", target: { cpu: "50m", memory: target } }] } } } : {}),
+  });
+  const node = [machineOf(64 * GIB) as V1Node];
+  const plan = (pod: V1Pod, sizers: VerticalPodAutoscaler[]) => rollRoom([deployment], node, [pod], runningBefore([deployment]), { sizers });
+  const asked = (pod: V1Pod, sizers: VerticalPodAutoscaler[]) => plan(pod, sizers)?.added;
+  // Resized in place to 760.7 MiB, as VPA recommends: its surge pod asks that, beside the 16 MiB VPA does not size.
+  const resized = podOf("797652173");
+  assert.equal(asked(resized, [sizerOf("InPlace", "797652173")]), 797652173 + 16 * MIB);
+  // Recommending more than the pod runs with, as made before the recommendation grew, given to each pod at its start: the recommendation.
+  assert.equal(asked(podOf("672Mi"), [sizerOf("Initial", "800Mi")]), 816 * MIB);
+  // Recommending nothing yet: what the live pod requests now, the more of its spec and what its node has given it.
+  assert.equal(asked(podOf("700Mi", "720Mi"), [sizerOf("InPlace")]), 736 * MIB);
+  // VPA that sizes nothing as pods are made, or sizes their CPU alone, or none at all: the template's.
+  assert.equal(asked(resized, [sizerOf("Off", "797652173")]), 688 * MIB);
+  assert.equal(asked(resized, [sizerOf("InPlace", "797652173", { controlledResources: ["cpu"] })]), 688 * MIB);
+  assert.equal(asked(resized, []), 688 * MIB);
+  // Said so, in MiB, exactly.
+  const lines = describeRoomPlan(plan(resized, [sizerOf("InPlace", "797652173")])!);
+  assert.equal(lines[1], "  Deployment alasio/alasio-seaweedfs: rolls with 1 surge pod of 776.7 MiB each, as VPA sizes them, asking 776.7 MiB at its peak: 64759.3 MiB unrequested → 63982.6 MiB unrequested");
+});
+
+test("two parts of an apply decided at once are decided against each other: of room for one surge pod, one keeps it and the other rolls without", async (t) => {
+  const MIB = 2 ** 20;
+  const deploymentOf = (name: string): KubernetesObject => withTemplateHash({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name, namespace: "alasio" },
+    spec: { replicas: 1, selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name, [MOVABLE_LABEL]: "true" } }, spec: { containers: [{ name: "main", image: "main", resources: { requests: { memory: "300Mi" } } }] } } },
+  } as V1Deployment);
+  const [a, b] = [deploymentOf("a"), deploymentOf("b")] as const;
+  const { kube, run } = await rig(t);
+  kube.put("nodes", machineOf(500 * MIB));
+  const plan = makeRollPlan([a, b], runningBefore([a, b]));
+  const [first, second] = await run(Effect.all([plan.plan([a]), plan.plan([b])], { concurrency: 2 }));
+  const strategies = [first?.[0], second?.[0]].map((object) => (object as V1Deployment | undefined)?.spec?.strategy);
+  assert.deepEqual(strategies.toSorted((x, y) => JSON.stringify(x ?? null).localeCompare(JSON.stringify(y ?? null))), [UNSURGED, undefined].toSorted((x, y) => JSON.stringify(x ?? null).localeCompare(JSON.stringify(y ?? null))));
+});
+
+test("an apply weighs the room as alasio upgrade --check weighs it, of the same plan, logged as it begins to roll the workloads", async (t) => {
+  const objects = objectsOf();
+  const GIB = 2 ** 30;
+  const { kube, progress, run } = await rig(t);
+  kube.put("nodes", machineOf(64 * GIB));
+  for (const deployment of runningBefore(objects.map((object) => (object.kind === "Deployment" ? withTemplateHash(object as V1Deployment) : object)))) kube.put("deployments", labelled(deployment) as never);
+  const checked = await run(roomForInstallation(objects));
+  assert.ok(checked);
+  const lines = describeRoomPlan(checked);
+  assert.ok(lines.some((line) => line.startsWith("  Deployment alasio/alasio-sandbox-gateway: rolls with 1 surge pod of ")), lines.join("\n"));
+  await run(applyInstallation(objects, WAIT));
+  const at = progress.indexOf(lines[0]!);
+  assert.ok(at >= 0, progress.join("\n"));
+  assert.deepEqual(progress.slice(at, at + lines.length), lines);
+});
+
+test("a Deployment cheap to make again is rolled with or without its surge pod as the room is as it is applied, not as it was when the apply began: one held for a DaemonSet to roll is decided once it has, as the node agent holds the gateway", async (t) => {
+  const MIB = 2 ** 20;
+  /** A Deployment cheap to make again, `name`, of one replica asking `memory`, as `annotations` say it is applied. */
+  const deploymentOf = (name: string, memory: string, annotations: Record<string, string> = {}): KubernetesObject => ({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name, namespace: "alasio", annotations },
+    spec: { replicas: 1, selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name, [MOVABLE_LABEL]: "true" } }, spec: { containers: [{ name: "main", image: "main", resources: { requests: { memory } } }] } } },
+  } as KubernetesObject);
+  const agent: KubernetesObject = {
+    apiVersion: "apps/v1",
+    kind: "DaemonSet",
+    metadata: { name: "agent", namespace: "alasio" },
+    spec: { selector: { matchLabels: { app: "agent" } }, template: { metadata: { labels: { app: "agent" } }, spec: { containers: [{ name: "agent", image: "agent" }] } } },
+  } as KubernetesObject;
+  const early = deploymentOf("early", "100Mi");
+  // Applied once the DaemonSet has rolled, as the sandbox gateway is once the node agents have.
+  const late = deploymentOf("late", "300Mi", { [APPLIED_ONCE_ROLLED_ANNOTATION]: appliedAfter([{ kind: "DaemonSet", namespace: "alasio", name: "agent" }]) });
+  const hog = { apiVersion: "v1", kind: "Pod", metadata: { name: "hog", namespace: "other" }, spec: { nodeName: "machine", containers: [{ name: "hog", image: "hog", resources: { requests: { memory: "900Mi" } } }] }, status: { phase: "Running" } };
+  /** An apply of the three, each Deployment rolled as the cluster has it of another template, the node of a GiB, the hog there or not as `at` says, `then` changing it once the DaemonSet is applied. */
+  const applied = async (hogFirst: boolean, then: (kube: FakeKube) => void) => {
+    const { kube, progress, run } = await rig(t);
+    kube.put("nodes", machineOf(1024 * MIB));
+    if (hogFirst) kube.put("pods", hog);
+    for (const deployment of runningBefore([early, late])) kube.put("deployments", labelled(deployment) as never);
+    const watching = setInterval(() => {
+      if (!kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/daemonsets/agent"))) return;
+      clearInterval(watching);
+      then(kube);
+    }, 5);
+    t.after(() => clearInterval(watching));
+    await run(applyInstallation([agent, early, late], WAIT));
+    const strategy = (name: string) => (kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined)?.spec?.strategy;
+    return { early: strategy("early"), late: strategy("late"), progress };
+  };
+  // Room for both as the apply begins, taken once the DaemonSet is applied: the late one, decided then, rolls without its surge pod.
+  const shrunk = await applied(false, (kube) => kube.put("pods", hog));
+  assert.deepEqual([shrunk.early, shrunk.late], [undefined, UNSURGED]);
+  assert.ok(shrunk.progress.includes("rolling alasio/late without a surge pod, its old pod stopped before its new one is made, as the nodes have no room for both beside what else the apply asks"));
+  // No room for the late one's as the apply begins, freed before it is applied: it keeps its surge pod.
+  const grown = await applied(true, (kube) => kube.drop("/api/v1/namespaces/other/pods/hog"));
+  assert.deepEqual([grown.early, grown.late], [undefined, undefined]);
 });
 
 test("PriorityClasses are applied with the namespaces, before what uses them; DaemonSets with the workloads, waited for", async (t) => {

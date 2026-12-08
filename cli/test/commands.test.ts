@@ -2388,6 +2388,62 @@ test("up applies nothing where objects the cluster has cannot take this release'
   assert.deepEqual(kube.changes.filter(({ method }) => method !== "GET"), []);
 });
 
+test("upgrade --check weighs the room the workloads ask as they roll, printing its plan, and refuses where the nodes have not that much unrequested, having changed nothing", async (t) => {
+  const { alasio, kube } = await installed(t);
+  const node = (memory: string) => kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory }, conditions: [{ type: "Ready", status: "True" }] } });
+  node("64Gi");
+  const roomy = await alasio(["upgrade", "--check"]);
+  succeeded(roomy);
+  const plan = roomy.printed.join("\n");
+  // Every amount in MiB, exactly, so a cut-over may size the room it makes from it.
+  assert.match(plan, /^room on machine: 65536 MiB for pods, [0-9.]+ MiB requested, [0-9.]+ MiB unrequested$/mu);
+  assert.match(plan, /^ {2}StatefulSet alasio\/alasio-seaweedfs-master: grows by [0-9.]+ MiB, of [0-9.]+ MiB a pod, asking [0-9.]+ MiB at its peak: [0-9.]+ MiB unrequested → [0-9.]+ MiB unrequested$/mu);
+  assert.match(plan, /^fits: asks [0-9.]+ MiB of [0-9.]+ MiB unrequested, [0-9.]+ MiB left$/mu);
+  // Short: refused, the plan printed, nothing changed.
+  node("1Gi");
+  kube.changes.length = 0;
+  const short = await alasio(["upgrade", "--check"]);
+  assert.match(failure(short), /^the upgrade's workloads ask [0-9.]+ [GM]iB more memory than they hold, their surge pods among it, and the nodes have [0-9.]+ [GM]iB unrequested: [0-9.]+ [GM]iB short, as the plan above says, so nothing was changed/u);
+  assert.match(short.printed.join("\n"), /^short: asks [0-9.]+ MiB of [0-9.]+ MiB unrequested, [0-9.]+ MiB short$/mu);
+  assert.deepEqual(kube.changes.filter(({ method }) => method !== "GET"), []);
+});
+
+test("upgrade itself, on a cluster a kubeconfig reaches, refuses where the nodes have not the room its workloads ask as they roll, printing its plan, before it changes anything", async (t) => {
+  const { alasio, kube } = await installed(t);
+  kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: "1Gi" }, conditions: [{ type: "Ready", status: "True" }] } });
+  kube.changes.length = 0;
+  const short = await alasio(["upgrade", "--timeout", "2s"]);
+  assert.match(failure(short), /^the upgrade's workloads ask [0-9.]+ [GM]iB more memory than they hold, their surge pods among it, and the nodes have [0-9.]+ [GM]iB unrequested: [0-9.]+ [GM]iB short, as the plan above says, so nothing was changed/u);
+  assert.match(short.printed.join("\n"), /^short: asks [0-9.]+ MiB of [0-9.]+ MiB unrequested, [0-9.]+ MiB short$/mu);
+  assert.deepEqual(kube.changes.filter(({ method }) => method !== "GET"), []);
+});
+
+test("upgrade --check counts the folder instances the upgrade lets go before it rolls the workloads as gone, as the apply does once they are, where their template changes", async (t) => {
+  const { alasio, kube } = await installed(t);
+  const node = (memory: number) => kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: `${memory}` }, conditions: [{ type: "Ready", status: "True" }] } });
+  const MIB = 2 ** 20;
+  // The gateway that runs, of a folder template its configuration has and this release's has not.
+  const path = "/api/v1/namespaces/alasio/configmaps/alasio-sandbox-gateway";
+  const gateway = kube.get(path) as { data: Record<string, string> } | undefined;
+  assert.ok(gateway);
+  gateway.data["config.json"] = JSON.stringify({ ...JSON.parse(gateway.data["config.json"] ?? "{}"), folders: { namespace: "alasio-folders", template: { spec: { containers: [{ name: "bayma", image: "bayma:before" }] } } } });
+  node(64 * 1024 * MIB);
+  const roomy = await alasio(["upgrade", "--check"]);
+  succeeded(roomy);
+  const [, asks = "", left = ""] = /^fits: asks ([0-9.]+) MiB of [0-9.]+ MiB unrequested, ([0-9.]+) MiB left$/mu.exec(roomy.printed.join("\n")) ?? [];
+  // The node's room, what the pods there request aside, 1.5 GiB more than the upgrade asks; then a folder instance of 2 GiB bound
+  // there, which leaves it 512 MiB short unless counted as let go.
+  const requested = 64 * 1024 * MIB - Math.round((Number(asks) + Number(left)) * MIB);
+  node(requested + Math.round(Number(asks) * MIB) + 1536 * MIB);
+  kube.put("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: "bayma-0123456789abcdef-a1b2c", namespace: "alasio-folders", labels: { "alasio.dev/pool": "folder" } }, spec: { nodeName: "machine", containers: [{ name: "bayma", resources: { requests: { memory: "2Gi" } } }] }, status: { phase: "Running" } });
+  const checked = await alasio(["upgrade", "--check"]);
+  succeeded(checked);
+  const plan = checked.printed.join("\n");
+  assert.match(plan, /^ {2}the folder instances let go before the workloads roll: 1 pod, 2048 MiB requested, counted unrequested$/mu);
+  const [, after = ""] = /^fits: asks [0-9.]+ MiB of [0-9.]+ MiB unrequested, ([0-9.]+) MiB left$/mu.exec(plan) ?? [];
+  assert.ok(Math.abs(Number(after) - 1536) <= 0.2, plan);
+});
+
 test("up runs afresh a Job a run before left, whose pod template cannot change, rather than refuse it as one the cluster cannot take this release's of", async (t) => {
   const { alasio, kube } = await branchable(t);
   // Neon's setup, as a run before that stopped left it, of another pod template.

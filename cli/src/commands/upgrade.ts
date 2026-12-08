@@ -6,9 +6,11 @@ import { Command, Flag } from "effect/cli";
 import { refuseBranchesOfOtherReleases } from "../branches.ts";
 import { untilHarnessesReleased } from "../bound-harnesses.ts";
 import { loadConfig, type OperatorConfig } from "../config.ts";
+import { letGoFirst } from "../folders.ts";
 import { checkInstallation, install, installationObjects, installConfig } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
-import { INSTALLATION_SELECTOR } from "../kube/apply.ts";
+import { INSTALLATION_SELECTOR, roomForInstallation } from "../kube/apply.ts";
+import { describeRoomPlan, NoRoomForUpgrade } from "../kube/room.ts";
 import { RELEASE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
 import { describeTarget, kubeApi, resolveTarget } from "../target.ts";
@@ -45,8 +47,25 @@ function imageChanges(before: { readonly version: string | null; readonly images
   ];
 }
 
-/** What an upgrade to this version refuses: a branch environment another release made, or what applying alasio refuses. */
-const refusals = (config: OperatorConfig) => Effect.andThen(refuseBranchesOfOtherReleases(VERSION), Effect.asVoid(checkInstallation(config)));
+/**
+ * What an upgrade to this version refuses: a branch environment another release made, what applying alasio refuses, or
+ * workloads that would ask more room than the nodes have unrequested as they roll (../kube/room.ts), the folder instances
+ * it lets go first counted as gone (../folders.ts letGoFirst), its plan printed then: the plan's lines otherwise, as
+ * describeRoomPlan says them, none where the room is not known.
+ */
+const refusals = (config: OperatorConfig) =>
+  Effect.gen(function*() {
+    yield* refuseBranchesOfOtherReleases(VERSION);
+    const { objects, liveGateway } = yield* checkInstallation(config);
+    const plan = yield* roomForInstallation(objects, letGoFirst(liveGateway, objects));
+    if (plan === null) return [];
+    const lines = describeRoomPlan(plan);
+    if (plan.added > plan.room) {
+      yield* Console.log(lines.join("\n"));
+      return yield* new NoRoomForUpgrade({ added: plan.added, room: plan.room });
+    }
+    return lines;
+  });
 
 export const upgrade = Command.make("upgrade", {
   timeout: timeoutFlag,
@@ -65,10 +84,13 @@ export const upgrade = Command.make("upgrade", {
     const config = yield* loadConfig;
     const target = yield* resolveTarget(config);
     if (check) {
-      yield* Effect.provide(refusals(config), kubeApi(target));
-      return yield* Console.log(`alasio would upgrade ${describeTarget(target)} to ${VERSION}: it refuses nothing there now; nothing was changed.`);
+      const plan = yield* Effect.provide(refusals(config), kubeApi(target));
+      return yield* Console.log([...plan, `alasio would upgrade ${describeTarget(target)} to ${VERSION}: it refuses nothing there now; nothing was changed.`].join("\n"));
     }
-    yield* refuseFirst(target, refusals(config), "refuse");
+    // What it refuses, before it changes anything: on this machine before ensureCluster, of a cluster that answers (refuseFirst);
+    // of one a kubeconfig reaches, which ensureCluster leaves be, here, before the install applies anything.
+    if (target._tag === "Kubeconfig") yield* Effect.provide(Effect.asVoid(refusals(config)), kubeApi(target));
+    else yield* refuseFirst(target, Effect.asVoid(refusals(config)), "refuse");
     // A harness bound on the cluster is released before its pod stops with the cluster, unless told not to wait.
     yield* ensureCluster(target, now ? {} : { beforeRestart: untilHarnessesReleased(waitOptions(timeout)) });
     // The install's deadline, from when its waits start: what the API server is too busy for asked again until then at most.
@@ -96,7 +118,9 @@ export const upgrade = Command.make("upgrade", {
         "while it waits, as its operator's message comes, so a busy machine may not come to have none bound in time: run it when the " +
         "conversations are quiet, or with --now. It upgrades main alone, and refuses while a branch environment another release of alasio " +
         "made exists, which would not run on what it changes: delete each first, and make it again once upgraded. What it refuses " +
-        "it refuses before it changes anything, and with --check it checks for that alone, changing nothing; on this machine, of " +
+        "it refuses before it changes anything, the room its workloads would ask as they roll among it, more than the nodes have " +
+        "unrequested, printing then what each would ask and the room before and after it; with --check it checks for that alone, " +
+        "printing that plan, changing nothing; on this machine, of " +
         "a cluster it made that does not answer, it can check nothing, so refuses. Run as npx alasio@latest upgrade to upgrade " +
         "to the latest release.",
     ),

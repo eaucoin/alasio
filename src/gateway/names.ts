@@ -55,6 +55,18 @@ export function templateHash(template: object): string {
 export const FREED_ROOM_REASON = "FreedRoom";
 export const WAITS_FOR_ROOM_REASON = "WaitsForRoom";
 
+/**
+ * The label, "true", of the pods cheap to make again, and of no other: the pools' pods, and the
+ * components alasio does without a while, Grafana, the telemetry's collectors, the lake's query
+ * and intake, and the floor's controllers. Such a pod the gateway may delete to make room for a
+ * platform's pod (./room.ts), of the floor's class alone, a pool's while free or standing by; an
+ * apply may roll its Deployment without a surge pod where the nodes have no room for one, and
+ * ends degraded, not failed, where it waits for room (cli/src/kube/room.ts, rollout.ts). Neither
+ * the gateway's own replicas, nor Neon's proxy, compute or control, nor anything of the
+ * platform's carries it.
+ */
+export const MOVABLE_LABEL = "alasio.dev/movable";
+
 /** Each sandbox pool's name, by its sessions' internet: every environment's the same, in its sessions' namespace. */
 export const POOLS = { none: "sandboxes-none", full: "sandboxes-full" } as const;
 
@@ -96,6 +108,38 @@ export function ownDirectory(spec: V1PodSpec, namespace: string, name: string): 
 
 /** The pool of folder instances, by its name, in the folder namespace: its Leases' and its pods' label (./folders.ts). */
 export const FOLDER_POOL = "folder";
+
+/** The label of the folder template, and so of each folder instance's pod, that says the release of alasio that rendered it. */
+export const RELEASE_VERSION_LABEL = "app.kubernetes.io/version";
+
+/** A release's version, as alasio's package has it: `major.minor.patch`, and a pre-release after `-`. */
+const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u;
+
+/**
+ * Whether the release `of`, as RELEASE_VERSION_LABEL says it, is one before `than`: of none, as
+ * a release before it labelled no folder instance's pod, where `than` is one; by their numbers,
+ * then one with a pre-release before one without, then their pre-releases in order; and a
+ * development build, 0.0.0 with a pre-release, after every release, as of the newest sources.
+ * Not before where either cannot be read, nor where they are the same. Pure, for tests.
+ */
+export function releasedBefore(of: string | undefined, than: string | undefined): boolean {
+  const theirs = than === undefined ? null : RELEASE_VERSION.exec(than);
+  if (theirs === null) return false;
+  if (of === undefined) return true;
+  const ours = RELEASE_VERSION.exec(of);
+  if (ours === null) return false;
+  const rank = (version: RegExpExecArray): readonly number[] => {
+    const numbers = [Number(version[1]), Number(version[2]), Number(version[3])];
+    return numbers.every((each) => each === 0) && version[4] !== undefined ? [Infinity, Infinity, Infinity] : numbers;
+  };
+  const [a, b] = [rank(ours), rank(theirs)];
+  for (let at = 0; at < 3; at++) if (a[at] !== b[at]) return (a[at] ?? 0) < (b[at] ?? 0);
+  const [pa, pb] = [ours[4], theirs[4]];
+  if (pa === pb) return false;
+  if (pa === undefined) return false;
+  if (pb === undefined) return true;
+  return pa.localeCompare(pb, "en", { numeric: true }) < 0;
+}
 
 /** What a folder instance's key begins with: `folder:<harness>:<conversation>` (./folders.ts). */
 export const FOLDER_KEY_PREFIX = "folder:";
@@ -292,9 +336,10 @@ export const GatewayConfig = Schema.Struct({
   }),
   /**
    * The platform's pods the gateway makes room for on the node their claims hold them to
-   * (./room.ts): the namespace they and the floor's components run in, and the PriorityClasses
-   * of each, by their names.
+   * (./room.ts): the namespace they and the floor's components run in, the PriorityClasses
+   * of each, by their names, and the Lease there whose holder alone of the gateway's replicas
+   * makes room.
    */
-  room: Schema.Struct({ namespace: Schema.String, platformClass: Schema.String, floorClass: Schema.String }),
+  room: Schema.Struct({ namespace: Schema.String, platformClass: Schema.String, floorClass: Schema.String, lease: Schema.String }),
 });
 export type GatewayConfig = typeof GatewayConfig.Type;

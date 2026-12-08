@@ -58,6 +58,7 @@ import {
   hostVolumes,
   imagePullSecrets,
   labels,
+  MOVABLE,
   NAMESPACE,
   otelEnv,
   restrictedContainer,
@@ -134,7 +135,7 @@ function harnessTemplate(config: InstallConfig, environment: Environment, pool: 
     { name: "database", secret: { secretName: componentName("harness-database"), items: [{ key: "url", path: "url" }] } },
   ];
   return {
-    metadata: { labels: { ...labels(HARNESS_COMPONENT), ...freeLabels(pool) } },
+    metadata: { labels: { ...labels(HARNESS_COMPONENT), ...freeLabels(pool), ...MOVABLE } },
     spec: {
       ...priority("turn"),
       securityContext: { ...restrictedPod(uid, gid), ...given("supplementalGroups", groups) },

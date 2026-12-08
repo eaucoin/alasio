@@ -14,13 +14,14 @@
  * pools' refusals by the sandbox pods' policy are counted every REFUSALS_MS (./refusals.ts);
  * what of main's snapshots no workspace has a use for is collected every COLLECT_MS
  * (./snapshots.ts collect); the platform's pods waiting for room on the node their claims hold
- * them to are given it every ROOM_MS (./room.ts); and, where restores read the bundled store from
+ * them to are given it every ROOM_MS, by the one replica that holds the room's Lease (./room.ts); and, where restores read the bundled store from
  * the nodes' networks, the policy that admits the nodes to it is kept to the cluster's nodes
  * (./store-admission.ts).
  * What stops it is logged.
  */
 import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 
 import type { V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Cause, Config, Context, Effect, Layer, Redacted, Schedule, Schema, type Scope } from "effect";
@@ -34,6 +35,7 @@ import { serveBinder } from "../binder/server.ts";
 import type { HeldTo } from "../binder/tokens.ts";
 import { Events } from "../events/events.ts";
 import { KubeClient } from "../kube/client.ts";
+import { makeLeader } from "../kube/leader.ts";
 import { makeNodeAgents } from "../sandbox/node-agents.ts";
 import { sandboxBaymaTelemetryEnv } from "../sandbox/telemetry.ts";
 import { withLogScope } from "../shared/log.ts";
@@ -50,7 +52,7 @@ import {
 } from "./names.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
-import { makeRoomKeeper, ROOM_MS } from "./room.ts";
+import { makeRoomKeeper, ROOM_LEASE_MS, ROOM_MS } from "./room.ts";
 import { makeSessions, sessionKeyAttributes } from "./sessions.ts";
 import { keepNodesAdmitted } from "./store-admission.ts";
 
@@ -164,10 +166,18 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       Schedule.spaced(SWEEP_MS),
     ));
     yield* Effect.forkScoped(Effect.repeat(sessions.collect, Schedule.spaced(COLLECT_MS)));
-    // Room made for the platform's pods on the node their claims hold them to, of what there is cheapest to make again (./room.ts).
+    // Room made for the platform's pods on the node their claims hold them to, of what there is cheapest to make again (./room.ts),
+    // by the replica that holds the room's Lease alone.
+    const { lease, ...roomConfig } = config.room;
+    const own = process.env["POD_NAME"] ?? null;
+    const leader = makeLeader({ namespace: roomConfig.namespace, name: lease, identity: own ?? hostname(), durationMs: ROOM_LEASE_MS, renewEveryMs: ROOM_MS });
+    // Let go as the gateway stops, so the replica that follows it, a roll's among them, makes room at once.
+    yield* Effect.addFinalizer(() => leader.release);
     const room = makeRoomKeeper({
-      ...config.room,
-      own: process.env["POD_NAME"] ?? null,
+      ...roomConfig,
+      own,
+      leads: leader.leads,
+      fresh: leader.fresh,
       pools: Effect.map(Effect.all([sessions.pools, harnesses.pools]), ([workspaces, harnessed]) => [...workspaces, ...(folders ? [folders.pool] : []), ...harnessed]),
     });
     yield* Effect.forkScoped(Effect.repeat(
@@ -176,7 +186,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     ));
     // The cluster's nodes admitted to the bundled store, which restores read from the nodes' networks, where they do (./store-admission.ts).
     if (config.storeFromNodes) yield* Effect.forkScoped(keepNodesAdmitted(yield* KubeClient, config.storeFromNodes.namespace, config.storeFromNodes.name, config.storeFromNodes.storeLabels));
-    // The folder instances', as often: each idle one released, and each whose bayma ended.
+    // The folder instances', as often: each idle one released, one of another template than its own sooner, and each whose
+    // bayma ended.
     if (folders) {
       yield* Effect.forkScoped(Effect.repeat(
         folders.sweep.pipe(

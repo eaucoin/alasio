@@ -41,16 +41,17 @@ import type { ObservableResult } from "@opentelemetry/api";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed } from "../binder/binder.ts";
-import { heldLeases } from "../binder/bindings.ts";
+import { type BindingLease, heldLeases } from "../binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
-import { baymaIdleness, IDLE_POLL_MS, makeSweep } from "../binder/sweep.ts";
+import { baymaIdleness, IDLE_POLL_MS, type Idleness, makeSweep } from "../binder/sweep.ts";
 import { bindingToken } from "../binder/tokens.ts";
 import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
+import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
 import { meter } from "../telemetry/index.ts";
-import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret } from "./names.ts";
+import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, RELEASE_VERSION_LABEL, releasedBefore, templateHash } from "./names.ts";
 import { killedForMemory, memoryLimitOf, released } from "./releases.ts";
 
 /** How many binds of a key failing one after another, within FOLDER_FAILING_MS, hold it. */
@@ -108,7 +109,22 @@ export interface FoldersOptions {
   /** How long a bind gives its pod to run and its bayma to answer: FOLDER_START_MS unless said; and its pod to run while its image is pulled: FOLDER_PULL_MS unless said. */
   readonly startMs?: number;
   readonly pullMs?: number;
+  /** How long after it starts the gateway releases an instance of another template, and how long that one is idle first: OUTDATED_AFTER_MS and OUTDATED_IDLE_MS unless said. */
+  readonly outdatedAfterMs?: number;
+  readonly outdatedIdleMs?: number;
 }
+
+/**
+ * How long after it starts a gateway lets go a folder instance of another template than its own:
+ * as long as an upgrade's roll of the gateway takes to end, the gateway before it, which binds of
+ * its own template, gone; and how long such an instance is idle first, no exec run nor request of
+ * it come.
+ */
+export const OUTDATED_AFTER_MS = 10 * 60_000;
+export const OUTDATED_IDLE_MS = 60_000;
+
+/** The annotation of a folder instance's binding's Lease that records the template and pod it was released for, as of another template: `<template's hash>/<pod>`. */
+export const RELEASED_FOR_ANNOTATION = "alasio.dev/released-for-template";
 
 /** The gateway's folder instances; see makeFolders. */
 export interface Folders {
@@ -128,9 +144,25 @@ export interface Folders {
   readonly failing: () => number;
 }
 
+/**
+ * Whether `pod`, a folder instance's, was made of a template other than `template`: one of its
+ * containers runs another image, or requests or is limited to other memory or CPU, as the
+ * template's of its name, or has none there. Its own args, mounts and volumes, which its bind
+ * gives it, are not read. Pure, for tests.
+ */
+export function madeOfAnotherTemplate(pod: V1Pod, template: V1PodTemplateSpec): boolean {
+  const wanted = new Map((template.spec?.containers ?? []).map((container) => [container.name, container]));
+  const same = (a: Readonly<Record<string, string>> | undefined, b: Readonly<Record<string, string>> | undefined) =>
+    quantityOf(a?.["memory"] ?? "0") === quantityOf(b?.["memory"] ?? "0") && millisOf(a?.["cpu"] ?? "0") === millisOf(b?.["cpu"] ?? "0");
+  return (pod.spec?.containers ?? []).some((container) => {
+    const want = wanted.get(container.name);
+    return !want || want.image !== container.image || !same(want.resources?.requests, container.resources?.requests) || !same(want.resources?.limits, container.resources?.limits);
+  });
+}
+
 /** The gateway's folder instances, as the module says, on the binder and the KubeClient. */
 export const makeFolders = Effect.fnUntraced(function*(
-  { namespace, template, stateRoot, releaseAfterMs, main, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, startMs = FOLDER_START_MS, pullMs = FOLDER_PULL_MS }: FoldersOptions,
+  { namespace, template, stateRoot, releaseAfterMs, main, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, startMs = FOLDER_START_MS, pullMs = FOLDER_PULL_MS, outdatedAfterMs = OUTDATED_AFTER_MS, outdatedIdleMs = OUTDATED_IDLE_MS }: FoldersOptions,
   binder: Binder["Service"],
 ): Effect.fn.Return<Folders, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
@@ -321,10 +353,61 @@ export const makeFolders = Effect.fnUntraced(function*(
       };
     });
 
+  // Of a template other than this gateway's, an instance the gateway before it bound, as during an upgrade's roll: released
+  // as an idle one is, through the same path, once it has been idle a while (outdatedIdleMs), as its bayma and its Lease's
+  // stamp of the last request of it say, so no exec is cut; never in this gateway's first outdatedAfterMs, while the
+  // gateway before it may still serve and bind; only where its pod is of a release before this gateway's, as their
+  // RELEASE_VERSION_LABEL says (releasedBefore), so a gateway of the release before, which runs on beside a newer one as an
+  // upgrade rolls them, never lets go what the newer one made, nor one of the same release what another configuration of it
+  // made, which the upgrade lets go itself (cli/src/folders.ts releaseFolders); and once a template and pod, as its Lease
+  // records (RELEASED_FOR_ANNOTATION), so a gateway started again as the release runs does not release it again, the record
+  // taken back where the release did not let it go, so the next sweep tries again.
+  const madeAt = yield* Clock.currentTimeMillis;
+  const own = templateHash(template);
+  const ownRelease = template.metadata?.labels?.[RELEASE_VERSION_LABEL];
+  const idle = baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey });
+  const idleBriefly = baymaIdleness({ podPort, releaseAfterMs: outdatedIdleMs, idlePollMs, bindingKey });
+  /** The bindings, by their Lease's uid, found idle as of another template, released as such. */
+  const outdatedNow = new Set<string>();
+  const releasedFor = (pod: V1Pod) => `${own}/${pod.metadata?.name}`;
   const sweep = yield* makeSweep({
     pools: Effect.succeed([pool]),
-    idleness: baymaIdleness({ podPort, releaseAfterMs, idlePollMs, bindingKey }),
-    release: (_pool: Pool, key: string) => binder.release(pool, key, { before: ({ pod }) => removed(pod) }).pipe(Effect.tap((done) => (done === "released" ? released(pool, "idle") : Effect.void))),
+    idleness: (lease, pod, now) =>
+      Effect.gen(function*() {
+        const asked = yield* idle(lease, pod, now);
+        if (asked.idle || !pod || pod.metadata?.deletionTimestamp !== undefined || !madeOfAnotherTemplate(pod, template)) return asked;
+        if (!releasedBefore(pod.metadata?.labels?.[RELEASE_VERSION_LABEL], ownRelease)) return asked;
+        if (lease.metadata?.annotations?.[RELEASED_FOR_ANNOTATION] === releasedFor(pod)) return asked;
+        if (now - madeAt < outdatedAfterMs) return { idle: false, askAt: Math.min(asked.askAt, madeAt + outdatedAfterMs) } satisfies Idleness;
+        const briefly = yield* idleBriefly(lease, pod, now);
+        if (!briefly.idle) return { idle: false, askAt: Math.min(asked.askAt, briefly.askAt) } satisfies Idleness;
+        outdatedNow.add(lease.metadata?.uid ?? "");
+        return briefly;
+      }),
+    release: (_pool: Pool, key: string, lease: BindingLease) =>
+      Effect.gen(function*() {
+        const outdated = outdatedNow.delete(lease.metadata?.uid ?? "");
+        const name = lease.spec?.holderIdentity ?? "";
+        const leaseName = lease.metadata?.name ?? "";
+        if (outdated) {
+          yield* Effect.logInfo(`${key}'s folder instance ${name}, idle, is of a template other than this gateway's, of a release before it: it is released, saved, the next message making it anew`);
+          // Recorded first, so a gateway started again as this release runs does not release it again.
+          yield* kube.patch("coordination.k8s.io/v1", "Lease", namespace, leaseName, { metadata: { annotations: { [RELEASED_FOR_ANNOTATION]: `${own}/${name}` } } });
+        }
+        // Of the pod found idle alone, as another may have been bound since.
+        const done = yield* binder.release(pool, key, { before: ({ pod }) => removed(pod) }, name).pipe(
+          // Not let go, as another release of it was under way, or as it failed: the record taken back, so the next sweep tries again.
+          Effect.onExit((exit) =>
+            outdated && !(exit._tag === "Success" && exit.value === "released")
+              ? kube.patch("coordination.k8s.io/v1", "Lease", namespace, leaseName, { metadata: { annotations: { [RELEASED_FOR_ANNOTATION]: null } } }).pipe(
+                Effect.catch((error) => (error.status === 404 ? Effect.void : Effect.logWarning(`taking back the record that ${key}'s folder instance ${name} was released failed: ${error.message}`))),
+              )
+              : Effect.void
+          ),
+        );
+        if (done === "released") yield* released(pool, outdated ? "outdated" : "idle");
+        return done;
+      }),
   });
 
   const live: Effect.Effect<void, KubeApiError> = Effect.gen(function*() {

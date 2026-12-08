@@ -13,6 +13,7 @@ import { Effect, Result, Schema } from "effect";
 import { type ApiServer, readApiServer } from "./api-server.ts";
 import { gvisorReleases as gvisorReleasesOf, NODE_PINS } from "./cluster/node.ts";
 import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind } from "./config.ts";
+import { folderTemplateChanged, releaseFolders } from "./folders.ts";
 import { type BaselineDecision, decideCpuBaseline, recordedBaseline, sameBaseline, surveyCpu } from "./cpu-baseline.ts";
 import { clusterReleases } from "./kept-releases.ts";
 import { describeRef, hasStatus, kind, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
@@ -82,14 +83,17 @@ export const installConfig = Effect.fnUntraced(function*(config: OperatorConfig)
 
 /**
  * What an installation came to: its bot, whether Claude Code has a token, where sessions are
- * snapshotted their CPU baseline, and whether what is to reach the API server alone reaches
- * any address, as where the API server is could not be read.
+ * snapshotted their CPU baseline, whether what is to reach the API server alone reaches any
+ * address, as where the API server is could not be read, and, where it runs degraded, the
+ * workloads that wait for room alone, each cheap to make again, why each waits (./kube/rollout.ts
+ * awaitRunning).
  */
 export interface Installed {
   readonly bot: TelegramBot;
   readonly claude: boolean;
   readonly cpuBaseline: BaselineDecision | null;
   readonly apiServerUnconfined: boolean;
+  readonly waitsForRoom: readonly string[];
 }
 
 /** Whether the installation `settings` confines what reaches its API server to it, by NetworkPolicies, but could not, as `apiServer` was not read. */
@@ -193,7 +197,8 @@ export const checkInstallation = Effect.fnUntraced(function*(
 
 /**
  * Applies the installation `config` describes, once its bot is set, waits until it runs,
- * and has Telegram deliver main's bot's updates to it. It holds sessions, which are
+ * and has Telegram deliver main's bot's updates to it. Where the folder instances' template
+ * changes, the bound ones are let go, saved, before any workload is applied. It holds sessions, which are
  * snapshotted, to the CPU baseline it recorded before, then to the one the node agents' pods
  * then say (./cpu-baseline.ts), applied again where that differs.
  */
@@ -208,13 +213,15 @@ export const install = Effect.fnUntraced(function*(
   yield* ensureBotChecksumKey;
   const { bot, settings, objects, liveGateway, recorded, gvisorReleases, checksum, apiServer, mountServices } = yield* checkInstallation(config, options);
   const route = yield* ensureRoute("main", bot.allowedUserIds);
-  yield* applyInstallation(objects, options);
+  // The folder instances let go, saved, before the workloads are applied where their template changes, so none holds the
+  // memory the old one requests while the workloads roll beside it (./folders.ts releaseFolders).
+  const waits = yield* applyInstallation(objects, options, folderTemplateChanged(liveGateway, objects) ? { beforeWorkloads: releaseFolders() } : {});
   yield* registerBot(settings, "main", bot, route, options);
   const installed = { bot, claude: settings.alasio.claude.existingSecret !== "", apiServerUnconfined: apiServerUnconfined(settings, apiServer) };
   const decision = decideCpuBaseline(yield* surveyCpu, recorded);
   // Carried from the installation before this one, as the first apply carried it.
-  if (!sameBaseline(decision.baseline, recorded)) {
-    yield* applyInstallation(installationObjects(settings, carriedFrom(settings, { cpuBaseline: decision.baseline, gvisorReleases, botChecksum: checksum, apiServer, mountServices }, liveGateway)), options);
-  }
-  return { ...installed, cpuBaseline: decision };
+  const again = sameBaseline(decision.baseline, recorded)
+    ? null
+    : yield* applyInstallation(installationObjects(settings, carriedFrom(settings, { cpuBaseline: decision.baseline, gvisorReleases, botChecksum: checksum, apiServer, mountServices }, liveGateway)), options);
+  return { ...installed, cpuBaseline: decision, waitsForRoom: again ?? waits };
 });

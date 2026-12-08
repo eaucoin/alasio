@@ -1,5 +1,5 @@
 /**
- * The cut-over of an installation of the release before (upgrades/from-10.0.29.sh), in how it
+ * The cut-over of an installation of the release before (upgrades/from-10.0.30.sh), in how it
  * runs, without a cluster: its checks and refusals, its point of no return, and how a run
  * again goes on from where one before stopped. The end-to-end run's upgrade shard runs it on
  * an installation of that release (test/e2e/alasio.test.ts).
@@ -12,7 +12,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.29.sh", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.30.sh", import.meta.url));
 
 /** The PATH the cut-over runs with: `bin`'s, and the system's. */
 const pathOf = (bin: string) => [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -29,6 +29,7 @@ function machine() {
   const namespaces = join(root, "namespaces");
   const upgradeFails = join(root, "upgrade-fails");
   const peaksFail = join(root, "peaks-fail");
+  const upgradeSays = join(root, "upgrade-says");
   const config = join(root, "config.json");
   mkdirSync(bin);
   writeFileSync(namespaces, "");
@@ -50,7 +51,7 @@ esac
         PATH: pathOf(bin),
         OUT: out,
         CONFIG: config,
-        UPGRADE: `echo upgrade >>'${ran}' && [ ! -e '${upgradeFails}' ]`,
+        UPGRADE: `echo upgrade >>'${ran}' && { [ ! -e '${upgradeSays}' ] || cat '${upgradeSays}'; } && [ ! -e '${upgradeFails}' ]`,
         UPGRADE_CHECK: `echo check >>'${ran}'`,
         ...(failAt === undefined ? {} : { FAIL_AT: failAt }),
       },
@@ -70,6 +71,8 @@ esac
     namespaces: (listed: string) => writeFileSync(namespaces, listed),
     upgradeFails: (fails: boolean) => (fails ? writeFileSync(upgradeFails, "") : rmSync(upgradeFails, { force: true })),
     peaksFail: (fails: boolean) => (fails ? writeFileSync(peaksFail, "") : rmSync(peaksFail, { force: true })),
+    /** What UPGRADE says as it runs. */
+    upgradeSays: (said: string) => writeFileSync(upgradeSays, said),
     out,
     remove: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -82,7 +85,7 @@ test("the cut-over checks, upgrades past its point of no return, and says it is 
     assert.equal(run.code, 0, run.said);
     assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
     assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
-    assert.match(run.said, /cutting over from 10\.0\.29[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
+    assert.match(run.said, /cutting over from 10\.0\.30[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
   } finally {
     at.remove();
   }
@@ -93,7 +96,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
     // An earlier cut-over's, whose script named none: every step of it marked done.
     [{ "point-of-no-return": "2026-11-28T10:00:00Z\n", upgraded: "2026-11-28T10:05:00Z\n", remounted: "2026-11-28T10:06:00Z\n" }, /FAILED: \S+\/out holds the record of another cut-over, which says not whose \(point-of-no-return there\): give this one an OUT of its own\n$/u],
     // The cut-over before's, which names itself.
-    [{ "cut-over": "the cut-over from 10.0.28\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.28, not of the cut-over from 10\.0\.29: give this one an OUT of its own\n$/u],
+    [{ "cut-over": "the cut-over from 10.0.29\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.29, not of the cut-over from 10\.0\.30: give this one an OUT of its own\n$/u],
   ] as const) {
     const at = machine();
     try {
@@ -112,7 +115,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
   const at = machine();
   try {
     assert.equal(at.cutOver("after-the-upgrade").code, 1);
-    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.29\n");
+    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.30\n");
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(at.ran(), ["check", "upgrade", "peaks"]);
@@ -143,11 +146,20 @@ test("the cut-over's list of what it keeps in OUT names everything it writes the
 
 /**
  * The lines of the shell script `script`, but its comments, that end a pipe in what may exit before it has read all it is
- * given, head, a grep that ends at a match (-q, -m), or read a grep -f's list, which with no line exits without reading: under
- * pipefail, what writes to it dies of SIGPIPE, the pipe's failure, set -e's and a condition's false.
+ * given, or read a grep -f's list, which with no line exits without reading: head; a grep that ends at a match or at a file
+ * that has one (-q, -m, -l), of any of its options; a sed that quits (q, Q); an awk that exits. Under pipefail, what writes
+ * to it dies of SIGPIPE, the pipe's failure, set -e's and a condition's false.
  */
+const EARLY_EXITS = [
+  /\|\s*head\b/u,
+  /\|\s*grep\b[^|]*\s(?:-[A-Za-z]*[qml]\S*|--quiet|--silent|--max-count\S*|--files-with(?:out)?-match(?:es)?)(?=\s|$)/u,
+  /\|\s*sed\b[^|]*(?:^|[\s;'"{}/0-9$])[qQ](?:[0-9]*)(?=[\s;'"}]|$)/u,
+  /\|\s*awk\b[^|]*\bexit\b/u,
+];
+/** `script`'s commands a line each: a line continued (a backslash at its end), or a pipe at its end, joined with the next, so a pipe split over lines is scanned whole. */
+const commandsOf = (script: string): string[] => script.replace(/\\\n/gu, " ").replace(/\|[ \t]*\n/gu, "| ").split("\n");
 const earlyExits = (script: string) =>
-  script.split("\n").filter((line) => !/^\s*#/u.test(line) && (/\|\s*head\b/u.test(line) || /\|\s*grep\s+(?:-\S*[qm]|--quiet|--max-count)/u.test(line) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
+  commandsOf(script).filter((line) => !/^\s*#/u.test(line) && (EARLY_EXITS.some((exits) => exits.test(line)) || /\bgrep\s+(?:[^|;&]*\s)?-[A-Za-z]*f\b/u.test(line)));
 
 test("the cut-over ends no pipe in what may exit before it has read all it is given, nor greps a list that may be empty", () => {
   // As the cut-over from 10.0.28's remount step did, on a machine that served no layer lazily.
@@ -159,7 +171,27 @@ test("the cut-over ends no pipe in what may exit before it has read all it is gi
     `grep -qx 'passthrough = true' "$config"`,
     `printf '%s\\n' "$said" | grep -c .`,
   ].join("\n")).length, 3);
-  assert.deepEqual(earlyExits(readFileSync(SCRIPT, "utf8")), []);
+  // A sed that quits, an awk that exits, a grep that ends at a file with a match, and one that ends early by an option not its first.
+  const early = [
+    `printf '%s\\n' "$said" | sed -n '/ready/{p;q}'`,
+    `printf '%s\\n' "$said" | sed 5q`,
+    `printf '%s\\n' "$said" | sed '/ready/Q'`,
+    `kubectl get pods | awk '/Running/ { print; exit }'`,
+    `printf '%s\\n' "$said" | grep -l x`,
+    `printf '%s\\n' "$said" | grep -E -q 'error'`,
+    `printf '%s\\n' "$said" | grep -F --max-count=1 x`,
+  ];
+  // And what reads all it is given.
+  const whole = [
+    `printf '%s\\n' "$said" | sed 's/quiet/q/'`,
+    `printf '%s\\n' "$said" | sed -n '/ready/p'`,
+    `kubectl get pods | awk '{ print $1 }'`,
+    `printf '%s\\n' "$said" | awk 'FILENAME == ARGV[1] { seen[$0] = 1; next }' "$OUT/before" -`,
+    `printf '%s\\n' "$said" | grep -v -E 'lq|exit'`,
+  ];
+  assert.deepEqual(earlyExits([...early, ...whole].join("\n")), early);
+  // A pipe split over lines, by a backslash or at a pipe, is scanned whole.
+  assert.deepEqual(earlyExits([`printf '%s\\n' "$said" |`, "  grep -q x", `printf '%s\\n' "$said" \\`, "  | head -n 1", "kubectl get pods |", "  awk '{ print $1 }'"].join("\n")).length, 2);
 });
 
 test("the cut-over refuses a branch environment before it changes anything, naming each to delete, and no namespace that is no branch's own", () => {
@@ -168,7 +200,7 @@ test("the cut-over refuses a branch environment before it changes anything, nami
     at.namespaces("alasio-branch-one\tone\nalasio-branch-two\ttwo\nalasio-sessions\tone\nother\t\n");
     const refused = at.cutOver();
     assert.notEqual(refused.code, 0);
-    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.29 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
+    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.30 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
     assert.deepEqual([at.ran(), at.marks()], [[], []]);
     // A namespace labelled for a branch that is not that branch's own is no branch environment.
     at.namespaces("alasio-sessions\tone\n");
@@ -233,7 +265,7 @@ test("the cut-over failing once its upgrade is through goes on with what follows
   }
 });
 
-test("the cut-over deletes the folders' memory peaks the release before's gateway kept once the upgrade is through; failing to, it fails, and a run again deletes them, upgrading nothing again", () => {
+test("the cut-over deletes again, once the upgrade is through, the folders' memory peaks 10.0.29's gateway may have written as the cut-over before ran; failing to, it fails, and a run again deletes them, upgrading nothing again", () => {
   const at = machine();
   try {
     at.peaksFail(true);
@@ -245,6 +277,46 @@ test("the cut-over deletes the folders' memory peaks the release before's gatewa
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(at.ran(), ["peaks"]);
+  } finally {
+    at.remove();
+  }
+});
+
+test("the cut-over whose upgrade ends degraded, a workload waiting for room alone, is through, saying it is degraded and why", () => {
+  const at = machine();
+  try {
+    at.upgradeSays([
+      "alasio 10.0.30 runs in k3s on this machine.",
+      "alasio 10.0.31 runs in k3s on this machine, degraded.",
+      "degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short",
+      "degraded: alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short",
+      "",
+    ].join("\n"));
+    const run = at.cutOver();
+    assert.equal(run.code, 0, run.said);
+    assert.match(run.said, /\n[^\n]* through, degraded: alasio-lake-intake: alasio-lake-intake-5d4f8b7c9-x2v8q waits for room on node1: 600 MiB of memory short; alasio-grafana: alasio-grafana-7c9d-k2m4p waits for room on node1: 128 MiB of memory short\n$/u);
+    // Run again after an attempt that ended degraded and was not recorded upgraded, as one the machine stopped: of the attempt that
+    // went through alone, through, as such.
+    const again = machine();
+    try {
+      again.upgradeSays("alasio 10.0.31 runs in k3s on this machine, degraded.\ndegraded: alasio-lake-intake: alasio-lake-intake-0 waits for room on node1: 600 MiB of memory short\n");
+      again.upgradeFails(true);
+      assert.notEqual(again.cutOver().code, 0);
+      again.upgradeSays("alasio 10.0.31 runs in k3s on this machine.\n");
+      again.upgradeFails(false);
+      const through = again.cutOver();
+      assert.equal(through.code, 0, through.said);
+      assert.match(through.said, /\n[^\n]* through\n$/u);
+    } finally {
+      again.remove();
+    }
+    // Not degraded: through, as such.
+    const clean = machine();
+    try {
+      assert.match(clean.cutOver().said, /\n[^\n]* through\n$/u);
+    } finally {
+      clean.remove();
+    }
   } finally {
     at.remove();
   }

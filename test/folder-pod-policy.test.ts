@@ -18,8 +18,9 @@ import { Effect, Layer, Result, Schema } from "effect";
 
 import { carriedFrom, decodeInstallConfig, manifests, NOTHING_KEPT } from "../cli/src/manifests/index.ts";
 import { GATEWAY_USER } from "../cli/src/manifests/sandbox-gateway.ts";
+import { VERSION } from "../cli/src/release.ts";
 import { boundAnnotations, boundLabels } from "../src/binder/names.ts";
-import { FOLDER_POOL, folderKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, GatewayConfig } from "../src/gateway/names.ts";
+import { FOLDER_POOL, folderKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, GatewayConfig, RELEASE_VERSION_LABEL } from "../src/gateway/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
@@ -124,6 +125,17 @@ test("a folder instance's pod, as the gateway makes it of the folder template, i
     assert.ok(refusedByPolicy(sized), `${memory}: ${JSON.stringify(sized)}`);
   }
   assert.ok(refusedByPolicy(await madeAs("system:serviceaccount:alasio:alasio", folderPod())));
+  // Labelled with the release that rendered it; or with another, or none, as a gateway of the release before makes one of its own
+  // template, the same but for that, while an upgrade rolls them: made all the same.
+  assert.equal(folderPod().metadata?.labels?.[RELEASE_VERSION_LABEL], VERSION);
+  for (const release of ["10.0.30", undefined]) {
+    const labelled = await madeAs(GATEWAY_USER, folderPod(`telegram:release-${release ?? "none"}`, (made) => {
+      const labels = made.metadata["labels"] as Record<string, string>;
+      if (release === undefined) delete labels[RELEASE_VERSION_LABEL];
+      else labels[RELEASE_VERSION_LABEL] = release;
+    }));
+    assert.ok("name" in labelled, `${release ?? "none"}: ${JSON.stringify(labelled)}`);
+  }
 });
 
 test("a folder instance's pod with any field the template pins changed, or widened, is refused", async () => {

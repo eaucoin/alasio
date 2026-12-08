@@ -41,6 +41,7 @@ import {
   type Environment,
   lakeRuns,
   MAIN_ENVIRONMENT,
+  MOVABLE,
   NAMESPACE,
   neonName,
   otelEnv,
@@ -324,7 +325,7 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(QUERY_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(QUERY_COMPONENT) },
+        metadata: { labels: { ...stackLabels(QUERY_COMPONENT), ...MOVABLE } },
         spec: {
           // They serve Grafana's alerts, which never sleep.
           ...priority("floor"),
@@ -384,7 +385,7 @@ function intakeObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(INTAKE_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(INTAKE_COMPONENT) },
+        metadata: { labels: { ...stackLabels(INTAKE_COMPONENT), ...MOVABLE } },
         spec: {
           ...priority("component"),
           ...stackPodSpec(config),

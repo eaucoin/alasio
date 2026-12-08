@@ -36,7 +36,7 @@ import type { KubernetesObject, V1Container, V1LabelSelector, V1PodSpec, V1PodTe
 import { SERVING_LABEL } from "../../../neon/control/endpoints.ts";
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../../../src/binder/names.ts";
 import { branchNamespace, branchSessionsNamespace } from "../../../src/branch/names.ts";
-import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, ownDirectory, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
+import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, MOVABLE_LABEL, ownDirectory, RELEASE_VERSION_LABEL, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
 import { BUSY_ANNOTATIONS, BUSY_LABEL } from "../../../src/kube/busy-label.ts";
 import { RESTORE_ANNOTATION, RESTORE_PAUSED_ANNOTATION, RESUMED_CONDITION, SNAPSHOT_CACHE_DIR, SNAPSHOT_ID, STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS } from "../../../src/kube/sandbox-shape.ts";
 import { ATTACH_ROOT, RESTORE_POD } from "../../../src/node-agent/names.ts";
@@ -565,6 +565,9 @@ export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sess
   return [policy, binding];
 }
 
+/** The Lease, in alasio's namespace, whose holder alone of the sandbox gateway's replicas makes room for the platform's pods (src/gateway/room.ts). */
+export const ROOM_LEASE = componentName("sandbox-gateway-room");
+
 /**
  * What the sandbox gateway, `gateway`, its ServiceAccount, may do to a pod or a Lease of an
  * environment's own namespace, main's or a branch's, where RBAC lets it update and delete pods
@@ -573,7 +576,9 @@ export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sess
  * binding of one of them alone, by its pool's label, as it was and as it is to be, of none of
  * what else keeps Leases there (KEDA's, VPA's, their leaders'). And, in alasio's namespace, it
  * may delete a component of the floor that may run on another node, to make room for a pod of the
- * platform's on the node its claims hold it to (src/gateway/room.ts): a Deployment's, of no claim.
+ * platform's on the node its claims hold it to (src/gateway/room.ts): a Deployment's, of no claim,
+ * that says it may be by MOVABLE_LABEL, which neither the gateway's own replicas nor main's
+ * database carry; and write ROOM_LEASE, whose holder alone of its replicas makes that room.
  * How a pool's pod may change, by anyone, its pool's own policy says (harnessPoolPodPolicy).
  */
 export function harnessPodPolicy(gateway: string, pools: readonly string[]): KubernetesObject[] {
@@ -588,18 +593,20 @@ export function harnessPodPolicy(gateway: string, pools: readonly string[]): Kub
     `oldObject.spec.?priorityClassName.orValue('') == ${JSON.stringify(priorityClassName("floor"))}`,
     "oldObject.metadata.?ownerReferences.orValue([]).exists(owner, owner.kind == 'ReplicaSet' && owner.?controller.orValue(false))",
     "!oldObject.spec.?volumes.orValue([]).exists(volume, has(volume.persistentVolumeClaim))",
+    `${JSON.stringify(MOVABLE_LABEL)} in variables.oldLabels && variables.oldLabels[${JSON.stringify(MOVABLE_LABEL)}] == 'true'`,
   ].join(" && ");
+  const roomLease = `request.namespace == ${JSON.stringify(NAMESPACE)} && request.name == ${JSON.stringify(ROOM_LEASE)} && request.operation != 'DELETE'`;
   return admissionPolicy(componentName("harness-pods"), [
     { apiGroups: [""], resources: ["pods"], operations: ["UPDATE", "DELETE"] },
     { apiGroups: ["coordination.k8s.io"], resources: ["leases"], operations: ["CREATE", "UPDATE", "DELETE"] },
   ], `request.userInfo.username == ${JSON.stringify(gateway)} && (${environments})`, [
     {
       expression: `request.resource.resource != 'pods' || (${ofPools("variables.oldLabels")}) || (${movableFloor})`,
-      message: "the sandbox gateway changes and deletes no pod of an environment's namespace but its harness pools', and deletes, in alasio's, a component of the floor that may run on another node",
+      message: "the sandbox gateway changes and deletes no pod of an environment's namespace but its harness pools', and deletes, in alasio's, a component of the floor that may run on another node and says it may move",
     },
     {
-      expression: `request.resource.resource != 'leases' || ((request.operation == 'CREATE' || (${ofPools("variables.oldLabels")})) && (request.operation == 'DELETE' || (${ofPools("variables.newLabels")})))`,
-      message: "the sandbox gateway writes no Lease of an environment's namespace but its harness pools' bindings'",
+      expression: `request.resource.resource != 'leases' || (${roomLease}) || ((request.operation == 'CREATE' || (${ofPools("variables.oldLabels")})) && (request.operation == 'DELETE' || (${ofPools("variables.newLabels")})))`,
+      message: "the sandbox gateway writes no Lease of an environment's namespace but its harness pools' bindings', and, in alasio's, the one of the replica that makes room",
     },
   ], [
     { name: "oldLabels", expression: "request.operation == 'CREATE' ? {} : oldObject.metadata.?labels.orValue({})" },
@@ -826,7 +833,9 @@ export function folderPodPolicy(template: V1PodTemplateSpec, { namespace, maker,
     [folderTokenSecret(POD_NAME)]: sameAs(`object.metadata.name + ${JSON.stringify(folderTokenSecret(""))}`),
     [STATE_DIR]: matching(`${literally(posix.join(stateRoot, "/"))}${PATH_TOKEN}/${PATH_TOKEN}`),
   }) as unknown as V1PodSpec);
-  const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: FOLDER_POOL, [BINDING_LABEL]: matching("[0-9a-f]{40}") } as PinnedMap;
+  // The release the template says, of any: a gateway of the release before, which runs on beside this one's as an upgrade rolls
+  // them, makes its pods of its own template, which this release's policy admits where nothing else of it differs.
+  const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: FOLDER_POOL, [BINDING_LABEL]: matching("[0-9a-f]{40}"), [RELEASE_VERSION_LABEL]: optional(ANY_STRING) } as PinnedMap;
   const podAnnotations = {
     ...(template.metadata?.annotations ?? {}),
     [KEY_ANNOTATION]: matching(`${literally(FOLDER_KEY_PREFIX)}[a-z][a-z0-9-]{0,30}:.{1,512}`),

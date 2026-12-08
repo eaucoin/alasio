@@ -24,7 +24,7 @@
  */
 import { createHash } from "node:crypto";
 
-import type { KubernetesObject, V1ConfigMap, V1Container, V1DaemonSet, V1Deployment, V1PodSpec, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
+import type { KubernetesObject, V1ConfigMap, V1Container, V1DaemonSet, V1Deployment, V1Pod, V1PodSpec, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 
 import { POLICY_PROBE_ANNOTATION, POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION, type PolicyProbe, probeRefusal } from "../manifests/admission.ts";
@@ -37,8 +37,8 @@ import {
   ROLLS_WITH_CONFIG_ANNOTATION,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
-import { awaitPlatformRoom, type NoRoomForPlatform } from "./room.ts";
-import { awaitGone, awaitReady, awaitRolled, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
+import { awaitPlatformRoom, makeRollPlan, type NoRoomForPlatform, type RoomPlan, roomPlanOf, STAMPED, withTemplateHash } from "./room.ts";
+import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
 const INSTALLATION_LABEL = "alasio.dev/installation";
@@ -393,6 +393,23 @@ const withConfigRead = Effect.fnUntraced(function*(object: KubernetesObject): Ef
   return annotated;
 });
 
+/** `objects`, each Deployment and DaemonSet given the hash of its template, which says whether an apply rolls it (./room.ts). */
+const stamped = (objects: readonly KubernetesObject[]): readonly KubernetesObject[] =>
+  objects.map((object) => ((STAMPED as readonly string[]).includes(object.kind ?? "") ? withTemplateHash(object as V1Deployment | V1DaemonSet) : object));
+
+/**
+ * The room an apply of the installation `objects` would weigh as it rolls its workloads, as the
+ * cluster is now: of its workloads as the apply gives them, labelled, given the checksum of what
+ * they read as it is now and the hash of their templates, and of the cluster's of the installation
+ * (./room.ts roomPlanOf), the pods `letGo` says the apply lets go before it rolls them counted
+ * as gone, as they are by then; null where it is not known. What `alasio upgrade` weighs before
+ * anything is changed, and `--check` alone, as the apply does again as it rolls them.
+ */
+export const roomForInstallation = Effect.fnUntraced(function*(objects: readonly KubernetesObject[], letGo?: (pod: V1Pod) => boolean): Effect.fn.Return<RoomPlan | null, KubeApiError, KubeApi> {
+  const workloads = objects.map(labelled).filter((object) => PHASES.some((phase) => phase.includes("Deployment") && phase.some((name) => name === object.kind)));
+  return yield* roomPlanOf(stamped(yield* Effect.forEach(workloads, withConfigRead)), yield* installed(STAMPED.map(kind)), letGo);
+});
+
 /** Whether `object` is applied before the rest of its phase (APPLIED_FIRST_ANNOTATION). */
 const appliedFirst = (object: KubernetesObject): boolean => object.metadata?.annotations?.[APPLIED_FIRST_ANNOTATION] === "true";
 
@@ -403,9 +420,14 @@ const workloadsOf = (objects: readonly KubernetesObject[]): ObjectRef[] =>
 /**
  * Applies `objects` in the order of PHASES, as the module says, without waiting for their
  * workloads but those others wait for, within the timeout those waits share (sharedAfter): how
- * many milliseconds they waited.
+ * many milliseconds they waited. `beforeWorkloads` runs once what the workloads need is
+ * applied, before the room they ask is weighed and any of them is applied.
  */
-const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObject[], options: WaitOptions): Effect.fn.Return<number, ApplyError, KubeApi> {
+const applyPhases = Effect.fnUntraced(function*(
+  objects: readonly KubernetesObject[],
+  options: WaitOptions,
+  beforeWorkloads: Effect.Effect<void, never, KubeApi> = Effect.void,
+): Effect.fn.Return<number, ApplyError, KubeApi> {
   const kube = yield* KubeApi;
   const unplaced = objects.filter((object) => !MADE_KINDS.some((each) => each.kind === object.kind && each.apiVersion === object.apiVersion));
   if (unplaced.length > 0) return yield* Effect.die(new Error(`alasio does not apply ${unplaced.map((object) => describeRef(refOf(object))).join(", ")}`));
@@ -419,17 +441,33 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
   for (const phase of PHASES) {
     const kinds = objects.filter((object) => phase.some((name) => name === object.kind));
     // The workloads as what they read is now, the Jobs that make it run.
-    const batch = phase.includes("Deployment") ? yield* Effect.forEach(kinds, withConfigRead) : kinds;
+    let batch: readonly KubernetesObject[] = phase.includes("Deployment") ? yield* Effect.forEach(kinds, withConfigRead) : kinds;
     if (phase.includes("Job")) {
       for (const job of batch) yield* runJob(job, options);
       continue;
     }
     if (phase.includes("PriorityClass")) yield* replaceChangedClasses(batch, options);
+    // How each part of the workloads is rolled, decided as it is applied (./room.ts makeRollPlan); as its manifest has it but for them.
+    let rollPlan: { readonly plan: (part: readonly KubernetesObject[]) => Effect.Effect<readonly KubernetesObject[], KubeApiError, KubeApi> } = { plan: Effect.succeed };
     if (phase.includes("Deployment")) {
-      // No pod of the platform's rolled before the nodes have room for what they ask more, as none takes another pod's place (./room.ts).
+      // What runs first, as an upgrade lets the folder instances go, within what is left of the timeout the waits share, and
+      // counted in it; one that has not ended by then is said, and the apply goes on.
+      const hookBegan = yield* Clock.currentTimeMillis;
+      const left = Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) - spent);
+      yield* beforeWorkloads.pipe(Effect.timeoutOrElse({
+        duration: Duration.millis(left),
+        orElse: () => Effect.logWarning(`what runs before the workloads, letting the folder instances go, did not end within what was left of the apply's timeout, ${Math.round(left / 1000)}s: going on without it`),
+      }));
+      spent += (yield* Clock.currentTimeMillis) - hookBegan;
+      // Each Deployment given the hash of its template, which says whether the apply rolls it (./room.ts). No pod of the
+      // platform's rolled before the nodes have room for what they ask more, their surge pods among it, as none takes another
+      // pod's place, nor any other rolled with a surge pod that is not cheap to make again.
+      batch = stamped(batch);
+      const live = yield* installed(STAMPED.map(kind));
       const began = yield* Clock.currentTimeMillis;
-      yield* awaitPlatformRoom(batch, yield* sharedAfter(options, spent));
+      yield* awaitPlatformRoom(batch, live, yield* sharedAfter(options, spent));
       spent += (yield* Clock.currentTimeMillis) - began;
+      rollPlan = makeRollPlan(batch, live);
       // No pod made by a workload before its policy holds it as applied.
       yield* policiesInForce(objects);
       yield* handOverReplicas(batch);
@@ -444,7 +482,8 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
       // And, beside them, those held for DaemonSets to roll (APPLIED_ONCE_ROLLED_ANNOTATION), which ROLLED_WAIT bounds, and
       // which fail nothing: neither holds the other, nor does a wait of the first that fails keep the second from being applied.
       const rolledFirst = part.filter((object) => !later.includes(object) && appliedOnceRolled(object, batch).length > 0);
-      yield* Effect.forEach(part.filter((object) => !later.includes(object) && !rolledFirst.includes(object)), (object) => kube.apply(object), { concurrency: 8, discard: true });
+      const now = yield* rollPlan.plan(part.filter((object) => !later.includes(object) && !rolledFirst.includes(object)));
+      yield* Effect.forEach(now, (object) => kube.apply(object), { concurrency: 8, discard: true });
       const afterReady = Effect.forEach(later, (object) =>
         Effect.gen(function*() {
           const before = appliedOnceReady(object, batch);
@@ -452,7 +491,7 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
           const began = yield* Clock.currentTimeMillis;
           yield* awaitReady(before, yield* sharedAfter(options, spent));
           spent += (yield* Clock.currentTimeMillis) - began;
-          yield* kube.apply(object);
+          yield* Effect.forEach(yield* rollPlan.plan([object]), (planned) => kube.apply(planned), { discard: true });
         }), { discard: true });
       const afterRolled = Effect.forEach(rolledFirst, (object) =>
         Effect.gen(function*() {
@@ -461,7 +500,7 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
           const rolledWait = Duration.min(Duration.fromInputUnsafe(ROLLED_WAIT), Duration.fromInputUnsafe(options.timeout));
           yield* Effect.logInfo(`applying ${describeRef(refOf(object))} once ${sets.map(describeRef).join(", ")} ${sets.length === 1 ? "has" : "have"} rolled on the Ready nodes ${sets.length === 1 ? "it runs" : "they run"} a pod on, ${Duration.format(rolledWait)} at most`);
           yield* Effect.forEach(sets, (set) => awaitRolled(set, { timeout: rolledWait, poll: options.poll }), { discard: true });
-          yield* kube.apply(object);
+          yield* Effect.forEach(yield* rollPlan.plan([object]), (planned) => kube.apply(planned), { discard: true });
         }), { discard: true });
       const [readied, rolled] = yield* Effect.all([Effect.result(afterReady), Effect.result(afterRolled)], { concurrency: 2 });
       // Both failed, the one failure said, the apply failing with the other.
@@ -484,18 +523,25 @@ const applyPhases = Effect.fnUntraced(function*(objects: readonly KubernetesObje
   return spent;
 });
 
-/** Applies the installation `objects` are, deletes what it no longer has, and waits until its workloads run. */
+/**
+ * Applies the installation `objects` are, deletes what it no longer has, and waits until its
+ * workloads run, `beforeWorkloads` run before any workload is applied (applyPhases): nothing,
+ * or, where those it still waits for wait for room alone, each cheap to make again, why each waits,
+ * as it then ends degraded rather than failing (./rollout.ts awaitRunning), once they have for
+ * `roomWaitSettlesMs` (ROOM_WAIT_SETTLES_MS but for tests).
+ */
 export const applyInstallation = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   options: WaitOptions,
-): Effect.fn.Return<void, ApplyError, KubeApi> {
+  { beforeWorkloads, roomWaitSettlesMs }: { readonly beforeWorkloads?: Effect.Effect<void, never, KubeApi>; readonly roomWaitSettlesMs?: number } = {},
+): Effect.fn.Return<readonly string[], ApplyError, KubeApi> {
   const desired = objects.map(labelled);
   // A scaler no longer wanted goes before the workloads are applied, as it would set the
   // replicas they are given back to its own.
   yield* removeFinalized(yield* staleOf(desired, FINALIZED_KINDS), options);
-  const spent = yield* applyPhases(desired, options);
+  const spent = yield* applyPhases(desired, options, beforeWorkloads);
   yield* prune(desired, options);
-  yield* awaitReady(workloadsOf(desired), yield* sharedAfter(options, spent));
+  return yield* awaitRunning(workloadsOf(desired), yield* sharedAfter(options, spent), roomWaitSettlesMs);
 });
 
 /**

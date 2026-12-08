@@ -16,6 +16,15 @@ export const BINDING_LABEL = "alasio.dev/binding";
 /** The annotation of a bound pod, and of its Lease: its key. */
 export const KEY_ANNOTATION = "alasio.dev/binding-key";
 
+/**
+ * How long a release its caller asks waits at most for its binding's requests under way to end:
+ * well within the caller's own wait for it (../sandbox/gateway-client.ts LONG_CALL_TIMEOUT_MS),
+ * and past any one call of an exec's, which bayma yields from within minutes. One open longer is
+ * taken as stuck, and the release goes on, saying so (./server.ts). Here, so the command line,
+ * which bounds its wait for a folder instance's release by it, takes it without the binder.
+ */
+export const RELEASE_HOLD_MS = 5 * 60_000;
+
 /** The header of a request that binds nothing: passed on where its key is bound, and otherwise answered as unbound (./server.ts). */
 export const NO_BIND_HEADER = "x-alasio-bind";
 
