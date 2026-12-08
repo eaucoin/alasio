@@ -207,6 +207,9 @@ const standing = (lease: BindingLease): string =>
 /** Whether `now` is the binding `read`, moved since only by a request's active stamp of it (./bindings.ts touchLease). */
 const onlyStamped = (read: BindingLease, now: BindingLease): boolean => standing(read) === standing(now);
 
+/** Whether `pod` is labelled bound to `key` in `pool`, as a read of the pod bound to it there finds one (./bindings.ts boundPod). */
+const ofPool = (pod: V1Pod, pool: Pool, key: string): boolean => Object.entries(boundLabels(pool, key)).every(([name, value]) => pod.metadata?.labels?.[name] === value);
+
 /** A step of a bind its caller gives, making or readying its pod, failed: why. */
 export class BindStepFailed extends Schema.TaggedError<BindStepFailed>()("BindStepFailed", {
   reason: Schema.String,
@@ -551,9 +554,12 @@ export class Binder extends Context.Service<Binder, {
           Effect.gen(function*() {
             const asked = yield* Clock.currentTimeMillis;
             const deadline = asked + (options.waitMs ?? waitMs);
-            // What its caller's watches say of its binding, used as it is the first time round: nothing read of the API server.
+            // What its caller's watches say of its binding, used as it is the first time round: nothing read of the API server. Only
+            // of a pod of the pool asked, as the pod read would be (boundPod): the key bound in another pool, as a conversation's
+            // harness switched, is bound anew in this one, its Lease let go, never served by the other's pod.
             let known = options.known !== undefined && options.known !== null && options.known.lease.metadata?.annotations?.[KEY_ANNOTATION] === key &&
-                !options.known.lease.metadata.annotations[RELEASING_ANNOTATION] && options.known.lease.spec?.holderIdentity === options.known.pod.metadata?.name
+                !options.known.lease.metadata.annotations[RELEASING_ANNOTATION] && options.known.lease.spec?.holderIdentity === options.known.pod.metadata?.name &&
+                options.known.pod.metadata?.namespace === pool.namespace && ofPool(options.known.pod, pool, key)
               ? options.known
               : null;
             for (;;) {

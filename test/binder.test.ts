@@ -324,6 +324,21 @@ test("a bind of a running key given what its caller's watches say of its Lease a
   assert.deepEqual(calls.splice(0), ["read Pod"]);
 });
 
+test("a bind of a key in a pool given what its caller's watches say of its binding in another pool of its namespace, as a conversation's harness switched, binds it anew in the pool asked, never served by the other's pod", async () => {
+  const of = await pool();
+  const other: Pool = { name: "others", namespace: of.namespace };
+  await freePods(of, 1);
+  await freePods(other, 1, 1);
+  const key = "harness:switched";
+  const first = await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(of, key));
+  const lease = (await run(binder(), readLease(of, key)))!;
+  const pod = (await run(binder(), boundPod(of, key)))!;
+  const again = await bindIn(binderOf({ waitMs: 2_000 }), (each) => each.bind(other, key, { known: { lease, pod } }));
+  assert.notEqual(again.pod, first.pod);
+  assert.equal(again.pod, "free-1");
+  assert.equal((await run(binder(), readLease(other, key)))?.spec?.holderIdentity, "free-1");
+});
+
 test("a bind of a frozen key given what its caller's watches say of its Lease and its pod reads neither before it thaws it, and reads them where its thaw of the pod they said fails", async () => {
   const of = await pool();
   await freePods(of, 1);
