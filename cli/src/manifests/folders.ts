@@ -7,9 +7,10 @@
  */
 import type { KubernetesObject, V1PodTemplateSpec, V1Volume } from "@kubernetes/client-node";
 
-import { FOLDER_TOKEN_FILE } from "../../../src/gateway/names.ts";
+import { FOLDER_TOKEN_FILE, RELEASE_VERSION_LABEL } from "../../../src/gateway/names.ts";
 import { sandboxBaymaTelemetryEnv } from "../../../src/sandbox/telemetry.ts";
 import { imageReference } from "../images.ts";
+import { VERSION } from "../release.ts";
 import { accountRole, componentName, envOf, given, hostVolumeMounts, hostVolumes, imagePullSecrets, NAMESPACE, otelEnv, RELEASE } from "./common.ts";
 import { HOST_BAYMA_IMAGE, type InstallConfig } from "./config.ts";
 import { folderDeletionPolicy, folderPodPolicy, folderSecretPolicy } from "./admission.ts";
@@ -102,12 +103,14 @@ const accountVolume: V1Volume = {
 
 /**
  * The folder instances' template, as the gateway's configuration carries it: the host
- * profile's, its bayma exporting its telemetry to the session telemetry receiver, as a
+ * profile's, labelled with this release (RELEASE_VERSION_LABEL), its bayma exporting its telemetry to the session telemetry receiver, as a
  * bound pool pod's does, with its binding's token, the signals the installation exports, in
  * their protocols, where it exports any.
  */
 export function folderTemplate(config: InstallConfig): V1PodTemplateSpec {
-  const template = hostPodTemplate(config);
+  const host = hostPodTemplate(config);
+  // Labelled with this release, as each pod of it is, so a gateway lets go early only an instance of a release before its own (src/gateway/folders.ts).
+  const template: V1PodTemplateSpec = { ...host, metadata: { ...host.metadata, labels: { ...host.metadata?.labels, [RELEASE_VERSION_LABEL]: VERSION } } };
   const exported = sandboxBaymaTelemetryEnv(Object.fromEntries(otelEnv(config).map(({ name, value }) => [name, value ?? ""])));
   if (Object.keys(exported).length === 0) return template;
   const telemetry = [

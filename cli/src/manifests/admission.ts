@@ -36,7 +36,7 @@ import type { KubernetesObject, V1Container, V1LabelSelector, V1PodSpec, V1PodTe
 import { SERVING_LABEL } from "../../../neon/control/endpoints.ts";
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../../../src/binder/names.ts";
 import { branchNamespace, branchSessionsNamespace } from "../../../src/branch/names.ts";
-import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, MOVABLE_LABEL, ownDirectory, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
+import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, MOVABLE_LABEL, ownDirectory, RELEASE_VERSION_LABEL, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
 import { BUSY_ANNOTATIONS, BUSY_LABEL } from "../../../src/kube/busy-label.ts";
 import { RESTORE_ANNOTATION, RESTORE_PAUSED_ANNOTATION, RESUMED_CONDITION, SNAPSHOT_CACHE_DIR, SNAPSHOT_ID, STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS } from "../../../src/kube/sandbox-shape.ts";
 import { ATTACH_ROOT, RESTORE_POD } from "../../../src/node-agent/names.ts";
@@ -833,7 +833,9 @@ export function folderPodPolicy(template: V1PodTemplateSpec, { namespace, maker,
     [folderTokenSecret(POD_NAME)]: sameAs(`object.metadata.name + ${JSON.stringify(folderTokenSecret(""))}`),
     [STATE_DIR]: matching(`${literally(posix.join(stateRoot, "/"))}${PATH_TOKEN}/${PATH_TOKEN}`),
   }) as unknown as V1PodSpec);
-  const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: FOLDER_POOL, [BINDING_LABEL]: matching("[0-9a-f]{40}") } as PinnedMap;
+  // The release the template says, of any: a gateway of the release before, which runs on beside this one's as an upgrade rolls
+  // them, makes its pods of its own template, which this release's policy admits where nothing else of it differs.
+  const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: FOLDER_POOL, [BINDING_LABEL]: matching("[0-9a-f]{40}"), [RELEASE_VERSION_LABEL]: optional(ANY_STRING) } as PinnedMap;
   const podAnnotations = {
     ...(template.metadata?.annotations ?? {}),
     [KEY_ANNOTATION]: matching(`${literally(FOLDER_KEY_PREFIX)}[a-z][a-z0-9-]{0,30}:.{1,512}`),

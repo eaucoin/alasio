@@ -102,7 +102,7 @@ import { BearerToken } from "../shared/tokens.ts";
 import { type Attributes, requestTrace, spanEvent, type TraceCarrier, withAlasioSpan } from "../telemetry/index.ts";
 import { type BindOptions, Binder, type BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
 import { boundIn, counts, touchLease } from "./bindings.ts";
-import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, STOP_GRACE_SECONDS } from "./names.ts";
+import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, RELEASE_HOLD_MS, STOP_GRACE_SECONDS } from "./names.ts";
 import { eventStream, type Proxied, proxy, type Route } from "./proxy.ts";
 import type { Held } from "./live.ts";
 import { bindingToken, type HeldTo, mintToken, type TokenClaims, verifyToken } from "./tokens.ts";
@@ -170,13 +170,6 @@ export const MAX_CALLER_TOKEN_MS = 5 * 60_000 + CLOCKS_APART_MS;
 
 /** What a Retry-After asks a caller to wait, in seconds, before it asks again. */
 const RETRY_AFTER_S = 1;
-/**
- * How long a release its caller asks waits at most for its binding's requests under way to end:
- * well within the caller's own wait for it (../sandbox/gateway-client.ts LONG_CALL_TIMEOUT_MS),
- * and past any one call of an exec's, which bayma yields from within minutes. One open longer is
- * taken as stuck, and the release goes on, saying so.
- */
-export const RELEASE_HOLD_MS = 5 * 60_000;
 /** How often a release waiting on its binding's requests under way asks whether they have ended. */
 const FLIGHTS_POLL_MS = 250;
 /** How long a token a replica asks a peer of a binding's calls with is good for. */

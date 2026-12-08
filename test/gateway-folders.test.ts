@@ -10,12 +10,12 @@ import { Effect, Layer, Scope } from "effect";
 
 import { added } from "./support/metrics.ts";
 import { Binder } from "../src/binder/binder.ts";
-import { readLease } from "../src/binder/bindings.ts";
+import { readLease, RELEASING_ANNOTATION } from "../src/binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import { madeOfAnotherTemplate, makeFolders, RELEASED_FOR_ANNOTATION } from "../src/gateway/folders.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
-import { FOLDER_POOL, FOLDER_STOP_SECONDS, folderKey, folderTokenSecret, templateHash } from "../src/gateway/names.ts";
+import { FOLDER_POOL, FOLDER_STOP_SECONDS, folderKey, folderTokenSecret, RELEASE_VERSION_LABEL, releasedBefore, templateHash } from "../src/gateway/names.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
@@ -478,9 +478,10 @@ test("a folder instance's pod requests its template's memory, its next pod the s
 test("a folder instance of another template than the gateway's, as the gateway before it bound one, is released, saved, by the sweep once idle a while, not before, never in the gateway's first while, and once a template and pod however often the gateway starts again", async () => {
   const stand = await bayma();
   try {
-    const sized = (memory: string) => ({ ...TEMPLATE, spec: { ...TEMPLATE.spec, containers: TEMPLATE.spec.containers.map((container) => ({ ...container, resources: { requests: { memory }, limits: { memory: "4Gi" } } })) } });
+    // This release's template, labelled with it; the release before's, labelled with none, as releases before labelled none.
+    const sized = (memory: string) => sizedOf(memory, "10.0.31");
     // Bound by the gateway before, of its template, as a message came while the upgrade rolled it; its bayma running an exec.
-    const before = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sized("4Gi") });
+    const before = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("4Gi") });
     const old = folderKey("claude", "telegram:old");
     const oldPod = await bound(before, old);
     const pool = { name: FOLDER_POOL, namespace: before.namespace };
@@ -520,6 +521,87 @@ test("a folder instance of another template than the gateway's, as the gateway b
     const currentPod = await bound(after, current);
     assert.equal(madeOfAnotherTemplate(currentPod, sized("2240Mi")), false);
     assert.equal(madeOfAnotherTemplate(currentPod, sized("2Gi")), true);
+  } finally {
+    stand.close();
+  }
+});
+
+/** The folder template of a bayma requesting `memory`, labelled with `release` where given, as alasio up renders it. */
+const sizedOf = (memory: string, release?: string): typeof TEMPLATE => ({
+  ...TEMPLATE,
+  metadata: { labels: { ...TEMPLATE.metadata.labels, ...(release === undefined ? {} : { [RELEASE_VERSION_LABEL]: release }) } },
+  spec: { ...TEMPLATE.spec, containers: TEMPLATE.spec.containers.map((container) => ({ ...container, resources: { requests: { memory }, limits: { memory: "4Gi" } } })) },
+});
+
+/** The keys `of`'s sweep releases within `ms`, swept every 100 ms until it releases one. */
+const sweptFor = async (of: Awaited<ReturnType<typeof foldersOf>>, ms: number): Promise<readonly string[]> => {
+  let swept: readonly string[] = [];
+  for (const deadline = Date.now() + ms; swept.length === 0 && Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    swept = await Effect.runPromise(Effect.provide(of.folders.sweep, Layer.fresh(KubeClient.layer)));
+  }
+  return swept;
+};
+
+test("a release is before another by its numbers, then its pre-release; none labelled is before any; a development build is after every release; and nothing is before what cannot be read", () => {
+  assert.equal(releasedBefore("10.0.30", "10.0.31"), true);
+  assert.equal(releasedBefore("9.9.9", "10.0.0"), true);
+  assert.equal(releasedBefore("10.0.31", "10.0.31"), false);
+  assert.equal(releasedBefore("10.0.32", "10.0.31"), false);
+  assert.equal(releasedBefore("10.0.31-rc.2", "10.0.31"), true);
+  assert.equal(releasedBefore("10.0.31-rc.2", "10.0.31-rc.10"), true);
+  assert.equal(releasedBefore(undefined, "10.0.31"), true);
+  assert.equal(releasedBefore("10.0.31", "0.0.0-development"), true);
+  assert.equal(releasedBefore("0.0.0-development", "10.0.31"), false);
+  assert.equal(releasedBefore("10.0.31", undefined), false);
+  assert.equal(releasedBefore("latest", "10.0.31"), false);
+});
+
+test("a gateway lets no folder instance go early that a gateway of a later release made, as one of the release before runs on beside it as an upgrade rolls them, nor one another configuration of its own release made; the later one lets the earlier one's go", async () => {
+  const stand = await bayma();
+  try {
+    // The earlier gateway's instance, of its template and release; then the later one's, of another template and a later release, in the same namespace.
+    const earlier = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("4Gi", "10.0.31") });
+    const early = folderKey("claude", "telegram:early");
+    await bound(earlier, early);
+    const later = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("2240Mi", "10.0.32"), of: earlier.namespace });
+    const late = folderKey("claude", "telegram:late");
+    const latePod = await bound(later, late);
+    assert.equal(latePod.metadata?.labels?.[RELEASE_VERSION_LABEL], "10.0.32");
+    const pool = { name: FOLDER_POOL, namespace: earlier.namespace };
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: 0 };
+    // The earlier gateway, long past its first while, each instance idle: the later one's kept.
+    const earlierAgain = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("4Gi", "10.0.31"), of: earlier.namespace });
+    assert.deepEqual(await sweptFor(earlierAgain, 2_000), []);
+    // Another configuration of the later release: its own release's kept, the earlier one's let go.
+    const otherConfiguration = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("3Gi", "10.0.32"), of: earlier.namespace });
+    assert.deepEqual(await sweptFor(otherConfiguration, 5_000), [early]);
+    assert.deepEqual(await sweptFor(otherConfiguration, 2_000), []);
+    assert.notEqual(await run(readLease(pool, late)), null);
+  } finally {
+    stand.close();
+  }
+});
+
+test("an early release of a folder instance of another template that does not let it go, as another release of it is under way, takes back its record, so the next sweep lets it go", async () => {
+  const stand = await bayma();
+  try {
+    const before = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("4Gi") });
+    const key = folderKey("claude", "telegram:held");
+    const pod = await bound(before, key);
+    const pool = { name: FOLDER_POOL, namespace: before.namespace };
+    // Another release of it under way, as another replica's.
+    const lease = await run(readLease(pool, key));
+    const leaseName = lease?.metadata?.name ?? "";
+    await run(withKube((kube) => kube.patch("coordination.k8s.io/v1", "Lease", before.namespace, leaseName, { metadata: { annotations: { [RELEASING_ANNOTATION]: "another" } } })));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: 0 };
+    const after = await foldersOf(stand.port, 60_000, 10_000, 3_000, { template: sizedOf("2240Mi", "10.0.31"), of: before.namespace });
+    assert.deepEqual(await sweptFor(after, 2_000), []);
+    const held = await run(readLease(pool, key));
+    assert.equal(held?.metadata?.annotations?.[RELEASED_FOR_ANNOTATION], undefined);
+    assert.notEqual(await run(withKube((kube) => kube.read("v1", "Pod", before.namespace, pod.metadata?.name ?? ""))), null);
+    // That release given up: the next sweep lets it go.
+    await run(withKube((kube) => kube.patch("coordination.k8s.io/v1", "Lease", before.namespace, leaseName, { metadata: { annotations: { [RELEASING_ANNOTATION]: null } } })));
+    assert.deepEqual(await sweptFor(after, 10_000), [key]);
   } finally {
     stand.close();
   }

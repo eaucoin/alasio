@@ -9,9 +9,9 @@ import { isDeepStrictEqual } from "node:util";
 import type { KubernetesObject, V1ConfigMap, V1Pod } from "@kubernetes/client-node";
 import { Duration, Effect, Schema } from "effect";
 
-import { POOL_LABEL } from "../../src/binder/names.ts";
+import { POOL_LABEL, RELEASE_HOLD_MS } from "../../src/binder/names.ts";
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
-import { FOLDER_POOL, folderKey, folderPodSpec } from "../../src/gateway/names.ts";
+import { FOLDER_GONE_MS, FOLDER_POOL, folderKey, RELEASE_VERSION_LABEL } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
 import type { KubeApi, KubeApiError } from "./kube/api.ts";
@@ -74,15 +74,21 @@ export function describeFolders(listing: FolderListing, now: number): string[] {
  * Whether the folder instances' pod template the sandbox gateway's configuration of `objects`
  * gives differs from the one of `liveGateway`, the configuration the cluster's gateway runs
  * (its ConfigMap's config.json), where that has folder instances: those bound hold the template
- * they were made of, its memory's request among it, until they are let go. Pure, for tests.
+ * they were made of, its memory's request among it, until they are let go. The release its
+ * label says (RELEASE_VERSION_LABEL) is not read: a release that changes nothing else of it lets
+ * none go. Pure, for tests.
  */
 export function folderTemplateChanged(liveGateway: string | undefined, objects: readonly KubernetesObject[]): boolean {
   const templateOf = (config: string | undefined): unknown => {
+    let template: { readonly metadata?: { readonly labels?: Readonly<Record<string, string>> } } | null;
     try {
-      return (JSON.parse(config ?? "null") as { readonly folders?: { readonly template?: unknown } | null } | null)?.folders?.template ?? null;
+      template = (JSON.parse(config ?? "null") as { readonly folders?: { readonly template?: typeof template } | null } | null)?.folders?.template ?? null;
     } catch {
       return null;
     }
+    if (template?.metadata?.labels?.[RELEASE_VERSION_LABEL] === undefined) return template;
+    const { [RELEASE_VERSION_LABEL]: _release, ...labels } = template.metadata.labels;
+    return { ...template, metadata: { ...template.metadata, labels } };
   };
   const live = templateOf(liveGateway);
   if (live === null) return false;
@@ -141,12 +147,13 @@ export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readon
   });
 
 /**
- * How long the gateway is given to answer a call of releaseFolders: as long as a release waits for
- * the folder instance's pod to be gone, its termination grace, as the gateway makes its pod
- * (folderPodSpec), in which its bayma dumps its REPL sessions, and the minute the release waits
- * past it; and a minute more for the call's own way.
+ * How long the gateway is given to answer a call of releaseFolders: as long as a release may take
+ * in all, the gateway's hold first, while requests to the instance's bayma under way end
+ * (RELEASE_HOLD_MS), then its wait for the instance's pod to be gone (FOLDER_GONE_MS: its
+ * termination grace, as the gateway makes its pod, in which its bayma dumps its REPL sessions,
+ * and the minute past it); and a minute more for the call's own way.
  */
-export const FOLDER_RELEASE_WITHIN_MS = ((folderPodSpec({ containers: [] }, "", "").terminationGracePeriodSeconds ?? 0) + 2 * 60) * 1000;
+export const FOLDER_RELEASE_WITHIN_MS = RELEASE_HOLD_MS + FOLDER_GONE_MS + 60_000;
 
 /**
  * Lets the folder instances of `conversation` go, each harness's, saved whole as each stops,

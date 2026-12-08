@@ -109,6 +109,38 @@ export function ownDirectory(spec: V1PodSpec, namespace: string, name: string): 
 /** The pool of folder instances, by its name, in the folder namespace: its Leases' and its pods' label (./folders.ts). */
 export const FOLDER_POOL = "folder";
 
+/** The label of the folder template, and so of each folder instance's pod, that says the release of alasio that rendered it. */
+export const RELEASE_VERSION_LABEL = "app.kubernetes.io/version";
+
+/** A release's version, as alasio's package has it: `major.minor.patch`, and a pre-release after `-`. */
+const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u;
+
+/**
+ * Whether the release `of`, as RELEASE_VERSION_LABEL says it, is one before `than`: of none, as
+ * a release before it labelled no folder instance's pod, where `than` is one; by their numbers,
+ * then one with a pre-release before one without, then their pre-releases in order; and a
+ * development build, 0.0.0 with a pre-release, after every release, as of the newest sources.
+ * Not before where either cannot be read, nor where they are the same. Pure, for tests.
+ */
+export function releasedBefore(of: string | undefined, than: string | undefined): boolean {
+  const theirs = than === undefined ? null : RELEASE_VERSION.exec(than);
+  if (theirs === null) return false;
+  if (of === undefined) return true;
+  const ours = RELEASE_VERSION.exec(of);
+  if (ours === null) return false;
+  const rank = (version: RegExpExecArray): readonly number[] => {
+    const numbers = [Number(version[1]), Number(version[2]), Number(version[3])];
+    return numbers.every((each) => each === 0) && version[4] !== undefined ? [Infinity, Infinity, Infinity] : numbers;
+  };
+  const [a, b] = [rank(ours), rank(theirs)];
+  for (let at = 0; at < 3; at++) if (a[at] !== b[at]) return (a[at] ?? 0) < (b[at] ?? 0);
+  const [pa, pb] = [ours[4], theirs[4]];
+  if (pa === pb) return false;
+  if (pa === undefined) return false;
+  if (pb === undefined) return true;
+  return pa.localeCompare(pb, "en", { numeric: true }) < 0;
+}
+
 /** What a folder instance's key begins with: `folder:<harness>:<conversation>` (./folders.ts). */
 export const FOLDER_KEY_PREFIX = "folder:";
 

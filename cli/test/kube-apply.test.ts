@@ -19,9 +19,9 @@ import { KubeConfig, type KubernetesObject, type V1ConfigMap, type V1DaemonSet, 
 import { Effect, Logger, Result } from "effect";
 
 import { installConfigOf } from "../src/config.ts";
-import { POOL_LABEL } from "../../src/binder/names.ts";
+import { POOL_LABEL, RELEASE_HOLD_MS } from "../../src/binder/names.ts";
 import { FOLDER_RELEASE_WITHIN_MS, folderTemplateChanged, letGoFirst, releaseFolders } from "../src/folders.ts";
-import { FOLDER_GONE_MS, FOLDER_POOL, folderPodSpec } from "../../src/gateway/names.ts";
+import { FOLDER_GONE_MS, FOLDER_POOL, folderPodSpec, RELEASE_VERSION_LABEL } from "../../src/gateway/names.ts";
 import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
@@ -32,6 +32,7 @@ import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
 import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter } from "../src/manifests/common.ts";
 import type { VerticalPodAutoscaler } from "../src/manifests/sizing.ts";
+import { VERSION } from "../src/release.ts";
 import { MOVABLE_LABEL } from "../../src/gateway/names.ts";
 import { type FakeKube, serveFakeKube } from "./support/fake-kube.ts";
 
@@ -734,9 +735,11 @@ test("letting the folder instances go waits on a gateway that takes a call and n
     assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
     assert.ok(progress.includes(said), progress.slice(-5).join("\n"));
   }
-  // Of the gateway's real bound, as long as a folder instance's pod is given to stop, its REPL sessions dumped, and its release waits past it.
+  // Of the gateway's real bound, as long as a release may take: its hold while requests under way end, then its wait for the
+  // folder instance's pod to stop, its REPL sessions dumped, and the release's wait past it.
   const grace = (folderPodSpec({ containers: [] }, "", "").terminationGracePeriodSeconds ?? 0) * 1000;
-  assert.ok(grace >= 600_000 && FOLDER_RELEASE_WITHIN_MS > FOLDER_GONE_MS && FOLDER_GONE_MS > grace, `${FOLDER_RELEASE_WITHIN_MS} ms against a grace of ${grace} ms`);
+  assert.ok(grace >= 600_000 && FOLDER_GONE_MS > grace && RELEASE_HOLD_MS >= 300_000, `a grace of ${grace} ms, a hold of ${RELEASE_HOLD_MS} ms`);
+  assert.ok(FOLDER_RELEASE_WITHIN_MS > RELEASE_HOLD_MS + FOLDER_GONE_MS, `${FOLDER_RELEASE_WITHIN_MS} ms against a hold of ${RELEASE_HOLD_MS} ms and ${FOLDER_GONE_MS} ms for the pod to be gone`);
   // What runs before the workloads that never ends holds the apply its timeout's worth alone, the workloads applied after it.
   const changes = kube.changes.length;
   await run(applyInstallation(objectsOf(), WAIT, { beforeWorkloads: Effect.never }));
@@ -760,6 +763,10 @@ test("an upgrade lets the folder instances go before the workloads where the gat
   // No folder instance runs where the gateway has none, nor where no gateway runs yet.
   assert.equal(folderTemplateChanged(JSON.stringify({ ...config, folders: null }), objects), false);
   assert.equal(folderTemplateChanged(undefined, objects), false);
+  // The release the template is labelled with is not read: of another release, or of none, as one before labelled none, the same.
+  assert.equal(config.folders.template.metadata?.labels?.[RELEASE_VERSION_LABEL], VERSION);
+  assert.equal(folderTemplateChanged(live((template) => void (template.metadata!.labels![RELEASE_VERSION_LABEL] = "10.0.30")), objects), false);
+  assert.equal(folderTemplateChanged(live((template) => void delete template.metadata!.labels![RELEASE_VERSION_LABEL]), objects), false);
 });
 
 test("the room an upgrade weighs before it changes anything counts the folder instances it lets go first as gone, where it lets them go, and those alone", () => {
