@@ -59,7 +59,7 @@ import {
   type V1Secret,
   type V1Service,
 } from "@kubernetes/client-node";
-import { type Duration, Effect, Stream } from "effect";
+import { type Duration, Effect, Fiber, Stream } from "effect";
 
 import { cpuMillis, cpuText } from "../../cli/src/capacity.ts";
 import { subnetAddress } from "../../cli/src/cluster/docker.ts";
@@ -76,6 +76,7 @@ import { BINDING_LABEL, environmentKey, keyHash, POOL_LABEL } from "../../src/bi
 import { NO_BIND_HEADER } from "../../src/binder/names.ts";
 import { mintToken } from "../../src/binder/tokens.ts";
 import { FOLDER_POOL } from "../../src/gateway/names.ts";
+import { makeKubeClient } from "../../src/kube/client.ts";
 import { BAYMA_CONTAINER } from "../../src/kube/sandbox-shape.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { installCli, packCli } from "../../tooling/cli-package.ts";
@@ -354,6 +355,46 @@ export const releasesSnapshotsName = (): Promise<ReadonlySet<string> | null> =>
 /** The gVisor releases the cluster's pods may run, as the command line reads them (../../cli/src/kept-releases.ts), each with those pods; null where they cannot be told. */
 export const releasesPodsRun = (): Promise<ReadonlyMap<string, readonly string[]> | null> =>
   Effect.runPromise(Effect.provideService(releasesInUse, KubeApi, kubeApi())).then((runs) => runs?.pods ?? null);
+
+/** What a watch of a namespace's pods saw of one (podDeletions): when its deletion was asked, as its grace before its deletionTimestamp says, its grace, and when the watch told it gone. */
+export interface PodDeletion {
+  asked?: number;
+  grace?: number;
+  gone?: number;
+}
+
+/**
+ * The deletions of the pods of `namespace`, by name, as a watch of them tells them from now until `stop`: each pod's from
+ * its first event that carries a deletionTimestamp, and its DELETED event, which carries it too, so neither is missed
+ * however soon a pod goes. A watch the API ends, as it does now and then, is made again from where it was.
+ */
+export function podDeletions(namespace: string): { readonly seen: ReadonlyMap<string, PodDeletion>; readonly stop: () => Promise<void> } {
+  if (!kubeConfig) throw new Error("the end-to-end run has no cluster yet");
+  const client = makeKubeClient(kubeConfig);
+  const seen = new Map<string, PodDeletion>();
+  let from: string | undefined;
+  const watching = Effect.suspend(() =>
+    Stream.runForEach(client.watch("v1", "pods", namespace, "", from), ({ type, object }) =>
+      Effect.sync(() => {
+        const { metadata } = object;
+        if (metadata?.resourceVersion) from = metadata.resourceVersion;
+        if (type === "BOOKMARK") return;
+        const of = seen.get(metadata?.name ?? "") ?? {};
+        seen.set(metadata?.name ?? "", of);
+        if (of.asked === undefined && metadata?.deletionTimestamp) {
+          of.grace = metadata.deletionGracePeriodSeconds ?? 0;
+          of.asked = new Date(metadata.deletionTimestamp).getTime() - of.grace * 1000;
+        }
+        if (type === "DELETED" && of.gone === undefined) of.gone = Date.now();
+      }))
+  ).pipe(
+    // Made again from where it was, or from now where the API keeps no change from that far back.
+    Effect.catch(() => Effect.sync(() => void (from = undefined)).pipe(Effect.andThen(Effect.sleep("1 second")))),
+    Effect.forever,
+  );
+  const fiber = Effect.runFork(watching);
+  return { seen, stop: () => Effect.runPromise(Fiber.interrupt(fiber)).then(() => undefined) };
+}
 
 /** The reference of the object of `kindName` named `name`, in `namespace` unless it is cluster-scoped. */
 export const ref = (kindName: KindName, name: string, namespace?: string): ObjectRef => ({ ...kind(kindName), namespace, name });
