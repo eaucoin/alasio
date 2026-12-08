@@ -6,6 +6,7 @@ import { Command, Flag } from "effect/cli";
 import { refuseBranchesOfOtherReleases } from "../branches.ts";
 import { untilHarnessesReleased } from "../bound-harnesses.ts";
 import { loadConfig, type OperatorConfig } from "../config.ts";
+import { letGoFirst } from "../folders.ts";
 import { checkInstallation, install, installationObjects, installConfig } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
 import { INSTALLATION_SELECTOR, roomForInstallation } from "../kube/apply.ts";
@@ -48,14 +49,15 @@ function imageChanges(before: { readonly version: string | null; readonly images
 
 /**
  * What an upgrade to this version refuses: a branch environment another release made, what applying alasio refuses, or
- * workloads that would ask more room than the nodes have unrequested as they roll (../kube/room.ts), its plan printed then:
- * the plan's lines otherwise, as describeRoomPlan says them, none where the room is not known.
+ * workloads that would ask more room than the nodes have unrequested as they roll (../kube/room.ts), the folder instances
+ * it lets go first counted as gone (../folders.ts letGoFirst), its plan printed then: the plan's lines otherwise, as
+ * describeRoomPlan says them, none where the room is not known.
  */
 const refusals = (config: OperatorConfig) =>
   Effect.gen(function*() {
     yield* refuseBranchesOfOtherReleases(VERSION);
-    const { objects } = yield* checkInstallation(config);
-    const plan = yield* roomForInstallation(objects);
+    const { objects, liveGateway } = yield* checkInstallation(config);
+    const plan = yield* roomForInstallation(objects, letGoFirst(liveGateway, objects));
     if (plan === null) return [];
     const lines = describeRoomPlan(plan);
     if (plan.added > plan.room) {
@@ -85,7 +87,10 @@ export const upgrade = Command.make("upgrade", {
       const plan = yield* Effect.provide(refusals(config), kubeApi(target));
       return yield* Console.log([...plan, `alasio would upgrade ${describeTarget(target)} to ${VERSION}: it refuses nothing there now; nothing was changed.`].join("\n"));
     }
-    yield* refuseFirst(target, Effect.asVoid(refusals(config)), "refuse");
+    // What it refuses, before it changes anything: on this machine before ensureCluster, of a cluster that answers (refuseFirst);
+    // of one a kubeconfig reaches, which ensureCluster leaves be, here, before the install applies anything.
+    if (target._tag === "Kubeconfig") yield* Effect.provide(Effect.asVoid(refusals(config)), kubeApi(target));
+    else yield* refuseFirst(target, Effect.asVoid(refusals(config)), "refuse");
     // A harness bound on the cluster is released before its pod stops with the cluster, unless told not to wait.
     yield* ensureCluster(target, now ? {} : { beforeRestart: untilHarnessesReleased(waitOptions(timeout)) });
     // The install's deadline, from when its waits start: what the API server is too busy for asked again until then at most.

@@ -24,7 +24,7 @@
  */
 import { createHash } from "node:crypto";
 
-import type { KubernetesObject, V1ConfigMap, V1Container, V1DaemonSet, V1Deployment, V1PodSpec, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
+import type { KubernetesObject, V1ConfigMap, V1Container, V1DaemonSet, V1Deployment, V1Pod, V1PodSpec, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 
 import { POLICY_PROBE_ANNOTATION, POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION, type PolicyProbe, probeRefusal } from "../manifests/admission.ts";
@@ -401,12 +401,13 @@ const stamped = (objects: readonly KubernetesObject[]): readonly KubernetesObjec
  * The room an apply of the installation `objects` would weigh as it rolls its workloads, as the
  * cluster is now: of its workloads as the apply gives them, labelled, given the checksum of what
  * they read as it is now and the hash of their templates, and of the cluster's of the installation
- * (./room.ts roomPlanOf); null where it is not known. What `alasio upgrade --check` weighs
- * before anything is changed, as the apply does again as it rolls them.
+ * (./room.ts roomPlanOf), the pods `letGo` says the apply lets go before it rolls them counted
+ * as gone, as they are by then; null where it is not known. What `alasio upgrade` weighs before
+ * anything is changed, and `--check` alone, as the apply does again as it rolls them.
  */
-export const roomForInstallation = Effect.fnUntraced(function*(objects: readonly KubernetesObject[]): Effect.fn.Return<RoomPlan | null, KubeApiError, KubeApi> {
+export const roomForInstallation = Effect.fnUntraced(function*(objects: readonly KubernetesObject[], letGo?: (pod: V1Pod) => boolean): Effect.fn.Return<RoomPlan | null, KubeApiError, KubeApi> {
   const workloads = objects.map(labelled).filter((object) => PHASES.some((phase) => phase.includes("Deployment") && phase.some((name) => name === object.kind)));
-  return yield* roomPlanOf(stamped(yield* Effect.forEach(workloads, withConfigRead)), yield* installed(STAMPED.map(kind)));
+  return yield* roomPlanOf(stamped(yield* Effect.forEach(workloads, withConfigRead)), yield* installed(STAMPED.map(kind)), letGo);
 });
 
 /** Whether `object` is applied before the rest of its phase (APPLIED_FIRST_ANNOTATION). */

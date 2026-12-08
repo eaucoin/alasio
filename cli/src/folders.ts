@@ -6,11 +6,12 @@
  */
 import { isDeepStrictEqual } from "node:util";
 
-import type { KubernetesObject, V1ConfigMap } from "@kubernetes/client-node";
+import type { KubernetesObject, V1ConfigMap, V1Pod } from "@kubernetes/client-node";
 import { Duration, Effect, Schema } from "effect";
 
+import { POOL_LABEL } from "../../src/binder/names.ts";
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
-import { folderKey, folderPodSpec } from "../../src/gateway/names.ts";
+import { FOLDER_POOL, folderKey, folderPodSpec } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
 import type { KubeApi, KubeApiError } from "./kube/api.ts";
@@ -87,6 +88,26 @@ export function folderTemplateChanged(liveGateway: string | undefined, objects: 
   if (live === null) return false;
   const gateway = objects.find(({ kind, metadata }) => kind === "ConfigMap" && metadata?.namespace === NAMESPACE && metadata.name === GATEWAY) as V1ConfigMap | undefined;
   return !isDeepStrictEqual(live, templateOf(gateway?.data?.["config.json"]));
+}
+
+/**
+ * Of the cluster's pods, those an upgrade lets go before it applies the workloads
+ * (releaseFolders), which the room it weighs before it changes anything counts as gone, as the
+ * apply's own weighing, once they are, does: the folder instances' pods, of the folder
+ * namespace of `liveGateway`, the configuration the cluster's gateway runs, where the template
+ * the gateway's configuration of `objects` gives is another (folderTemplateChanged); none
+ * otherwise. Pure, for tests.
+ */
+export function letGoFirst(liveGateway: string | undefined, objects: readonly KubernetesObject[]): ((pod: V1Pod) => boolean) | undefined {
+  if (!folderTemplateChanged(liveGateway, objects)) return undefined;
+  let namespace: unknown;
+  try {
+    namespace = (JSON.parse(liveGateway ?? "null") as { readonly folders?: { readonly namespace?: unknown } | null } | null)?.folders?.namespace;
+  } catch {
+    return undefined;
+  }
+  if (typeof namespace !== "string") return undefined;
+  return ({ metadata }) => metadata?.namespace === namespace && metadata.labels?.[POOL_LABEL] === FOLDER_POOL;
 }
 
 /**

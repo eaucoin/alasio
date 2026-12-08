@@ -16,8 +16,10 @@
 # where KEDA scales it, once an update, event or bound harness wakes it. UPGRADE_CHECK proves,
 # before the upgrade, that it can, and that the release accepts the installation as it is, the
 # room its workloads would ask as they roll among it: `alasio upgrade --check` prints that plan,
-# a line a workload with the room before and after it, which upgrade-check.log keeps, and refuses
-# where the nodes are short, before the point of no return. On a machine whose node is on the
+# a line a workload with the room before and after it, every amount in MiB, and last whether it
+# fits and by how much ("fits: asks <n> MiB of <m> MiB unrequested, <k> MiB left"), which
+# upgrade-check.log keeps, and refuses where the nodes are short, before the point of no return,
+# as UPGRADE refuses again before it changes anything. On a machine whose node is on the
 # owner's PATH alone, as sudo's secure_path drops it:
 #
 #   as='sudo -u <owner> env HOME=/home/<owner> PATH=<node bin>:/usr/local/bin:/usr/bin:/bin'
