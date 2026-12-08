@@ -49,6 +49,11 @@ on:
         description: "Settings of the bench jobs, as BENCH_NAME=value words, each set in their environment"
         type: string
         default: ""
+      # How the installation's restores read the snapshots bucket, as ci.yml's input says it for the end-to-end runs.
+      restore-reads:
+        description: "How restores read the snapshots bucket, proxy or presigned (the installation's default if empty)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -156,6 +161,7 @@ jobs:
         run: bench/alasio/run.sh
         env:
           ALASIO_E2E_REGISTRY: ${{ inputs.images || needs.images.outputs.registry }}
+          ALASIO_E2E_RESTORE_READS: ${{ inputs.restore-reads }}
       # A job whose runs failed fails, its results kept: a run's failure is written as a line, not
       # thrown, so the run before passes whatever came of the runs. The store's measures alone
       # (BENCH_MODE=store) write no line.

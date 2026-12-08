@@ -823,7 +823,14 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // their pods under them.
       // The benchmark's saved and released by its harness alone, and its images kept on the node for its warm restores.
       snapshots: SHARD === "bench"
-        ? { releaseAfter: "24h", liveEvery: "24h", nodeCache: "16Gi" }
+        ? {
+          releaseAfter: "24h",
+          liveEvery: "24h",
+          nodeCache: "16Gi",
+          // The read path its restores take, where the run says one (ALASIO_E2E_RESTORE_READS, bench.yml's restore-reads):
+          // through the node agent's proxy, or straight from the store (presigned); the installation's default otherwise.
+          ...(process.env["ALASIO_E2E_RESTORE_READS"] ? { restoreReads: process.env["ALASIO_E2E_RESTORE_READS"] } : {}),
+        }
         : {
           releaseAfter: SHARD === "snapshots" || SHARD === "upgrade" || SHARD === "wake" ? `${RELEASE_AFTER_SECONDS}s` : "24h",
           // Saved live in the snapshots shard within its test of it, as an exec runs on.
