@@ -11,7 +11,7 @@ import { CoreV1Api, KubeConfig, type V1Pod, type V1PodSpec } from "@kubernetes/c
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { activeAt, FROZEN_BY_ANNOTATION, markPromoted, markTier, PROMOTED_ANNOTATION, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, type BindingLease, FROZEN_BY_ANNOTATION, markPromoted, markTier, PROMOTED_ANNOTATION, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { type Freezes, makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, keyHash, leaseName, NO_BIND_HEADER, type Pool } from "../src/binder/names.ts";
 import { LiveBindings } from "../src/binder/live.ts";
@@ -216,7 +216,7 @@ async function environment(): Promise<SessionsEnvironment & { readonly pool: Poo
  * route; its pod's bayma idle since long ago, and saved as it idles; and its sweep, which freezes it, as `settleMs` and
  * `onFreeze` say.
  */
-async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched = false }: { readonly settleMs?: number; readonly onFreeze?: (request: () => Promise<Answered>) => Promise<void>; readonly failing?: { freeze?: FreezeFailure; save?: boolean; thaw?: boolean }; readonly watched?: boolean } = {}) {
+async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched = false, lagging = false }: { readonly settleMs?: number; readonly onFreeze?: (request: () => Promise<Answered>) => Promise<void>; readonly failing?: { freeze?: FreezeFailure; save?: boolean; thaw?: boolean }; readonly watched?: boolean; readonly lagging?: boolean } = {}) {
   const env = await environment();
   const stand = await bayma();
   closing.push(stand.close);
@@ -243,6 +243,8 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
   const live = watched
     ? Context.get(await Effect.runPromise(Layer.buildWithScope(Layer.provide(LiveBindings.layer({ namespaces: { current: Effect.succeed([env.namespace]), known: (namespace) => Effect.succeed(namespace === env.namespace) } }), Layer.fresh(KubeClient.layer)), scope)), LiveBindings)
     : null;
+  /** Where the front's watches lag (lagging): its binding's Lease and its pod as they last said them, as it was first bound. */
+  const lagged: { said: { lease: BindingLease; pod: V1Pod } | null } = { said: null };
   /** Whether the front's and the sessions' patches of Leases are held, and until what. */
   const leasePatches: { held: Promise<void> | null } = { held: null };
   /** Holds the patches of Leases until what it returns is called. */
@@ -288,12 +290,13 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
       freeze,
     }, agentsOf(stand, asked, onFreeze ? () => onFreeze(request) : undefined, failures), binder).pipe(Scope.provide(scope));
     // The Leases' watch not caught up with the freeze: whatever route the front knew is held, as its watch would say.
-    const served = yield* serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: BINDING_KEY, podPort: stand.port, poolOf: (asked, options) => sessions.place(asked, options), routeHeld: live ? live.holds : () => Effect.succeed("held"), ...(live ? { boundOf: live.boundOf } : {}), freezes, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope));
+    const served = yield* serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: BINDING_KEY, podPort: stand.port, poolOf: (asked, options) => sessions.place(asked, options), routeHeld: live ? live.holds : () => Effect.succeed("held"), ...(live ? { boundOf: live.boundOf } : lagging ? { boundOf: () => Effect.succeed(lagged.said) } : {}), freezes, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope));
     return { sessions, port: served.port };
   }), Layer.provideMerge(Binder.layer({ waitMs: 5_000 }), observed)));
   port = made.port;
   // Bound through the front, its route known to it.
   assert.equal((await request()).status, 200);
+  if (lagging) lagged.said = { lease: (await run(readLease(env.pool, key)))!, pod: (await run(Effect.flatMap(KubeClient, (kube) => kube.read("v1", "Pod", env.namespace, "none-0")))) as V1Pod };
   stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000, generation: 1 };
   // Saved as it idles, as the gateway looks at its bound pods.
   await Effect.runPromise(Effect.provide(made.sessions.live, Layer.fresh(KubeClient.layer)));
@@ -419,6 +422,20 @@ test("a promote's hold that ends as a turn's bind of its session is through, the
   assert.deepEqual([after.spec?.holderIdentity, after.metadata?.annotations?.[RELEASING_ANNOTATION], after.metadata?.annotations?.[PROMOTED_ANNOTATION]], [lease.spec?.holderIdentity, undefined, undefined]);
   assert.ok((activeAt(after) ?? 0) > heldAt, "the bind did not claim it");
   assert.equal((await request()).status, 200);
+});
+
+test("a request that comes once a session's pod is frozen here, the front's watches lagging the freeze and saying it runs, binds it reading its Lease, which says it is frozen, and thaws it before it is passed: never to the paused pod", { timeout: TEST_MS }, async (t) => {
+  const { env, stand, asked, key, freezes, request, sessions } = await frontedSession({ lagging: true });
+  assert.deepEqual(await Effect.runPromise(Fiber.join(sweeping(sessions))), []);
+  assert.equal(await tierOf(env.pool, key), "T1");
+  assert.equal(stateIn(freezes, env.pool, key), "frozen");
+  const answered = await request();
+  t.diagnostic(`the request that came once the pod was frozen, its watches lagging, was answered in ${answered.tookMs} ms`);
+  answeredPromptly(answered, "the request that came once the pod was frozen, its watches lagging");
+  assert.equal(stand.reachedFrozen, 0);
+  assert.equal(stand.frozen, false);
+  assert.deepEqual(asked.slice(0, 2), [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
+  await eventually("its Lease running", async () => ((await tierOf(env.pool, key)) === "T0" || undefined));
 });
 
 test("a request that comes once a session's pod is frozen, the front's watches having heard of it frozen, binds it as they say of its Lease and its pod, whether or not the front knew its route, reading neither of the API server before it thaws it, and is answered, its Lease marked running after", { timeout: TEST_MS }, async (t) => {

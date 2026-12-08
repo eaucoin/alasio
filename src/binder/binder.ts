@@ -138,6 +138,12 @@ export interface Bound {
   readonly heldAt?: number;
   /** Where its bind thawed it: its Lease is marked running, and stamped active, in the background (runningAgain), not yet. */
   readonly marking?: true;
+  /**
+   * Where it was served as its caller's watches said its Lease and its pod, nothing read (BindOptions known): a pod being
+   * deleted, or a binding being released, they have yet to say, is passed a request it never gets; its caller reads them
+   * afresh then, and binds again.
+   */
+  readonly watched?: true;
 }
 
 /** A bind that gave up: no pod of its pool came free, or its pod did not serve, within its wait. */
@@ -641,7 +647,7 @@ export class Binder extends Context.Service<Binder, {
                     if (claimed === null) continue;
                   }
                   // Running, serving as its caller's watches heard of it: served at once, as a route the front knows is, nothing read.
-                  if (said && !frozen(taken.lease) && serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP };
+                  if (said && !frozen(taken.lease) && serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, watched: true as const };
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }
                 // Its pod gone, or going: its Lease let go, as it was read, and the key bound anew.

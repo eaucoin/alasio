@@ -10,7 +10,7 @@ import { SpanKind } from "@opentelemetry/api";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
-import { ACTIVE_ANNOTATION, activeAt, markTier, readLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { ACTIVE_ANNOTATION, activeAt, type BindingLease, markTier, readLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { baymaIdleness } from "../src/binder/sweep.ts";
 import { LiveBindings } from "../src/binder/live.ts";
 import { environmentKey, freeLabels, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool } from "../src/binder/names.ts";
@@ -101,6 +101,8 @@ async function front(
     stopping = { callsMs: 1_000, lingerMs: 0 } as NonNullable<BinderServerOptions["stopping"]>,
     // Its client of the API server as `client` makes it of its own, where a test says.
     client = undefined as ((kube: KubeClient["Service"]) => KubeClient["Service"]) | undefined,
+    // What its watches say of a key's Lease and pod, where a test says, as a watch behind them would.
+    boundOf = undefined as BinderServerOptions["boundOf"],
   } = {},
 ): Promise<BinderServer & { close: () => Promise<void> }> {
   const scope = await Effect.runPromise(Scope.make());
@@ -115,7 +117,7 @@ async function front(
     : null;
   const routeHeld = holds ?? live?.holds;
   const served = await Effect.runPromise(
-    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(relayed ? { relayed } : {}), ...(traced ? { attributesOf: traced } : {}), stopping, poolOf: (_key, options) =>
+    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(relayed ? { relayed } : {}), ...(traced ? { attributesOf: traced } : {}), ...(boundOf ? { boundOf } : {}), stopping, poolOf: (_key, options) =>
       options["environment"] === "nowhere" ? Effect.fail(new PlacementRefused({ reason: "there is no environment nowhere" })) : Effect.sync(() => (placed.push(options), { pool: elsewhere[options["environment"] ?? ""] ?? of, release, ...told })), peers: () => Effect.succeed(peers) }).pipe(
       Effect.provide(layer),
       Scope.provide(scope),
@@ -1293,6 +1295,47 @@ test("a request on a route the front knew of, whose binding was released before 
     assert.equal(lease?.spec?.holderIdentity, "free-1");
   } finally {
     await served.close();
+    await next.close();
+  }
+});
+
+test("a request bound as the front's watches say, behind a release of its binding or a deletion of its pod they have yet to say, never reaching that pod, reads the binding afresh, binds its key anew and is passed there, its caller never told the pod was not reached", async () => {
+  const of = await pool();
+  const [gone, next] = await podsOnOnePort();
+  await freePods(of, 1, 0, "127.0.0.2");
+  const first = await front(of, gone.port);
+  /** What the watches said of each key: its Lease and its pod, as they were before. */
+  const said = new Map<string, { lease: BindingLease; pod: V1Pod }>();
+  const heard = async (key: string, pod: string) => said.set(key, { lease: (await run(readLease(of, key)))!, pod: (await run(withKube((kube) => kube.read("v1", "Pod", of.namespace, pod)))) as V1Pod });
+  const asked = (port: number, key: string, body: string) => fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body });
+  const binders = Layer.provideMerge(Binder.layer({ waitMs: 5_000 }), Layer.fresh(KubeClient.layer));
+  try {
+    // Released, by another replica or the sweep, its pod gone with it, before the watches said so.
+    const released = "sessionfs:released-unheard";
+    assert.equal((await asked(first.port, released, "first")).status, 200);
+    await heard(released, "free-0");
+    await Effect.runPromise(Effect.provide(Effect.flatMap(Binder, (binder) => binder.release(of, released)), binders));
+    // Its pod being deleted, as a drain or kubelet deletes it, its Lease naming it still, before the watches said so.
+    await freePods(of, 1, 1, "127.0.0.2");
+    const deleted = "sessionfs:deleted-unheard";
+    assert.equal((await asked(first.port, deleted, "first")).status, 200);
+    await heard(deleted, "free-1");
+    await run(withKube((kube) => kube.patch("v1", "Pod", of.namespace, "free-1", { metadata: { finalizers: ["alasio.dev/test-holds"] } })));
+    await run(withKube((kube) => kube.remove("v1", "Pod", of.namespace, "free-1")));
+    assert.ok(((await run(withKube((kube) => kube.read("v1", "Pod", of.namespace, "free-1")))) as V1Pod | null)?.metadata?.deletionTimestamp, "free-1 is not being deleted");
+    await gone.close();
+    await freePods(of, 2, 2, "127.0.0.1");
+    // Another replica of the front, which knew no route of either, its watches saying what they said before.
+    const second = await front(of, gone.port, { boundOf: (key) => Effect.succeed(said.get(key) ?? null) });
+    for (const key of [released, deleted]) {
+      const answered = await asked(second.port, key, `second ${key}`);
+      assert.equal(answered.status, 200, await answered.text());
+      assert.ok(["free-2", "free-3"].includes((await run(readLease(of, key)))?.spec?.holderIdentity ?? ""), key);
+    }
+    assert.deepEqual(next.bodies.toSorted(), [`second ${deleted}`, `second ${released}`]);
+  } finally {
+    await run(withKube((kube) => kube.patch("v1", "Pod", of.namespace, "free-1", { metadata: { finalizers: null } }))).catch(() => undefined);
+    await first.close();
     await next.close();
   }
 });

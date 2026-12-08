@@ -107,7 +107,7 @@ import { withLogScope } from "../shared/log.ts";
 import { BearerToken } from "../shared/tokens.ts";
 import { type Attributes, requestTrace, spanEvent, type TraceCarrier, withAlasioSpan } from "../telemetry/index.ts";
 import { type BindOptions, Binder, BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
-import { type BindingLease, boundIn, counts, touchLease } from "./bindings.ts";
+import { type BindingLease, boundIn, counts, frozen, touchLease } from "./bindings.ts";
 import type { Freezes } from "./freezes.ts";
 import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, STOP_GRACE_SECONDS } from "./names.ts";
 import { eventStream, type Proxied, proxy, type Route } from "./proxy.ts";
@@ -422,7 +422,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
    * where it is to be asked `anew`, or its pod bound now; or, where it is to bind nothing
    * (`unbound`), its pod as its binding is now, null where none serves.
    */
-  const routeOf = (key: string, options: Readonly<Record<string, string>>, { unbound, anew }: { readonly unbound: boolean; readonly anew: boolean }): Effect.Effect<{ readonly route: Routed; readonly known: boolean } | null, KubeApiError | BindTimeout | BindStepFailed | PlacementRefused | PlacementHeld> =>
+  const routeOf = (key: string, options: Readonly<Record<string, string>>, { unbound, anew, fresh = false }: { readonly unbound: boolean; readonly anew: boolean; readonly fresh?: boolean }): Effect.Effect<{ readonly route: Routed; readonly known: boolean } | null, KubeApiError | BindTimeout | BindStepFailed | PlacementRefused | PlacementHeld> =>
     Effect.gen(function*() {
       const { pool, held, settled, port, ...placed } = yield* poolOf(key, options);
       const known = anew ? undefined : routes.get(slot(pool, key));
@@ -437,8 +437,12 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           if (reason !== null) return yield* new PlacementHeld({ reason });
         }
         // Its Lease and its pod as the watches say them, whether or not its route was known, as a freeze forgets it: its bind reads
-        // neither before it thaws a frozen pod or serves a running one (../binder/binder.ts BindOptions known).
-        const known = !unbound && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
+        // neither before it thaws a frozen pod or serves a running one (../binder/binder.ts BindOptions known). Not where they are
+        // to be read afresh (fresh), as a request passed by what they said never reached its pod; nor where this replica froze
+        // the binding and they say it runs, as a watch lagging the freeze would, which would serve the pod paused: read, its
+        // Lease says frozen, and the bind thaws it.
+        const watched = !unbound && !fresh && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
+        const known = watched && !frozen(watched.lease) && freezes?.stateOf(pool, key) === "frozen" ? null : watched;
         const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, { ...placed, known, markAfter: true }).pipe(
           // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end.
           Effect.tapError((error) => (error._tag === "BindTimeout" && error.waited === "binding" ? Effect.void : settled?.(error.message) ?? Effect.void)),
@@ -449,7 +453,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         routes.set(slot(pool, key), route);
         // Bound now, as a bind of it is through: idle from now at the earliest, and running, as a bind serves no binding frozen.
         if (!unbound) yield* Effect.andThen(active(key, pool, bound.binding, { bound: true, stamping: bound.marking === true }), freezes?.ran(pool, key) ?? Effect.void);
-        return { route, known: false };
+        // As one it knew of, where it was served as the watches said, nothing read: its request is read whole first where it may
+        // be, to pass again, as one to a pod being deleted or a binding being released they had yet to say never reaches it.
+        return { route, known: bound.watched === true };
       }).pipe(withAlasioSpan("alasio.front.route", { attributes: keyAttributes(key) }));
     });
 
@@ -746,7 +752,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         const now = yield* binder.bound(route.pool, key).pipe(Effect.orElseSucceed(() => undefined));
         if (now !== undefined && now?.binding !== route.binding) {
           yield* Effect.logInfo(`the route of ${key} was of its binding ${route.binding}, gone: routed anew`);
-          const again = yield* routeOf(key, options, { unbound, anew: true }).pipe(Effect.result);
+          const again = yield* routeOf(key, options, { unbound, anew: true, fresh: true }).pipe(Effect.result);
           if (again._tag === "Failure") return yield* refused(again.failure);
           if (!again.success) return answer(outgoing, 409, { bound: false });
           route = again.success.route;
