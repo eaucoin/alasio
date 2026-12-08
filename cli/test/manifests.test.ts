@@ -2749,6 +2749,8 @@ describe("node agents", () => {
       // None unless the config says so.
       ALASIO_GVISOR_RESTORES_WITH_PAGES_CACHE_SINCE: "",
       ALASIO_GVISOR_RESTORES_BY_URL_SINCE: "",
+      // The first release that syncs the sandbox itself after the hook's save.
+      ALASIO_GVISOR_SAVES_SYNC_SINCE: "20261102.0-eaucoin.12",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",
