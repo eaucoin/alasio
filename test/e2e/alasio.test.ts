@@ -112,6 +112,7 @@ import {
   restartNodeContainer,
   RELEASE_AFTER_SECONDS,
   LIVE_EVERY_SECONDS,
+  RESTORE_READS,
   runCronJob,
   SESSIONS,
   setUp,
@@ -2094,7 +2095,7 @@ async function snapshotOf(volumeId: string): Promise<Manifest | null> {
  * The timings a node agent bounds a release's save of a sandbox still loading by in the tests of
  * a store that goes away (LOADING_SAVE_TEST_TIMINGS_VARIABLE): a floor of 2 s and a stall window
  * of 3 s, looked at every half second, so that a save whose hook waits on pages that no longer
- * load is revoked a few seconds into it, before the hook's own 30 s, and before what else may
+ * load has its loading ended a few seconds into it, before the hook's own 30 s, and before what else may
  * end it as it waits (one run saw the hook killed 6 s after the release was asked). And at the
  * latest a minute from its ask, which leaves its save no time to wait for its pages before it
  * (SAVE_HOOK_SECONDS and LOAD_WAIT_WATCHDOG_MARGIN_SECONDS more than that): runsc is given no load
@@ -2106,7 +2107,7 @@ const LOADING_TEST_TIMINGS = { floorMs: 2_000, stallMs: 3_000, pollMs: 500, late
  * The timings of the test of a save whose load wait expires (LOADING_SAVE_TEST_TIMINGS_VARIABLE):
  * as LOADING_TEST_TIMINGS, but its latest as an installation's, and runsc's load wait 15 s, not
  * SAVE_LOAD_WAIT_SECONDS, so that runsc defers the save a few seconds past that, long before the
- * agent's watchdog would revoke it (loadWaitWatchdogMs).
+ * agent's watchdog would end its loading (loadWaitWatchdogMs).
  */
 const DEFERRING_TEST_TIMINGS = { floorMs: 2_000, stallMs: 3_000, pollMs: 500, loadWaitSeconds: 15 };
 
@@ -2134,14 +2135,33 @@ const STORE_THROTTLE_KIB_PER_SECOND = 4 * 1024;
 
 /**
  * An iptables command of the node's, as the agent runs the node's commands
- * (src/node-agent/host.ts), in the agent's own pod's network: in the node's mounts alone.
+ * (src/node-agent/host.ts): in the agent's own pod's network, in the node's mounts alone; or in
+ * the node's network too, where a restore's gofer reads the store by URLs (READ_BY).
  */
-const agentIptables = (rule: string) => `PATH='${NODE_PATH}' nsenter --target 1 --mount -- iptables -w ${rule}`;
-/** What drops the packets a node agent's store, at $address, port $port, sends it past STORE_THROTTLE_KIB_PER_SECOND, as `-I` or `-D` adds or deletes it. */
-const storeSlowed = (action: "-I" | "-D") =>
-  agentIptables(`${action} INPUT -s "$address" -p tcp --sport "$port" -m hashlimit --hashlimit-name storeslow --hashlimit-mode srcip --hashlimit-above ${STORE_THROTTLE_KIB_PER_SECOND}kb/s -j DROP`);
-/** What refuses every packet a node agent sends its store, at $address, port $port, as `-I` or `-D` adds or deletes it. */
-const storeRefused = (action: "-I" | "-D") => agentIptables(`${action} OUTPUT -d "$address" -p tcp --dport "$port" -j REJECT --reject-with tcp-reset`);
+const nodeIptables = (network: "agent" | "node", rule: string) => `PATH='${NODE_PATH}' nsenter --target 1 --mount ${network === "node" ? "--net " : ""}-- iptables -w ${rule}`;
+/**
+ * The packets of the connections to a node agent's store, at $address, port $port, as they were
+ * made: in the node's network, a Service's address is translated to a pod's as the node reaches
+ * it, so its connections are matched by the address they were made to.
+ */
+const toTheStore = '-p tcp -m conntrack --ctorigdst "$address" --ctorigdstport "$port"';
+/**
+ * The table a rule of `network`'s that slows or cuts its store is in: the agent's own, where nothing else writes; in the
+ * node's, the mangle table, as k3s's network policy controller keeps rules of its own first in the filter table, which may
+ * accept a packet before a rule after them sees it, and writes that table whole.
+ */
+const storeTable = (network: "agent" | "node") => (network === "agent" ? "filter" : "mangle");
+/** What drops the packets a node agent's store, at $address, port $port, sends to `network` past STORE_THROTTLE_KIB_PER_SECOND, as `-I` or `-D` adds or deletes it. */
+const storeSlowed = (network: "agent" | "node", action: "-I" | "-D") =>
+  nodeIptables(network, `-t ${storeTable(network)} ${action} INPUT ${toTheStore} -m hashlimit --hashlimit-name storeslow${network} --hashlimit-mode srcip --hashlimit-above ${STORE_THROTTLE_KIB_PER_SECOND}kb/s -j DROP`);
+/**
+ * What cuts `network` off a node agent's store, at $address, port $port, every packet it sends it refused, or, in the
+ * mangle table, where nothing is refused, dropped; as `-I` or `-D` adds or deletes it.
+ */
+const storeRefused = (network: "agent" | "node", action: "-I" | "-D") =>
+  nodeIptables(network, `-t ${storeTable(network)} ${action} OUTPUT ${toTheStore} ${network === "agent" ? "-j REJECT --reject-with tcp-reset" : "-j DROP"}`);
+/** The networks of a node that read its store: its agent's, and the node's own, where its restores' gofers read it by URLs. */
+const STORE_READERS = ["agent", "node"] as const;
 
 /** What gives a node agent's store's IPv4 address and its port, as the agent reaches it, from its S3_ENDPOINT. */
 const STORE_ADDRESS = [
@@ -2155,24 +2175,32 @@ const STORE_ADDRESS = [
 ].join("\n");
 
 /**
- * The node agent `pod` reading its store slowly from now (storeSlowed), as one far away: what
- * cuts it off its store then, as a store goes away (storeRefused), and what undoes both,
- * whether it was cut or not.
+ * The node of the agent `pod` reading its store slowly from now (storeSlowed), as one far away, in `networks`, its agent's
+ * and its restores' gofers' unless told: what cuts them off it then, as a store goes away (storeRefused), what undoes both,
+ * whether they were cut or not, through the agent `by` of the node, `pod` unless told, as one that comes back after `pod`
+ * is gone, the node's own network's rules outliving it, and what each network's rules have dropped or refused so far, as
+ * iptables counts it, which a test says.
  */
-async function storeThrottled(pod: string): Promise<{ readonly cut: () => Promise<void>; readonly undone: () => Promise<void> }> {
-  const inAgent = (script: string, args: readonly string[] = []) => kube.execOk(NAMESPACE, pod, ["sh", "-c", script, "sh", ...args], { container: "node-agent" });
+async function storeThrottled(pod: string, networks: readonly (typeof STORE_READERS)[number][] = STORE_READERS): Promise<{ readonly cut: () => Promise<void>; readonly undone: (by?: string) => Promise<void>; readonly counted: () => Promise<string> }> {
+  const inAgent = (script: string, args: readonly string[] = [], by = pod) => kube.execOk(NAMESPACE, by, ["sh", "-c", script, "sh", ...args], { container: "node-agent" });
   const [address = "", port = ""] = (await inAgent(STORE_ADDRESS)).trim().split(" ");
   assert.match(`${address} ${port}`, /^\d+\.\d+\.\d+\.\d+ \d+$/u, `${pod}'s store is at no address and port`);
   const store = ['address=$1 port=$2'];
-  await inAgent([...store, storeSlowed("-I")].join("\n"), [address, port]);
+  await inAgent([...store, ...networks.map((network) => storeSlowed(network, "-I"))].join("\n"), [address, port]);
   let cut = false;
   return {
     cut: async () => {
-      await inAgent([...store, storeRefused("-I")].join("\n"), [address, port]);
+      await inAgent([...store, ...networks.map((network) => storeRefused(network, "-I"))].join("\n"), [address, port]);
       cut = true;
     },
-    undone: async () => {
-      await inAgent([...store, ...(cut ? [storeRefused("-D")] : []), storeSlowed("-D")].join("\n"), [address, port]);
+    undone: async (by = pod) => {
+      await inAgent([...store, ...networks.flatMap((network) => [...(cut ? [storeRefused(network, "-D")] : []), storeSlowed(network, "-D")])].join("\n"), [address, port], by);
+    },
+    counted: async () => {
+      const listed = await Promise.all(networks.map(async (network) =>
+        `${network}: ${(await inAgent(`${nodeIptables(network, `-t ${storeTable(network)} -L INPUT -v -x -n`)}; ${nodeIptables(network, `-t ${storeTable(network)} -L OUTPUT -v -x -n`)}`)).split("\n").filter((line) => line.includes(address)).map((line) => line.trim().replace(/\s+/gu, " ")).join(" | ")}`
+      ));
+      return listed.join("; ");
     },
   };
 }
@@ -2190,6 +2218,14 @@ function assertNoCapability(pod: V1Pod | null): void {
     );
   }
 }
+
+/** How the node agents say a restore from the bucket reads it, as the installation has them read it (RESTORE_READS). */
+const READ_BY = RESTORE_READS === "presigned" ? "read by URLs straight from the store" : "read through the node agent's proxy";
+/**
+ * How a node agent begins to say it ended the loading of a restore from the bucket that a save waits on, as the
+ * installation has it read the bucket: by URLs, through runsc; through its proxy, by revoking its token.
+ */
+const LOADING_ENDED = RESTORE_READS === "presigned" ? "ended the loading of the restore of" : "revoked the token of the restore of";
 
 if (inShard("snapshots")) {
   describe("sessions released into whole-sandbox snapshots, and restored from them", () => {
@@ -2435,6 +2471,8 @@ if (inShard("snapshots")) {
       const node = (await sessionPod(session)).spec?.nodeName;
       assert.ok(node, `the session ${session} runs on no node`);
       await untilReleased(session, since);
+      const manifest = await snapshotOf(session);
+      assert.ok(manifest, `the session ${session} was released with no snapshot`);
       // Its node takes no pod of the session's, and has no agent to prepare its snapshot,
       // which another node's agent then reads from the bucket.
       const taints = (await kube.get<V1Node>(ref("Node", node)))?.spec?.taints ?? [];
@@ -2449,6 +2487,12 @@ if (inShard("snapshots")) {
         const restoredOn = (await bindSession(session)).node;
         const answered = Date.now() - binding;
         assert.ok(restoredOn && restoredOn !== node, `the session was restored on ${restoredOn}, where it was saved`);
+        // Read from the bucket by the other node's agent, as the installation has its restores read it: by URLs straight
+        // from the store, which another node's restore reaches across the cluster, or through that agent's proxy.
+        const there = (await nodeAgents()).get(restoredOn);
+        assert.ok(there, `no node agent runs ready on ${restoredOn}`);
+        const preparedThere = (await kube.logs(NAMESPACE, there, "node-agent")).split("\n").filter((line) => line.includes(`prepared the snapshot ${manifest.snapshot} of ${SESSIONS}/${session} from the `));
+        assert.ok(preparedThere.some((line) => line.includes(` from the bucket, ${READ_BY}: `)), `${restoredOn}'s agent prepared ${manifest.snapshot} so: ${preparedThere.join(" | ") || "not at all"}`);
         const seen = await repl.read(session, sessionId);
         assert.deepEqual([seen.live, seen.checkpointed], [`moved by ${session}`, `moved by ${session}`]);
         assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
@@ -2634,7 +2678,7 @@ if (inShard("snapshots")) {
         assert.equal(summed.sha256, sha256);
         assert.match(summed.notice ?? "", CAME_BACK_WHOLE);
         const line = await prepared(snapshot.snapshot);
-        assert.ok(line.includes(` from the ${from}: `), line);
+        assert.ok(line.includes(from === "cache" ? " from the cache: " : ` from the bucket, ${READ_BY}: `), line);
         t.diagnostic(`restored from the ${from}: the turn's answer came ${answered} ms after its prompt; ${line}`);
         // Its gateways held what it put and got within their memory, never killed for it.
         const gateways = await gatewaysMemory();
@@ -2649,6 +2693,20 @@ if (inShard("snapshots")) {
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
       const agents = await nodeAgents();
       for (const pod of agents.values()) await kube.execOk(NAMESPACE, pod, ["rm", "-rf", `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${big}`], { container: "node-agent" });
+      // By URLs, each node's own network reading its store slowly, as one far away, until the agent stopped is gone and
+      // another has come back in its place, so that the agent is stopped while it follows the restore's reads, never after
+      // it has seen them read every page: as through the proxy, whose restore the agent that comes back serves the rest of.
+      // Undone through the agent that came back, as the rules outlive the one that made them.
+      const throttled = RESTORE_READS === "presigned" ? await Promise.all([...agents].map(async ([node, pod]) => ({ node, store: await storeThrottled(pod, ["node"]) }))) : [];
+      let slowed = throttled.length > 0;
+      const unslowed = async () => {
+        if (!slowed) return;
+        slowed = false;
+        for (const { node, store } of throttled) {
+          const by = await until(`a node agent ready on ${node}`, async () => (await nodeAgents()).get(node), 300_000);
+          await store.undone(by).catch((error: unknown) => console.error(`# could not undo the throttle of the store of ${node}: ${error instanceof Error ? error.message : String(error)}`));
+        }
+      };
       // Every node agent's log followed from its start, for the one that resumes the sandbox.
       const resuming = [...agents.entries()].map(([node, pod]) => ({ node, pod, log: following(NAMESPACE, pod, "node-agent", new RegExp(`resumed the sandbox of ${SESSIONS}/${big} in `, "u")) }));
       const answered = turn(`hello with ${BIG_REPL_MEBIBYTES} MiB, its node's agent stopped`);
@@ -2665,6 +2723,9 @@ if (inShard("snapshots")) {
         }
       }).finally(() => {
         for (const { log } of resuming) log.stop();
+      }).catch(async (error: unknown) => {
+        await unslowed();
+        throw error;
       });
       // What it says before and as it stops, followed from its start and from before its stop:
       // once its container is gone, its log can no more be read, though its pod is still
@@ -2676,7 +2737,10 @@ if (inShard("snapshots")) {
       // which takes its token back and serves it the rest: the agent stopped waits on none.
       const throughSocket = goferOf(NODE_PINS.gvisor.releases[0]?.release ?? "", NODE_PINS.gvisor.restoresThroughSocketSince) !== null;
       const waits = following(NAMESPACE, agent, "node-agent", new RegExp(`the node agent of ${node} stops once the restores reading the snapshots bucket through it are done: 1 read it now`, "u"));
-      const servedAll = following(NAMESPACE, agent, "node-agent", new RegExp(`the restore of ${SESSIONS}/${big} has been served all [1-9]\\d* bytes of its pages through the node agent`, "u"));
+      // Served all its pages through the agent; or, by URLs, read all of them from the bucket, as the agent follows its reads.
+      const servedAll = following(NAMESPACE, agent, "node-agent", new RegExp(RESTORE_READS === "presigned"
+        ? `the restore of ${SESSIONS}/${big} has read all [1-9]\\d* bytes of its pages from the bucket`
+        : `the restore of ${SESSIONS}/${big} has been served all [1-9]\\d* bytes of its pages through the node agent`, "u"));
       const unsaid = following(NAMESPACE, agent, "node-agent", new RegExp(`runsc does not say how many bytes of pages the restore of ${SESSIONS}/${big} reads`, "u"));
       const log = { stop: () => [waits, servedAll, unsaid].forEach((each) => each.stop()) };
       await Promise.all([waits.started, servedAll.started, unsaid.started]);
@@ -2685,6 +2749,8 @@ if (inShard("snapshots")) {
       try {
         await until(`the node agent ${agent} gone`, async () => ((await kube.get(ref("Pod", agent, NAMESPACE))) === null ? true : undefined), 1_800_000);
         t.diagnostic(`the node agent ${agent} was gone ${Date.now() - stoppedAt} ms after it was stopped`);
+        // The rest of its pages read as fast as its store gives them.
+        await unslowed();
         const within = <A>(said: Promise<A>) => Promise.race([said, sleep(30_000).then(() => undefined)]);
         const [waited, all, warned] = await Promise.all([within(waits.said), within(servedAll.said), within(unsaid.said)]);
         assert.equal(warned, undefined, `the node agent ${agent} said runsc did not tell the bytes of pages of ${big}'s image: ${warned}`);
@@ -2708,12 +2774,17 @@ if (inShard("snapshots")) {
         assert.match(summed.notice ?? "", CAME_BACK_WHOLE);
       } finally {
         log.stop();
+        await unslowed();
         await until(`a node agent ready again on ${node}`, async () => ((await nodeAgents()).has(node) ? true : undefined), 300_000);
       }
+      // The agent that came back took the restore's token back, as the one stopped kept it on the node; or, by URLs, the
+      // following of its reads, which the one stopped followed still.
       if (throughSocket) {
-        // The agent that came back took the restore's token back, as the one stopped kept it on the node.
         const again = (await nodeAgents()).get(node) ?? "";
-        assert.match(await kube.logs(NAMESPACE, again, "node-agent"), /the node agent took back the tokens of [1-9]\d* restores reading the snapshots bucket through it/u, again);
+        const tookBack = RESTORE_READS === "presigned"
+          ? /the node agent took back the following of [1-9]\d* restores reading the snapshots bucket by URLs/u
+          : /the node agent took back the tokens of [1-9]\d* restores reading the snapshots bucket through it/u;
+        assert.match(await kube.logs(NAMESPACE, again, "node-agent"), tookBack, again);
       }
       // Saved again, as a sandbox whose background reads failed could be no more.
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
@@ -2721,10 +2792,10 @@ if (inShard("snapshots")) {
     });
 
     /**
-     * A session holding BIG_REPL_MEBIBYTES MiB, released into the bucket, then restored from it on a node whose agent reads its
-     * store slowly from then on, as one far away; its restore reading it still when its node's agent is cut off its store, as a
-     * store goes away, once its snapshot is spent: the session, its REPL's value it checkpointed, its node, and its node agents'
-     * throttles, which the caller undoes.
+     * A session holding BIG_REPL_MEBIBYTES MiB, released into the bucket, then restored from it on a node that reads its store
+     * slowly from then on, as one far away, its agent and its restore's gofer alike; its restore reading it still when its node
+     * is cut off its store, as a store goes away, once its snapshot is spent: the session, its REPL's value it checkpointed,
+     * its node, its agent, and the nodes' throttles, which the caller undoes.
      */
     async function loadingAsItsStoreGoesAway(t: TestContext) {
       const big = await newSession("none");
@@ -2734,7 +2805,7 @@ if (inShard("snapshots")) {
       await untilReleased(big, Date.now(), { savingMs: 480_000 });
       const agents = await nodeAgents();
       for (const pod of agents.values()) await kube.execOk(NAMESPACE, pod, ["rm", "-rf", `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${big}`], { container: "node-agent" });
-      // Each node's agent reading its store slowly from now, as one far away.
+      // Each node reading its store slowly from now, as one far away.
       const throttled = await Promise.all([...agents].map(async ([node, pod]) => ({ node, pod, store: await storeThrottled(pod) })));
       try {
         const { node } = await bindSession(big, 900_000);
@@ -2746,10 +2817,10 @@ if (inShard("snapshots")) {
         assert.deepEqual([whole.live, whole.checkpointed], [`checkpointed by ${big}`, `checkpointed by ${big}`]);
         assert.match(whole.notice ?? "", CAME_BACK_WHOLE);
         // Its snapshot spent, as the gateway spends the one it restored, which it releases the session only after: then its
-        // node's agent cut off its store, the restore reading it still.
+        // node cut off its store, the restore reading it still.
         await until(`the snapshot of ${big} spent`, async () => ((await snapshotOf(big)) === null ? true : undefined), 300_000);
         await cut.store.cut();
-        t.diagnostic(`restored on ${node}, its agent cut off its store ${Date.now() - restoredAt} ms after`);
+        t.diagnostic(`restored on ${node}, which was cut off its store ${Date.now() - restoredAt} ms after`);
         return { big, kept, node, agent: cut.pod, throttled };
       } catch (error) {
         await undoThrottles(throttled);
@@ -2757,46 +2828,48 @@ if (inShard("snapshots")) {
       }
     }
 
-    /** Undoes what storeThrottled did to each node agent's store. */
+    /** Undoes what storeThrottled did to each node's store. */
     async function undoThrottles(throttled: readonly { readonly pod: string; readonly store: { readonly undone: () => Promise<void> } }[]): Promise<void> {
-      for (const { pod, store } of throttled) await store.undone().catch((error: unknown) => console.error(`# could not undo the throttle and cut of ${pod}'s store: ${error instanceof Error ? error.message : String(error)}`));
+      for (const { pod, store } of throttled) await store.undone().catch((error: unknown) => console.error(`# could not undo the throttle and cut of the store of ${pod}'s node: ${error instanceof Error ? error.message : String(error)}`));
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's reads refused, its save failing, its pod gone; it comes back from bayma's checkpoints`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's loading ended, its save failing, its pod gone; it comes back from bayma's checkpoints`, async (t) => {
       // Its node's agent bounding a release's save of a sandbox still loading by timings shorter than an installation may
       // set, for this test alone, rolled out on every node, so that its revocation comes before bayma's hook bounds itself,
       // and its latest so soon that runsc is given no load wait.
       await nodeAgentsWith(LOADING_SAVE_TEST_TIMINGS_VARIABLE, JSON.stringify(LOADING_TEST_TIMINGS));
       try {
-        await revokedAsTheStoreGoesAway(t);
+        await endedAsTheStoreGoesAway(t);
       } finally {
         await nodeAgentsWith(LOADING_SAVE_TEST_TIMINGS_VARIABLE, null);
       }
     });
 
     /** The test above's body, its node agents given LOADING_TEST_TIMINGS. */
-    async function revokedAsTheStoreGoesAway(t: TestContext): Promise<void> {
+    async function endedAsTheStoreGoesAway(t: TestContext): Promise<void> {
       const { big, kept, node, agent, throttled } = await loadingAsItsStoreGoesAway(t);
       try {
         // Released as its caller asks, as alasio does (a sweep's look at whether it idles asks its bayma, which may touch pages
         // that no longer load), its save waiting on pages its restore cannot read, as bayma's hook, which readies the sandbox
         // for it, has the REPL that holds the bytes collect its garbage: no byte served for the stall window once the save has
-        // run its floor, its restore's token revoked, the save failed, and the session released well within what alasio
+        // run its floor, its restore's loading ended (its token revoked, through the proxy; by runsc, by URLs), the save
+        // failed, and the session released well within what alasio
         // waits for a save.
         const askedAt = Date.now();
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const released = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${released} ms after it was asked`);
+        t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
         await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
         const agentLog = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
         // Given no load wait, as its latest left it none.
         assert.ok(agentLog.some((line) => line.includes(`the release save of ${SESSIONS}/${big}, asked `) && line.includes(" has no time left to wait for its pages still loading")), `${node}'s agent gave ${big}'s save a load wait`);
-        const revoked = agentLog.find((line) => line.includes(`revoked the token of the restore of ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
-        assert.ok(revoked, `${node}'s agent revoked no token of ${big}'s restore for a stall`);
-        t.diagnostic(revoked.slice(revoked.indexOf("revoked")));
+        const ended = agentLog.find((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
+        assert.ok(ended, `${node}'s agent did not end ${big}'s restore's loading for a stall`);
+        t.diagnostic(ended.slice(ended.indexOf(LOADING_ENDED)));
         // Its bytes as runsc said them, where it has by then.
-        const [, served, expected] = / while its release's save, running \d+ s, waits, (\d+)(?: of (\d+))? bytes of its pages served: /u.exec(revoked) ?? [];
-        assert.ok(served !== undefined && (expected === undefined || Number(served) < Number(expected)), revoked);
+        const [, served, expected] = / while its release's save, running \d+ s, waits, (\d+)(?: of (\d+))? bytes of its pages (?:served|read): /u.exec(ended) ?? [];
+        assert.ok(served !== undefined && (expected === undefined || Number(served) < Number(expected)), ended);
         // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
         // its hook's, where the hook, whose pages could load no more, failed first.
         const failed = agentLog.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
@@ -2815,7 +2888,7 @@ if (inShard("snapshots")) {
       assert.match(seen.notice ?? "", CAME_BACK_FROM_CHECKPOINT);
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node's agent as its sandbox loads, has a release's save of it still loading deferred once runsc's wait for its pages expires: its pod bound still, its sandbox running on, its restore's token held; its store back, it is released whole`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, has a release's save of it still loading deferred once runsc's wait for its pages expires: its pod bound still, its sandbox running on, its restore's loading not ended; its store back, it is released whole`, async (t) => {
       // Its node's agent giving runsc a load wait shorter than an installation's, for this test alone, rolled out on every node.
       await nodeAgentsWith(LOADING_SAVE_TEST_TIMINGS_VARIABLE, JSON.stringify(DEFERRING_TEST_TIMINGS));
       try {
@@ -2831,11 +2904,12 @@ if (inShard("snapshots")) {
       try {
         // Released as its caller asks, its save waiting on pages its restore cannot read: runsc gives up on them past its load
         // wait, ending bayma's hook where that waits on them, and the sandbox runs on, so the release is refused for now, its
-        // binding kept, well before the agent's watchdog would revoke its restore.
+        // binding kept, well before the agent's watchdog would end its restore's loading.
         const askedAt = Date.now();
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const answered = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${answered} ms after it was asked`);
+        t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
         assert.equal(asked.status, 503, asked.said);
         assert.ok(answered < (DEFERRING_TEST_TIMINGS.loadWaitSeconds + SAVE_HOOK_SECONDS + LOAD_WAIT_WATCHDOG_MARGIN_SECONDS) * 1000, `its release answered ${answered} ms after it was asked`);
         assert.ok(await boundPodOf(big), `${big} is bound to no pod once its save was deferred`);
@@ -2843,7 +2917,7 @@ if (inShard("snapshots")) {
         const deferred = agentLog.find((line) => line.includes(`the save of ${SESSIONS}/${big} is deferred, `));
         assert.ok(deferred, `${node}'s agent deferred no save of ${big}`);
         t.diagnostic(deferred.slice(deferred.indexOf("the save of")));
-        assert.ok(!agentLog.some((line) => line.includes(`revoked the token of the restore of ${SESSIONS}/${big} `)), `${node}'s agent revoked ${big}'s restore`);
+        assert.ok(!agentLog.some((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} `)), `${node}'s agent ended ${big}'s restore's loading`);
       } finally {
         await undoThrottles(throttled);
       }

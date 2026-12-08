@@ -3142,7 +3142,8 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         yield* evict.pipe(Effect.catch((error) => Effect.logWarning(error.message)));
         yield* Effect.sync(() => prepares.add(1, { "alasio.node_agent.prepare.outcome": "prepared", "alasio.node_agent.prepare.source": source, ...(readPath === null ? {} : { "alasio.node_agent.prepare.read_path": readPath }) }));
         yield* Effect.annotateCurrentSpan({ ...(readPath === null ? {} : { "alasio.snapshot.read_path": readPath }), "alasio.snapshot.source": source, "alasio.snapshot.bytes": manifest.bytes, "alasio.snapshot.prepare_ms": preparedMs });
-        yield* Effect.logInfo(`prepared the snapshot ${snapshot} of ${prefixOf(manifest)} from the ${source}: ${manifest.bytes} bytes in ${preparedMs} ms`);
+        const read = readPath === null ? "" : readPath === "presigned" ? ", read by URLs straight from the store" : ", read through the node agent's proxy";
+        yield* Effect.logInfo(`prepared the snapshot ${snapshot} of ${prefixOf(manifest)} from the ${source}${read}: ${manifest.bytes} bytes in ${preparedMs} ms`);
         return { manifest, imagePath, source };
       }).pipe(
         // Failed, it is read by no restore: what it would have read the bucket by is done with, its token revoked or its

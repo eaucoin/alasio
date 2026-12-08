@@ -25,9 +25,8 @@
  * reaches another node's pods, a Service's ClusterIP among them; the bridge's (cni0) the second,
  * from which it reaches its own. Under another CNI, whose host-side addresses are others, a
  * restore by URLs reaches the store on no node but the store's own, as the store's pods refuse
- * the rest: so the node agents' restores by URLs are not the default (sessions.snapshots
- * restoreReads), and not to be made it before a test of two nodes, on a release that reads by
- * URLs, has shown a restore read the store across nodes.
+ * the rest: an installation on one has its restores read through the node agents
+ * (sessions.snapshots.restoreReads `proxy`).
  */
 import { isIPv6 } from "node:net";
 

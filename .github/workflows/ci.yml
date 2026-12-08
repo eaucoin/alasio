@@ -16,6 +16,12 @@ on:
         description: "Release the upgrade shard upgrades from, as 10.0.29 (npm's latest if empty)"
         type: string
         default: ""
+      # How the end-to-end runs' restores read the snapshots bucket: the installation's default,
+      # presigned, unless said, but for the job of the snapshots shard that reads through the proxy.
+      restore-reads:
+        description: "How restores read the snapshots bucket, proxy or presigned (the installation's default if empty)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -92,9 +98,14 @@ jobs:
   # how alasio is scaled, sized and drained, sessions' whole-sandbox snapshots, conversations'
   # harnesses in pools of their own, and, on the
   # host target alone, as the box's, alasio upgraded from the release before
-  # (test/e2e/harness.ts). All of them, or those the run's shards input names, each word of
-  # it a shard on every cluster, target/shard on its target's, or target/agents/shard on
-  # one; a word that names none fails the run before any starts.
+  # (test/e2e/harness.ts). The snapshots shard runs once more in Docker, on one node and on two,
+  # its restores reading the bucket through the node agents' proxy, as an operator may have
+  # them, rather than by URLs straight from the store, as they do unless said:
+  # docker/0/snapshots/proxy and docker/2/snapshots/proxy.
+  # All of them, or those the run's shards input names, each word of it a shard on every
+  # cluster, target/shard on its target's, target/agents/shard on one, or that and how its
+  # restores read, so that a word names the proxy's job with the rest of its shard's; a word
+  # that names none fails the run before any starts.
   shards:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -110,13 +121,15 @@ jobs:
           matrix=$(jq --null-input --raw-output --arg shards "$SHARDS" '
             def name($parts):
               if $parts == 1 then [.shard] elif $parts == 2 then [.target, .shard]
-              else [.target, (.agents | tostring), .shard] end;
+              elif $parts == 3 then [.target, (.agents | tostring), .shard]
+              else [.target, (.agents | tostring), .shard, .reads] end;
             def named($word): ($word | split("/")) as $parts | name($parts | length) == $parts;
             [({target: "docker", agents: (0, 2)}, {target: "host", agents: 0}) as $cluster
               | ("sessions", "workspaces", "neon", "telemetry", "branches", "scaling", "snapshots", "upgrade", "agents", "wake") as $shard
               | $cluster + {shard: $shard}
               | select(.shard != "upgrade" or .target == "host")
               | if .target == "host" and .shard == "sessions" then . + {firewall: "ufw"} else . end]
+            + [{target: "docker", agents: (0, 2), shard: "snapshots", reads: "proxy"}]
             | . as $jobs
             | [$shards | splits("[\\s,]+") | select(. != "")] as $words
             | [$words[] | select(. as $word | $jobs | any(named($word)) | not)] as $unnamed
@@ -196,6 +209,7 @@ jobs:
           ALASIO_E2E_SHARD: ${{ matrix.shard }}
           ALASIO_E2E_REGISTRY: ${{ needs.images.outputs.registry }}
           ALASIO_E2E_PREVIOUS: ${{ needs.images.outputs.previous }}
+          ALASIO_E2E_RESTORE_READS: ${{ matrix.reads || inputs.restore-reads }}
       - name: ufw's rules are as they were before alasio
         if: matrix.firewall == 'ufw'
         run: |

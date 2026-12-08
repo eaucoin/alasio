@@ -3106,10 +3106,15 @@ test("a restore from the bucket under a release that reads it by URLs is given, 
       const told = [JSON.stringify(prepared), ...logged, ...ended().slice(since).flatMap((span) => [span.name, JSON.stringify(span.attributes), ...span.events.map((event) => JSON.stringify(event))])].join("\n");
       for (const secret of [CREDENTIALS.secretAccessKey, ...signatures]) assert.ok(!told.includes(secret), `logged or traced ${secret}`);
       assert.equal(endedSpan("alasio.node_agent.prepare").attributes["alasio.snapshot.read_path"], "presigned");
+      // And its log says how it reads.
+      assert.ok(logged.some((line) => new RegExp(`^prepared the snapshot ${prepared.manifest.snapshot} of main/fs-abc from the bucket, read by URLs straight from the store: \\d+ bytes in \\d+ ms$`, "u").test(line)), logged.join("\n"));
 
       // Under a release before the first that reads by URLs: through the proxy, by a token of its own.
       const before = yield* node("node-4", { restoresByUrlSince: "20260921.0-eaucoin.9" });
-      const proxied = yield* preparing(before.agent, workspace);
+      const { logged: loggedProxied, exit: proxiedExit } = yield* logging(preparing(before.agent, workspace));
+      assert.ok(Exit.isSuccess(proxiedExit));
+      const proxied = proxiedExit.value;
+      assert.ok(loggedProxied.some((line) => line.startsWith(`prepared the snapshot ${proxied.manifest.snapshot} of main/fs-abc from the bucket, read through the node agent's proxy: `)), loggedProxied.join("\n"));
       assert.equal(proxied.source, "bucket");
       const viaProxy = goferOptionsOf(proxied.imagePath).options;
       assert.equal(viaProxy["endpoint"], before.storeProxy.endpoint);
