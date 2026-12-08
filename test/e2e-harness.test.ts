@@ -3,7 +3,7 @@
  * and where it makes its cluster, as CI's end-to-end jobs select each; the lines of a node's
  * logs its failure dump keeps as errors; the configuration the
  * upgrade shard upgrades with; how each shard's installations scale alasio, and how the upgrade
- * shard wakes the release before's; and the Telegram
+ * shard wakes the release before's, and says whether it did; and the Telegram
  * stand-in's reading of what is sent it as a form, as Grafana sends its alerts; and the credentials
  * a failed command's error hides.
  */
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { alasioScaleOf, alasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
+import { alasioScaleOf, alasioWaking, describeAlasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
 import { overlaid } from "./e2e/release-config.ts";
 import { createTelegramStub } from "./e2e/telegram-stub.ts";
 
@@ -98,6 +98,21 @@ test("the release before's alasio is woken where KEDA has put it to sleep, and w
   // Woken, its pod starting.
   assert.equal(alasioWaking({ seenActive: true, replicas: 1, running: false }), "wait");
   assert.equal(alasioWaking({ seenActive: true, replicas: 1, running: true }), "awake");
+});
+
+test("the upgrade shard says, every run, whether the release before's alasio was asleep and whether it woke it, so a run shows whether that path ran", () => {
+  assert.equal(
+    describeAlasioWaking({ replicas: 0, seenActive: false, wokenInMs: 41_250, waitedMs: 52_000 }),
+    "the release before's alasio was asleep (0 replicas): woke it through /service in 41250 ms",
+  );
+  assert.equal(
+    describeAlasioWaking({ replicas: 1, seenActive: true, wokenInMs: null, waitedMs: 120 }),
+    "the release before's alasio was awake (1 replica): no wake needed, running within 120 ms",
+  );
+  assert.equal(
+    describeAlasioWaking({ replicas: 1, seenActive: false, wokenInMs: 30_000, waitedMs: 45_000 }),
+    "the release before's alasio was awake (1 replica), KEDA not yet having seen it active: woke it through /service in 30000 ms",
+  );
 });
 
 test("ALASIO_E2E_TARGET makes the cluster in Docker unless it names the host, and refuses another", () => {

@@ -84,6 +84,7 @@ import {
   boundPodOf,
   CLUSTER,
   cutOver,
+  describeAlasioWaking,
   gatewayCall,
   inCutOverRecord,
   dumpClusterState,
@@ -250,21 +251,27 @@ if (inShard("upgrade")) {
       tg = operator(telegram.base);
       await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
       // The release before's alasio running for its seeds and the cut-overs, which reach its pod, KEDA having seen it active.
-      let woken = false;
+      const began = Date.now();
+      let found: { readonly replicas: number; readonly seenActive: boolean } | undefined;
+      let wokenAt: number | null = null;
       await until("KEDA to have seen the release before's alasio active, and a pod of it running", async () => {
         const scaled = await kube.get<ScaledObject>(ref("ScaledObject", RELEASE, NAMESPACE));
         const replicas = (await kube.get<V1Deployment>(ref("Deployment", RELEASE, NAMESPACE)))?.spec?.replicas ?? 0;
         const running = await kube.runningPod(NAMESPACE, RELEASE).then(() => true, () => false);
-        const next = alasioWaking({ seenActive: scaled === null || scaled.status?.lastActiveTime !== undefined, replicas, running });
-        if (next === "wake" && !woken) {
+        const seenActive = scaled === null || scaled.status?.lastActiveTime !== undefined;
+        found ??= { replicas, seenActive };
+        const next = alasioWaking({ seenActive, replicas, running });
+        if (next === "wake" && wokenAt === null) {
           // As the operator wakes it: an update KEDA sees waiting, which alasio answers with its panel once it runs.
           await tg.say("/service");
-          woken = true;
+          wokenAt = Date.now();
         }
         return next === "awake" ? true : undefined;
       }, 600_000);
       // Its panel answered, so no wait of a seed's takes it for an answer of its own.
-      if (woken) await tg.waitFor((call) => /^Service$/mu.test(call.payload.text ?? ""));
+      if (wokenAt !== null) await tg.waitFor((call) => /^Service$/mu.test(call.payload.text ?? ""));
+      // Said every run, so each shows whether the path that wakes it ran.
+      console.log(describeAlasioWaking({ ...(found ?? { replicas: 0, seenActive: false }), wokenInMs: wokenAt === null ? null : Date.now() - wokenAt, waitedMs: Date.now() - began }));
     });
 
     after(() => {

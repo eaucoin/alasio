@@ -745,6 +745,19 @@ export function alasioWaking({ seenActive, replicas, running }: { readonly seenA
 }
 
 /**
+ * What the upgrade shard says, every run, of the release before's alasio as it first found it,
+ * its `replicas` and whether KEDA had `seenActive` it, and of what it did (alasioWaking): woke it
+ * through /service, `wokenInMs` from the message to its panel's answer, or needed not, waiting
+ * `waitedMs` for KEDA to see it active and a pod of it to run; so a run shows whether the path
+ * that wakes it ran, failing or not. Pure, for tests.
+ */
+export function describeAlasioWaking({ replicas, seenActive, wokenInMs, waitedMs }: { readonly replicas: number; readonly seenActive: boolean; readonly wokenInMs: number | null; readonly waitedMs: number }): string {
+  const found = replicas === 0 ? "asleep (0 replicas)" : `awake (${replicas} replica${replicas === 1 ? "" : "s"})${seenActive ? "" : ", KEDA not yet having seen it active"}`;
+  const did = wokenInMs === null ? `no wake needed, running within ${waitedMs} ms` : `woke it through /service in ${wokenInMs} ms`;
+  return `the release before's alasio was ${found}: ${did}`;
+}
+
+/**
  * The install configuration the run starts alasio with: its images, pulled from where they
  * were pushed, alasio's with the stand-in for Codex, the stand-ins, small volumes, and
  * requests small enough that the whole of it schedules on a CI runner's two CPUs. Of the
