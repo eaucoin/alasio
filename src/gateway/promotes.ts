@@ -281,11 +281,21 @@ export const makePromotes = Effect.fnUntraced(function*(
         const read = readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
         let lease = yield* read;
         // A release through, its pod's end and its Lease's under way, waited for, as a turn's bind waits for it, for
-        // releaseWaitMs at most, then restored from the snapshot it saved; one whose save runs, or past that, refused.
+        // releaseWaitMs at most, then restored from the snapshot it saved; one whose save runs, or past that, refused. Its slot
+        // of the restores under way given back while it waits, so a waiting promote holds none, nor asks room of a node for
+        // another's, and taken again after, as one asked then would take it.
         const ending = (now: BindingLease | null) => now?.metadata?.annotations?.[RELEASED_ANNOTATION] !== undefined && now.metadata.annotations[RELEASING_ANNOTATION] !== undefined;
-        for (const until = (yield* Clock.currentTimeMillis) + releaseWaitMs; ending(lease) && (yield* Clock.currentTimeMillis) < until;) {
-          yield* Effect.sleep(BIND_POLL_MS);
-          lease = yield* read;
+        if (ending(lease)) {
+          yield* restored;
+          for (const until = (yield* Clock.currentTimeMillis) + releaseWaitMs; ending(lease) && (yield* Clock.currentTimeMillis) < until;) {
+            yield* Effect.sleep(BIND_POLL_MS);
+            lease = yield* read;
+          }
+          if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] === undefined) {
+            if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* refusedFor(environment, chat, "refused-restores", `${restoring} promotes' restores are under way`);
+            restoring += 1;
+            restoringNow = true;
+          }
         }
         if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) {
           return yield* refusedFor(environment, chat, "refused-releasing", `${key} is being released${ending(lease) ? `, its release through but not ended within ${releaseWaitMs / 1000} s` : ", its save under way"}`);

@@ -535,6 +535,29 @@ test("a promote that comes as a release of its session is through, its pod's end
   assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing": 1 });
 });
 
+test("a promote waiting for a release of its session to end holds none of the restores under way: with two waiting, another session's promote restores at once", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes } = await promotesOf({ releaseWaitMs: 8_000 });
+  /** Its session bound, then released, what comes after its save held up until the gate it returns opens. */
+  const releasedEnding = async (volumeId: string) => {
+    const key = sessionKey(volumeId);
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(env.pool, key, placement));
+    const ending = gate();
+    assert.equal(await Effect.runPromise(binder.release(env.pool, key, { after: () => Deferred.await(ending) }, bound.pod)), "released");
+    return ending;
+  };
+  const endings = [await releasedEnding("fs-ending-one"), await releasedEnding("fs-ending-two")];
+  for (const [chat, volumeId] of [["7301", "fs-ending-one"], ["7302", "fs-ending-two"], ["7303", "fs-restored-now"]] as const) await hinted(promotes, env, chat, volumeId);
+  const waiting = [promoting(promotes, env, "7301"), promoting(promotes, env, "7302")];
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  // Two promotes waiting, nothing restored for them: a third session's promote restores at once, refused nothing.
+  const third = promoting(promotes, env, "7303");
+  await leaseOnce(env.pool, sessionKey("fs-restored-now"), (holder) => Boolean(holder), "the third promote, two waiting, restored nothing");
+  assert.deepEqual(restores.made.filter((key) => key === sessionKey("fs-restored-now")), [sessionKey("fs-restored-now")]);
+  for (const ending of endings) Effect.runSync(Deferred.succeed(ending, undefined));
+  await Effect.runPromise(Effect.forEach([...waiting, third], Fiber.interrupt, { discard: true }));
+});
+
 test("a promote refused as its session's own promote runs, or holds it for its turn, is said in the log once for each chat while it does, and counted each time; one of a session with nothing to restore says so", { timeout: TEST_MS }, async () => {
   const { env, restores, promotes } = await promotesOf();
   const logged: string[] = [];
