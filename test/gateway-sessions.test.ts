@@ -548,12 +548,18 @@ test("an idle session not saved as it idled, or of a gateway that freezes none, 
   }
 });
 
-test("a gateway that freezes none, of an installation that froze sessions before, thaws one its Lease says is frozen before it saves it to release it, as its node's agent resumes it, and its next bind marks it running; a running one's release thaws nothing", async () => {
-  const env = await environment(3, { gvisor: true });
+test("a gateway that freezes none, of an installation that froze sessions before, thaws one its Lease says is frozen before it saves it to release it, or before its sandbox syncs its files for a fork of it, as its node's agent resumes it, and its next bind marks it running; a running one's release thaws nothing", async () => {
+  const env = await environment(4, { gvisor: true });
   const stand = await bayma();
   const recorded = agents();
   try {
-    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0 }, recorded.agents);
+    // A fork's sync of a bound sandbox, and its clone, as its node's agent runs them.
+    const forking: NodeAgents = {
+      ...recorded.agents,
+      sync: (node, request) => Effect.sync(() => void recorded.asked.push(`sync ${node} ${request.namespace}/${request.pod}`)),
+      cloneWorkspace: (from, to) => Effect.sync(() => void recorded.asked.push(`clone ${from.environment}/${from.workspace} into ${to.environment}/${to.workspace}`)),
+    };
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0 }, forking);
     stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
     const bindOf = async (workspace: string) => {
       const key = sessionKey(workspace);
@@ -580,6 +586,15 @@ test("a gateway that freezes none, of an installation that froze sessions before
     await Effect.runPromise(binder.bind(again.placement.pool, again.key, again.placement));
     assert.deepEqual(recorded.asked, [`thaw node-a ${env.namespace}/${again.bound.pod}`, `thaw node-a ${env.namespace}/${again.bound.pod}`]);
     assert.equal((await run(readLease(env.none, again.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
+    // Forked while its Lease says frozen still: thawed before its sandbox syncs its files, its Lease marked running.
+    const forked = await bindOf("fs-forked-frozen");
+    assert.ok(await run(markTier((await run(readLease(env.none, forked.key)))!, "T1")));
+    recorded.asked.splice(0);
+    const claims = { key: forked.key, expires: Date.now() + 60_000, options: { environment: env.name, mode: "none" } };
+    const answered = await Effect.runPromise(sessions.operate(claims, { method: "POST", path: "/workspace/forks", query: new URLSearchParams(), body: Buffer.from(JSON.stringify({ environment: env.name, workspace: "fs-fork-of-frozen" })) }));
+    assert.deepEqual(answered, { status: 204 });
+    assert.deepEqual(recorded.asked.filter((each) => /^(thaw|sync) /u.test(each)), [`thaw node-a ${env.namespace}/${forked.bound.pod}`, `sync node-a ${env.namespace}/${forked.bound.pod}`]);
+    assert.equal((await run(readLease(env.none, forked.key)))?.metadata?.annotations?.[TIER_ANNOTATION], "T0");
   } finally {
     stand.close();
   }

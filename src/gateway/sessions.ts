@@ -1139,7 +1139,7 @@ export const makeSessions = Effect.fnUntraced(function*(
    * Has the sandbox of each pod bound to `key` in `namespace` write what it holds of its files
    * through to its node's mount (../node-agent/workspaces.ts sync), as a fork of its workspace,
    * bound, is cloned from what the mount has; a pod whose bayma runs not yet holds none. One
-   * frozen, where the gateway freezes sessions, is thawed first, its Lease marked running, as its
+   * frozen, as its Lease says, is thawed first, whether or not the gateway freezes sessions now, its Lease marked running, as its
    * sync runs in it: a fork never waits on a paused sandbox, and one whose thaw fails is refused.
    */
   const syncBound = (namespace: string, key: string) =>
@@ -1151,17 +1151,22 @@ export const makeSessions = Effect.fnUntraced(function*(
           const containerId = bayma?.containerID?.replace(/^[a-z]+:\/\//u, "");
           const [node, name] = [pod.spec?.nodeName, pod.metadata?.name];
           if (!node || !name || !containerId) return;
-          if (freeze) yield* thawedForFork({ name: poolNames.none, namespace }, key, node, name, freeze);
+          yield* thawedForFork({ name: poolNames.none, namespace }, key, node, name);
           yield* agents.sync(node, { namespace, pod: name, containerId });
         }), { discard: true });
     });
 
-  /** Thaws the pod `name` on `node` of `key`'s binding in `pool`, where its Lease says it is frozen, as a fork syncs it: then marks its Lease running. */
-  const thawedForFork = (pool: Pool, key: string, node: string, name: string, { freezes: gate }: SessionsFreeze): Effect.Effect<void, NodeAgentError | KubeApiError> =>
+  /**
+   * Thaws the pod `name` on `node` of `key`'s binding in `pool`, where its Lease says it is frozen, as a fork syncs it: then marks
+   * its Lease running. Whether or not the gateway freezes sessions, as one that freezes none since leaves a Lease saying frozen
+   * where its agent resumes the sandbox, or is about to, as `thawed` does for a release.
+   */
+  const thawedForFork = (pool: Pool, key: string, node: string, name: string): Effect.Effect<void, NodeAgentError | KubeApiError> =>
     Effect.gen(function*() {
       const lease = yield* Effect.provideService(readLease(pool, key), KubeClient, kube);
       if (!lease || !frozen(lease) || lease.spec?.holderIdentity !== name) return;
-      yield* gate.thawing(pool, key, agents.thaw(node, pool.namespace, name).pipe(Effect.tap(() => Effect.sync(() => freezes.add(1, { "alasio.gateway.freeze.action": "thawed" })))));
+      const thawing = agents.thaw(node, pool.namespace, name).pipe(Effect.tap(() => Effect.sync(() => freezes.add(1, { "alasio.gateway.freeze.action": "thawed" }))));
+      yield* freeze ? freeze.freezes.thawing(pool, key, thawing) : thawing;
       yield* Effect.provideService(markTier(lease, "T0"), KubeClient, kube);
       yield* Effect.logInfo(`thawed ${key}'s pod ${name}, frozen, as a fork of it syncs it`);
     });
