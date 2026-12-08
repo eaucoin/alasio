@@ -193,16 +193,28 @@ describe("a promote", () => {
   const failures: string[] = [];
   let gatewayUrl = "";
   let promotes = true;
+  /** Whether the log takes what the intake writes. */
+  let logged = true;
+  /** The promotes the intake asked, as it asks them, before it answers: each environment and chat. */
+  const promoted: string[] = [];
   let base = "";
-  const intake = createServer((incoming, outgoing) =>
+  const intake = createServer((incoming, outgoing) => {
+    const promote = promoteBy(gatewayUrl, () => "promote-token", (why) => failures.push(why));
     void intakeHandler({
       routes: () => new Map([[PATH, route]]),
-      produce: async () => {},
+      produce: async () => {
+        if (!logged) throw new Error("the log is down");
+      },
       allow: () => true,
       counted: () => {},
-      promote: promotes ? promoteBy(gatewayUrl, () => "promote-token", (why) => failures.push(why)) : undefined,
-    })(incoming, outgoing)
-  );
+      promote: promotes
+        ? (environment, chat) => {
+          promoted.push(`${environment}/${chat}`);
+          promote(environment, chat);
+        }
+        : undefined,
+    })(incoming, outgoing);
+  });
 
   before(async () => {
     await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
@@ -218,39 +230,57 @@ describe("a promote", () => {
   });
 
   const send = (update: unknown) => fetch(`${base}${PATH}`, { method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": SECRET }, body: JSON.stringify(update) });
-  /** What the gateway was asked once `ms` have passed. */
-  const askedAfter = async (ms: number) => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-    return asked.splice(0);
+  /** Once `done` holds, as it is looked at every few milliseconds, within `ms`; fails, saying `what`, where it does not. */
+  const until = async (done: () => boolean, what: string, ms = 5_000) => {
+    for (const deadline = Date.now() + ms; !done(); await new Promise((resolve) => setTimeout(resolve, 10))) assert.ok(Date.now() < deadline, what);
   };
+  /** What the intake promoted of the requests it answered since the last look: asked, as it is, before it answers each. */
+  const promotedSince = () => promoted.splice(0);
 
   test("an admitted update, written, has its chat's session promoted once, with the intake's token", async () => {
     delayMs = 0;
+    asked.length = 0;
     assert.equal((await send(message(1001, 1001))).status, 200);
-    assert.deepEqual(await askedAfter(200), [{ authorization: "Bearer promote-token", body: JSON.stringify({ environment: "main", chat: "1001" }) }]);
+    assert.deepEqual(promotedSince(), ["main/1001"]);
+    await until(() => asked.length > 0, "the gateway was asked no promote");
+    assert.deepEqual(asked.splice(0), [{ authorization: "Bearer promote-token", body: JSON.stringify({ environment: "main", chat: "1001" }) }]);
   });
 
   test("an update `admitted` drops promotes nothing, nor does any where the intake promotes none", async () => {
     delayMs = 0;
+    promotedSince();
     for (const update of [message(1002, 1002), message(1001, -5, "group")]) assert.equal((await send(update)).status, 200);
-    assert.deepEqual(await askedAfter(200), []);
+    assert.deepEqual(promotedSince(), []);
     promotes = false;
     try {
       assert.equal((await send(message(1001, 1001))).status, 200);
-      assert.deepEqual(await askedAfter(200), []);
+      assert.deepEqual(promotedSince(), []);
     } finally {
       promotes = true;
+    }
+  });
+
+  test("an update the log does not take, answered 503 for Telegram to send again, promotes nothing", async () => {
+    promotedSince();
+    logged = false;
+    try {
+      assert.equal((await send(message(1001, 1001))).status, 503);
+      assert.deepEqual(promotedSince(), []);
+    } finally {
+      logged = true;
     }
   });
 
   test("a gateway slow to answer, or that never does, delays the intake's answer in nothing, its promote given up after its time and said", async () => {
     delayMs = Number.POSITIVE_INFINITY;
     failures.length = 0;
+    asked.length = 0;
     const started = Date.now();
     assert.equal((await send(message(1001, 1001))).status, 200);
     assert.ok(Date.now() - started < PROMOTE_TIMEOUT_MS / 2, `the intake answered after ${Date.now() - started} ms`);
-    assert.equal((await askedAfter(PROMOTE_TIMEOUT_MS + 300)).length, 1);
-    assert.equal(failures.length, 1);
+    await until(() => failures.length > 0, "the promote the gateway never answered was not given up", PROMOTE_TIMEOUT_MS + 2_000);
+    assert.ok(Date.now() - started >= PROMOTE_TIMEOUT_MS - 50, `the promote was given up after ${Date.now() - started} ms`);
+    assert.deepEqual([asked.length, failures.length], [1, 1]);
   });
 });
 
