@@ -152,7 +152,7 @@ const forking = <A, E>(effect: Effect.Effect<A, E>): Fiber.Fiber<A, E> => {
 };
 
 /** The promotes of a fresh environment, held `holdMs`, its restores stood in for, its node's memory as `memory` says, and the binder they bind on. */
-async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } = {}) {
+async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB }, releaseWaitMs = undefined as number | undefined } = {}) {
   const env = await environment();
   const restores: Restores = { made: [], onlyOn: [], promotePlaces: [], heldTurns: [], unready: false, released: [], thawed: [], gate: null, snapshotted: true, save: null };
   /** The namespaces whose pods hold the node's room, as the gateway reads them: the environment's, and those a test adds. */
@@ -163,7 +163,7 @@ async function promotesOf({ holdMs = 60_000, memory = { available: 8 * GIB } } =
     const scope = yield* Scope.make();
     scopes.push(scope);
     const sessions = sessionsOf(env, restores, binder);
-    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs, inputs, roomNamespaces: Effect.sync(() => [...roomIn]) }).pipe(Scope.provide(scope));
+    const promotes = yield* makePromotes({ environments: found(env), sessions, binder, agents: agentsWith(memory), token: promoteToken(CALLER_KEY), requestBytes: () => SANDBOX_REQUEST, holdMs, ...(releaseWaitMs === undefined ? {} : { releaseWaitMs }), inputs, roomNamespaces: Effect.sync(() => [...roomIn]) }).pipe(Scope.provide(scope));
     return { binder, sessions, promotes, scope };
   }), Layer.provideMerge(Binder.layer({ waitMs: 10_000 }), Layer.fresh(KubeClient.layer))));
   return { env, restores, memory, inputs, roomIn, ...made };
@@ -498,6 +498,86 @@ test("a promote racing a release of its session is refused, never restoring it w
   await leaseOnce(env.pool, key, (holder) => Boolean(holder), "the promote after the release bound nothing");
   assert.equal(restores.made.length, 2);
   await Effect.runPromise(Fiber.interrupt(promoted));
+});
+
+test("a promote that comes as a release of its session is through, its pod's end and its Lease's under way, waits for them, then restores it from what the release saved; one whose release does not end within its wait is refused, saying so", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes } = await promotesOf({ releaseWaitMs: 3_000 });
+  const key = sessionKey("fs-ending");
+  await hinted(promotes, env, "7101", "fs-ending");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  /** Its release through, saved, what comes after it held up until `ending` opens, as its pod's end and its agent's detach are. */
+  const released = async () => {
+    const bound = await Effect.runPromise(binder.bind(env.pool, key, placement));
+    const ending = gate();
+    assert.equal(await Effect.runPromise(binder.release(env.pool, key, { after: () => Deferred.await(ending) }, bound.pod)), "released");
+    return { bound, ending };
+  };
+  const first = await released();
+  assert.equal(restores.made.length, 1);
+  const counted = await added(PROMOTES, async () => {
+    const promoted = promoting(promotes, env, "7101");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // Waiting, nothing restored while the release ends.
+    assert.equal(restores.made.length, 1);
+    Effect.runSync(Deferred.succeed(first.ending, undefined));
+    const lease = await leaseOnce(env.pool, key, (holder) => Boolean(holder) && holder !== first.bound.pod, "the promote waiting out the release's end restored nothing");
+    assert.equal(restores.made.length, 2);
+    assert.notEqual(lease?.spec?.holderIdentity, first.bound.pod);
+    await Effect.runPromise(Fiber.interrupt(promoted));
+    // Released again, its end held up past the promote's wait: refused, as one whose save runs is.
+    const bound = (await run(readLease(env.pool, key)))?.spec?.holderIdentity ?? "";
+    const again = gate();
+    assert.equal(await Effect.runPromise(binder.release(env.pool, key, { after: () => Deferred.await(again) }, bound)), "released");
+    assert.equal(await outcome(promotes, env, "7101"), "refused-releasing");
+    assert.equal(restores.made.length, 2);
+    Effect.runSync(Deferred.succeed(again, undefined));
+  });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing": 1 });
+});
+
+test("a promote waiting for a release of its session to end holds none of the restores under way: with two waiting, another session's promote restores at once", { timeout: TEST_MS }, async () => {
+  const { env, restores, binder, sessions, promotes } = await promotesOf({ releaseWaitMs: 8_000 });
+  /** Its session bound, then released, what comes after its save held up until the gate it returns opens. */
+  const releasedEnding = async (volumeId: string) => {
+    const key = sessionKey(volumeId);
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(env.pool, key, placement));
+    const ending = gate();
+    assert.equal(await Effect.runPromise(binder.release(env.pool, key, { after: () => Deferred.await(ending) }, bound.pod)), "released");
+    return ending;
+  };
+  const endings = [await releasedEnding("fs-ending-one"), await releasedEnding("fs-ending-two")];
+  for (const [chat, volumeId] of [["7301", "fs-ending-one"], ["7302", "fs-ending-two"], ["7303", "fs-restored-now"]] as const) await hinted(promotes, env, chat, volumeId);
+  const waiting = [promoting(promotes, env, "7301"), promoting(promotes, env, "7302")];
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  // Two promotes waiting, nothing restored for them: a third session's promote restores at once, refused nothing.
+  const third = promoting(promotes, env, "7303");
+  await leaseOnce(env.pool, sessionKey("fs-restored-now"), (holder) => Boolean(holder), "the third promote, two waiting, restored nothing");
+  assert.deepEqual(restores.made.filter((key) => key === sessionKey("fs-restored-now")), [sessionKey("fs-restored-now")]);
+  for (const ending of endings) Effect.runSync(Deferred.succeed(ending, undefined));
+  await Effect.runPromise(Effect.forEach([...waiting, third], Fiber.interrupt, { discard: true }));
+});
+
+test("a promote refused as its session's own promote runs, or holds it for its turn, is said in the log once for each chat while it does, and counted each time; one of a session with nothing to restore says so", { timeout: TEST_MS }, async () => {
+  const { env, restores, promotes } = await promotesOf();
+  const logged: string[] = [];
+  const said = (chat: string) =>
+    Effect.runPromise(promotes.promoted(env.name, chat).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(Arr.ensure(message).join(" ")))]))));
+  await hinted(promotes, env, "7201", "fs-held");
+  await hinted(promotes, env, "7202", "fs-held");
+  const counted = await added(PROMOTES, async () => {
+    const held = promoting(promotes, env, "7201");
+    await leaseOnce(env.pool, sessionKey("fs-held"), (holder) => Boolean(holder), "the promote bound nothing");
+    for (const chat of ["7201", "7201", "7201", "7202", "7202"]) assert.equal(await said(chat), "refused-session");
+    await Effect.runPromise(Fiber.interrupt(held));
+    restores.snapshotted = false;
+    await hinted(promotes, env, "7203", "fs-unsaved");
+    assert.equal(await said("7203"), "unrestorable");
+  });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session": 5, "alasio.gateway.promote.outcome=unrestorable": 1 });
+  const refusals = (chat: string) => logged.filter((line) => line.startsWith(`the promote of chat ${chat} of ${env.name}: refused-session, `)).length;
+  assert.deepEqual([refusals("7201"), refusals("7202")], [1, 1], logged.join("\n"));
+  assert.ok(logged.some((line) => line === `the promote of chat 7203 of ${env.name}: unrestorable, ${sessionKey("fs-unsaved")} has no snapshot to restore`), logged.join("\n"));
 });
 
 test("a promote of a session bound and frozen thaws it, as a bind of it does, its binding left as it is and nothing restored; one bound and running is refused", { timeout: TEST_MS }, async () => {

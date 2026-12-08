@@ -1945,13 +1945,15 @@ const GATEWAY_MCP = `http://${GATEWAY}.${NAMESPACE}.svc.cluster.local:${GATEWAY_
 
 /**
  * Waits until the sandbox gateway has released the session, last used at `since`: no pod
- * bound to it, nor one bound to it ending. How long after `since` it was.
+ * bound to it, nor one bound to it ending, and its Lease let go, as the release's end, its
+ * agent's detach among it, lets it go last. How long after `since` it was.
  */
 async function untilReleased(volumeId: string, since: number, { savingMs = 180_000 } = {}): Promise<number> {
   // releaseAfter, and a look at the bound pods every few seconds, then the save, of `savingMs` at most.
   const within = (RELEASE_AFTER_SECONDS + 15) * 1000 + savingMs;
+  const key = sessionKey(volumeId);
   await until(`the release of the session ${volumeId}`, async () =>
-    (await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: `${BINDING_LABEL}=${keyHash(sessionKey(volumeId))}` })).length === 0 ? true : undefined, within);
+    (await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: `${BINDING_LABEL}=${keyHash(key)}` })).length === 0 && (await kube.get(ref("Lease", leaseName(key), SESSIONS))) === null ? true : undefined, within);
   return Date.now() - since;
 }
 

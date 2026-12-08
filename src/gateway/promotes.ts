@@ -63,8 +63,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { V1Node } from "@kubernetes/client-node";
 import { Cause, Clock, Effect, Schema, type Scope } from "effect";
 
-import { type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
-import { activeAt, BINDING_TIMEOUT_MS, frozen, markPromoted, readLease, RELEASING_ANNOTATION, stale, touchLease } from "../binder/bindings.ts";
+import { BIND_POLL_MS, type Binder, BindStepFailed, type MakePod } from "../binder/binder.ts";
+import { activeAt, BINDING_TIMEOUT_MS, type BindingLease, frozen, markPromoted, readLease, RELEASED_ANNOTATION, RELEASING_ANNOTATION, stale, touchLease } from "../binder/bindings.ts";
 import type { Pool } from "../binder/names.ts";
 import type { Answer, Operation } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
@@ -95,6 +95,13 @@ export const HINTS_KEPT = 10_000;
  * its session comes after.
  */
 export const PROMOTE_HOLD_MS = 120_000;
+
+/**
+ * How long a promote waits for a release of its session that is through, what comes after its save under way (its pod's end,
+ * its agent's detach, then its Lease let go), before it restores it, as a turn's own bind would wait for it: one past it is
+ * refused, as one whose save runs is at once.
+ */
+export const PROMOTE_RELEASE_WAIT_MS = 10_000;
 
 /** How many promotes of one session run at once: one, a promote's restore and hold its own until it comes out. */
 export const PROMOTES_PER_SESSION = 1;
@@ -155,6 +162,8 @@ export interface PromotesOptions {
   readonly otherPodsReserveBytes?: number | undefined;
   /** How long a promoted session is held: PROMOTE_HOLD_MS unless a test says. */
   readonly holdMs?: number;
+  /** How long a promote waits for a release of its session that is through: PROMOTE_RELEASE_WAIT_MS unless a test says. */
+  readonly releaseWaitMs?: number;
   /** What the tier policy reads of each session, which its conversation's gaps and its promotes' outcomes are told (./tiers.ts): none told unless given. */
   readonly inputs?: TierInputs | undefined;
 }
@@ -171,7 +180,7 @@ export interface Promotes {
 
 /** The gateway's promotes, as the module says, what they run in the background running while the scope lasts. */
 export const makePromotes = Effect.fnUntraced(function*(
-  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, inputs, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES }: PromotesOptions,
+  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, releaseWaitMs = PROMOTE_RELEASE_WAIT_MS, inputs, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES }: PromotesOptions,
 ): Effect.fn.Return<Promotes, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
@@ -179,6 +188,11 @@ export const makePromotes = Effect.fnUntraced(function*(
   const hints = new Map<string, Hint>();
   /** How many promotes of each session run now, by its environment and volume. */
   const promoting = new Map<string, number>();
+  /**
+   * The chats whose promotes were refused as their session's runs, by its environment and volume, while it runs: each said
+   * once in the log per promote, as every message of a chat in its hold is refused so, and counted each time.
+   */
+  const refusedWhile = new Map<string, Set<string>>();
   /** How many promotes' restores run now. */
   let restoring = 0;
   const roomIn = roomNamespaces ?? Effect.map(environments.current, (current) => current.map(({ namespace }) => namespace));
@@ -209,7 +223,7 @@ export const makePromotes = Effect.fnUntraced(function*(
       // A node that cannot be asked is taken as having no room, as nothing says it has.
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), { room: "full" as const, why: `${node} could not be asked` })),
     );
-  /** `outcome` of the promote of chat `chat` of `environment`, a refusal, counted, and logged with `why`. */
+  /** `outcome` of the promote of chat `chat` of `environment`, a refusal or a session with nothing to restore, counted, and logged with `why`. */
   const refusedFor = (environment: string, chat: string, outcome: PromoteOutcome, why: string): Effect.Effect<PromoteOutcome> =>
     Effect.andThen(Effect.logInfo(`the promote of chat ${chat} of ${environment}: ${outcome}, ${why}`), counted(outcome));
 
@@ -243,7 +257,13 @@ export const makePromotes = Effect.fnUntraced(function*(
       const hint = hints.get(`${environment}/${chat}`);
       if (!hint) return yield* refusedFor(environment, chat, "no-hint", "no turn of it was told of since this gateway started");
       const slot = `${environment}/${hint.volumeId}`;
-      if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) return yield* refusedFor(environment, chat, "refused-session", `${hint.volumeId} is being promoted already`);
+      if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) {
+        const said = refusedWhile.get(slot) ?? new Set<string>();
+        refusedWhile.set(slot, said);
+        if (said.has(chat)) return yield* counted("refused-session");
+        said.add(chat);
+        return yield* refusedFor(environment, chat, "refused-session", `${hint.volumeId} is being promoted already, or held for its turn; said once while it is`);
+      }
       if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* refusedFor(environment, chat, "refused-restores", `${restoring} promotes' restores are under way`);
       // Taken at once, before anything is asked, so promotes asked together are limited as they come.
       promoting.set(slot, (promoting.get(slot) ?? 0) + 1);
@@ -258,8 +278,28 @@ export const makePromotes = Effect.fnUntraced(function*(
         const options = { environment, mode: hint.mode };
         const placed = yield* sessions.place(key, options);
         const { pool } = placed;
-        const lease = yield* readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
-        if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* refusedFor(environment, chat, "refused-releasing", `${key} is being released`);
+        const read = readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
+        let lease = yield* read;
+        // A release through, its pod's end and its Lease's under way, waited for, as a turn's bind waits for it, for
+        // releaseWaitMs at most, then restored from the snapshot it saved; one whose save runs, or past that, refused. Its slot
+        // of the restores under way given back while it waits, so a waiting promote holds none, nor asks room of a node for
+        // another's, and taken again after, as one asked then would take it.
+        const ending = (now: BindingLease | null) => now?.metadata?.annotations?.[RELEASED_ANNOTATION] !== undefined && now.metadata.annotations[RELEASING_ANNOTATION] !== undefined;
+        if (ending(lease)) {
+          yield* restored;
+          for (const until = (yield* Clock.currentTimeMillis) + releaseWaitMs; ending(lease) && (yield* Clock.currentTimeMillis) < until;) {
+            yield* Effect.sleep(BIND_POLL_MS);
+            lease = yield* read;
+          }
+          if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] === undefined) {
+            if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* refusedFor(environment, chat, "refused-restores", `${restoring} promotes' restores are under way`);
+            restoring += 1;
+            restoringNow = true;
+          }
+        }
+        if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) {
+          return yield* refusedFor(environment, chat, "refused-releasing", `${key} is being released${ending(lease) ? `, its release through but not ended within ${releaseWaitMs / 1000} s` : ", its save under way"}`);
+        }
         // Frozen, thawed, as a bind of it thaws it, its binding left as it is; then stamped active and held for its turn, as a
         // restore's promote holds its session, so it is not frozen again before its turn comes.
         if (lease?.spec?.holderIdentity && frozen(lease)) {
@@ -301,7 +341,7 @@ export const makePromotes = Effect.fnUntraced(function*(
           });
         const bound = yield* sessions.promoting(pool, key, binder.bind(pool, key, { ...placement, make })).pipe(Effect.ensuring(restored), Effect.exit);
         if (bound._tag === "Failure") {
-          if (unrestorable) return yield* counted("unrestorable");
+          if (unrestorable) return yield* refusedFor(environment, chat, "unrestorable", `${key} has no snapshot to restore`);
           const why = Cause.squash(bound.cause);
           yield* Effect.logInfo(`the promote of ${key} bound nothing: ${why instanceof Error ? why.message : String(why)}`);
           return yield* counted("failed");
@@ -323,7 +363,10 @@ export const makePromotes = Effect.fnUntraced(function*(
         Effect.ensuring(Effect.andThen(restored, Effect.sync(() => {
           const left = (promoting.get(slot) ?? 1) - 1;
           if (left > 0) promoting.set(slot, left);
-          else promoting.delete(slot);
+          else {
+            promoting.delete(slot);
+            refusedWhile.delete(slot);
+          }
         }))),
       );
     }).pipe(withLogScope("promotes"));

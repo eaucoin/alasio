@@ -312,7 +312,8 @@ test("a bind of a running key given what its caller's watches say of its Lease a
   const pod = (await run(binder(), boundPod(of, key)))!;
   const calls: string[] = [];
   const bindWith = (known: { readonly lease: BindingLease; readonly pod: V1Pod }) => bindIn(observedBinder(calls), (each) => each.bind(of, key, { known }));
-  assert.deepEqual(await bindWith({ lease, pod }), first);
+  // Served as they said, nothing read, and saying so, for its caller to read afresh where its request never reaches the pod.
+  assert.deepEqual(await bindWith({ lease, pod }), { ...first, watched: true });
   assert.deepEqual(calls, []);
   // Of a Lease being released as the watches heard of it: read, as given nothing, and so waited for.
   const releasing = { ...lease, metadata: { ...lease.metadata, annotations: { ...lease.metadata?.annotations, [RELEASING_ANNOTATION]: "another-binder" } } };
