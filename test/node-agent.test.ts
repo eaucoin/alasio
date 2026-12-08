@@ -534,7 +534,7 @@ const hashesProcess = (): { readonly pid: number; readonly niceness: number } | 
   return pid === undefined ? null : { pid: Number(pid), niceness: Number(niceness) };
 };
 
-test("a file is hashed ahead of its upload at the lowest priority, so that what the agent does for the node's restores comes first; a process of hashes that ends mid-hash fails the hashes under way, and the next is hashed by one made anew", async () => {
+test("a file is hashed ahead of its upload at a low priority, so that what the agent does for the node's restores comes first, but not the lowest, so that a busy node does not hold its upload back without bound; a process of hashes that ends mid-hash fails the hashes under way, and the next is hashed by one made anew", async () => {
   const directory = mkdtempSync(join(tmpdir(), "alasio-hash-ahead-"));
   try {
     // Sparse, 4 GiB: read as fast as memory goes, long enough to end its process mid-hash.
@@ -545,7 +545,7 @@ test("a file is hashed ahead of its upload at the lowest priority, so that what 
     await ahead.through(16 * 1024 ** 2);
     const hashing = hashesProcess();
     assert.ok(hashing !== null, "no process of hashes runs beside the agent");
-    assert.equal(hashing.niceness, 19);
+    assert.equal(hashing.niceness, 10);
     // Ended as it hashes, as one killed for the node's memory is: each hash under way fails, its parts not let go.
     process.kill(hashing.pid, "SIGKILL");
     await assert.rejects(ahead.sha256, /the hashes' process ended with SIGKILL/u);
@@ -556,7 +556,7 @@ test("a file is hashed ahead of its upload at the lowest priority, so that what 
     assert.equal(await hashAhead(small).sha256, sha256(Buffer.from("pages")));
     const again = hashesProcess();
     assert.ok(again !== null && again.pid !== hashing.pid, "no process of hashes made anew");
-    assert.equal(again.niceness, 19);
+    assert.equal(again.niceness, 10);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

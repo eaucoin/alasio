@@ -1207,12 +1207,15 @@ const HASH_PROGRESS_BYTES = 8 * 1024 ** 2;
 /** What a hash ahead reads at a time, into one buffer it keeps: 1 MiB. */
 const HASH_CHUNK_BYTES = 1024 ** 2;
 /**
- * The niceness the agent's process of hashes runs at: the lowest priority, so that within the agent's cgroup the CPU goes to
- * what the agent does for the node's restores (prepare, resume) before it goes to a save's hashes, which run ahead of the
- * save's upload, the slower of the two, and so stay off its path unless starved past a third of a core (measured beside a
- * restore under a release: the agent's restore path waited on the CPU 33 % of the time, against 6 % unloaded).
+ * The niceness the agent's process of hashes runs at: below the agent's own, so that within the agent's cgroup the CPU goes
+ * first to what the agent does for the node's restores (prepare, resume), which runs ahead of a save's hashes as they run
+ * ahead of the save's upload, the slower of the two (beside a restore under a release, the agent's restore path waited on
+ * the CPU 33 % of the time, against 6 % unloaded); but not the lowest, as the upload waits for its hashes, and a process at
+ * the lowest gets a seventieth of a CPU against each busy process at the agent's own: hashing 1 GiB took 94 s beside one,
+ * 221 s beside two, and so grew with the load. At 10 it gets about a tenth of a CPU against each (1 GiB in 13.5 s beside
+ * one), and 1.2 s alone, as at any niceness.
  */
-const HASH_NICENESS = 19;
+const HASH_NICENESS = 10;
 /** How long the process of hashes is kept with nothing to hash, for the next save's files: 30 s; then it ends, its memory freed. */
 const HASH_IDLE_MS = 30_000;
 /** The heap the process of hashes may grow to: 32 MiB, as it holds a buffer and the messages it sends. */
@@ -1300,7 +1303,7 @@ const hasher = (() => {
  * resolves once that read has passed the byte `end`, or fails as it does: what each part of an
  * upload of the file waits for (hashedAndPut), so that the file is read from the disk once, by
  * the hash, its upload reading the same bytes after it, from the page cache, as runsc writes an
- * image past it (`--direct`). Read and hashed in the agent's process of hashes (hasher), at the lowest priority, as a
+ * image past it (`--direct`). Read and hashed in the agent's process of hashes (hasher), at a low priority (HASH_NICENESS), as a
  * hash in the agent's own would hold the thread its uploads send from, into a buffer it keeps. Its failure
  * is told by both, and by neither left unhandled.
  */
