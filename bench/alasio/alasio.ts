@@ -306,6 +306,23 @@ export async function standbyFor(node: string, arm: "standby" | "none"): Promise
 export async function endUnsaved(workspace: string, name: string): Promise<string | null> {
   await kube.kill(SESSIONS, name);
   await gone(name);
+  return bindingLetGo(workspace);
+}
+
+/**
+ * Spike: ends the restored pod `name` of `workspace` with the gateway's release, its save ending the
+ * sandbox, so that bayma exports what its telemetry holds (its restore's span among it) as it ends;
+ * then, as endUnsaved does, waits until the pod is gone and the gateway has let its binding go.
+ */
+export async function endReleased(workspace: string, name: string): Promise<string | null> {
+  const released = await release(workspace);
+  if (released.status < 200 || released.status >= 300) throw new Error(`the gateway's release answered ${released.status}: ${released.said}`);
+  await gone(name);
+  return bindingLetGo(workspace);
+}
+
+/** Waits until the gateway has let the binding of `workspace` go, its Lease gone: the Lease's resourceVersion as last seen. */
+async function bindingLetGo(workspace: string): Promise<string | null> {
   const lease = ref("Lease", leaseName(sessionKey(workspace)), SESSIONS);
   let seen: string | null = null;
   for (const deadline = Date.now() + 300_000; ; await sleep(1000)) {
