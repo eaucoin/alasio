@@ -20,7 +20,7 @@
     "profile": { "enum": ["local", "s3-standard", "s3-express"] },
     "emulated": { "type": "boolean" },
     "run": { "type": "integer", "minimum": 1 },
-    "phase": { "enum": ["exec-running", "save-live", "save-stop", "restore-warm", "restore-cold", "save-after-cold", "turn-replay"] },
+    "phase": { "enum": ["exec-running", "working-set", "save-live", "save-stop", "restore-warm", "restore-cold", "save-after-cold", "turn-replay"] },
     "tier": { "enum": ["T0", "T0-control", "T1", "T3", "T4", null] },
     "ok": { "type": "boolean" },
     "failure": { "type": ["string", "null"] },
@@ -84,6 +84,9 @@
         "session_path_ms": { "$ref": "#/$defs/ms" },
         "session_requests": { "type": ["integer", "null"], "minimum": 0 },
         "session_unforwarded": { "type": ["integer", "null"], "minimum": 0 },
+        "session_rpc_ms": { "type": ["number", "null"] },
+        "working_set_bytes": { "$ref": "#/$defs/bytes" },
+        "working_set_window_ms": { "$ref": "#/$defs/ms" },
         "turn_wait_ms": { "$ref": "#/$defs/ms" },
         "added_latency_ms": { "type": ["number", "null"] },
         "t_llm_ms": { "$ref": "#/$defs/ms" }
@@ -106,13 +109,15 @@
     },
     "host": {
       "type": "object",
-      "required": ["cpu_model", "kernel", "cores", "memory_bytes", "copy_mib_s", "runner_image"],
+      "required": ["cpu_model", "kernel", "cores", "memory_bytes", "copy_mib_s", "read_mib_s", "fsync_ms", "runner_image"],
       "properties": {
         "cpu_model": { "type": "string" },
         "kernel": { "type": "string" },
         "cores": { "type": "integer", "minimum": 1 },
         "memory_bytes": { "type": "integer", "minimum": 1 },
         "copy_mib_s": { "type": "number", "minimum": 0 },
+        "read_mib_s": { "type": "number", "minimum": 0 },
+        "fsync_ms": { "type": "number", "minimum": 0 },
         "runner_image": { "type": "string" }
       }
     },

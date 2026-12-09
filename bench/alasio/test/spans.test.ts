@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { checkpointAfter, compactionAtT0, frontWindow, liveDurableMs, orchestration, releaseDurableMs, resumeSteps, sessionWait, type Span, turnWait } from "../spans.ts";
+import { checkpointAfter, compactionAtT0, frontWindow, liveDurableMs, orchestration, releaseDurableMs, resumeSteps, rpcTrips, sessionWait, type Span, turnWait } from "../spans.ts";
 
 /** A span of `name`, from `startMs` to `endMs` on the wall clock. */
 function span(name: string, startMs: number, endMs: number, more: Partial<Omit<Span, "name" | "startNs" | "endNs">> = {}): Span {
@@ -176,6 +176,23 @@ test("a request routed anew, its first pod not reached, is held until its last f
   const waited = sessionWait(spans, "key-1", EXEC, 9000);
   assert.equal(waited?.forwardedNs, 11_090_000_000n);
   assert.equal(waited?.waitMs, 10 + 80 + 90);
+});
+
+test("a round trip from the gateway to bayma is a passed request's time from its last forward to its answer, less bayma's own span of it; one bayma answers with none, or answered past the window, says none", () => {
+  const initialize = request(10_400, 10_421, "POST", "/mcp", [10_401], 200);
+  const notified = request(10_430, 10_436, "POST", "/mcp", [10_431], 202);
+  // Routed anew: from its second forward.
+  const called = request(10_450, 10_480, "POST", "/mcp", [10_452, 10_460], 200);
+  const spans = [
+    ...request(10_000, 10_030, "POST", "/bind", [], 200),
+    ...initialize, span("initialize", 10_410, 10_412, { service: "bayma", traceId: initialize[1]?.traceId ?? "" }),
+    ...notified,
+    // Its handler's span and one under it: the outer one is bayma's.
+    ...called, span("tools/call", 10_465, 10_475, { service: "bayma", traceId: called[1]?.traceId ?? "" }), span("inner", 10_466, 10_470, { service: "bayma", traceId: called[1]?.traceId ?? "" }),
+    // Answered after the window's end.
+    ...execRequest(11_000, 11_300, [11_001]), span("tools/call", 11_010, 11_200, { service: "bayma", traceId: "turn" }),
+  ];
+  assert.deepEqual(rpcTrips(spans, "key-1", 10_000_000_000n, 11_001_000_000n), [20 - 2, 20 - 10]);
 });
 
 test("a request the front passes on with no forward traced is held whole and said so; one it answers itself is not said", () => {

@@ -54,6 +54,17 @@ if (!["as-shipped", "kept-cache", "whole", "restored", "trace", "cold-save", "tu
 export const LIVE_SAVES = VARIANT === "whole" || VARIANT === "cold-save" ? 0 : CHAIN ? Number(CHAIN[1]) - 1 : 1;
 /** The load a mixed variant's restores run beside, or null. */
 export const MIXED_LOAD = (MIXED?.[1] ?? null) as "release" | "saves" | "fill" | "all" | null;
+/**
+ * How `restored`'s restore before the saves ends runsc's recording of its working set: its window's end
+ * (`window`, 3 s), or a live save as soon as its first exec answers (`first-answer`, BENCH_WORKING_SET), so
+ * that what it recorded is W, the bytes the restore touched to that answer, as the bounds take it.
+ */
+export const WORKING_SET_CUT = (() => {
+  const said = process.env["BENCH_WORKING_SET"] ?? "window";
+  if (said !== "window" && said !== "first-answer") throw new Error(`BENCH_WORKING_SET is ${said}: window or first-answer`);
+  if (said === "first-answer" && VARIANT !== "restored") throw new Error("BENCH_WORKING_SET=first-answer is the restored variant's");
+  return said;
+})();
 /** Whether the node's page cache is dropped before the warm restore: kept by `kept-cache` alone. */
 export const PAGE_CACHE = VARIANT === "kept-cache" ? "kept" : "dropped";
 

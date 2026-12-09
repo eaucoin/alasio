@@ -14,12 +14,12 @@ import { memoryByTier, type NodeMemory, type SandboxTier } from "../../src/node-
 import { SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
-import { agentOk, driver, gone, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
+import { agentOk, checkpointRequest, driver, gone, liveCheckpoint, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
 import { bootLog, diskReadBytes, layerCacheBytes, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
 import type { Metrics } from "./results.ts";
-import { restoreLogged } from "./runsc-log.ts";
+import { restoreLogged, workingSetLogged } from "./runsc-log.ts";
 import { compactionAtT0, orchestration, resumeSteps, type Span } from "./spans.ts";
-import { PAGE_CACHE, VARIANT } from "./settings.ts";
+import { PAGE_CACHE, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 
 /** What the driver's probe says of a restore (bench/common/driver/driver.ts probe). */
 export interface Probed {
@@ -208,10 +208,14 @@ const WORKING_SET_HELD_MS = 6000;
 
 /**
  * `restored`'s release and restore of the session before its saves, the restore asked by the
- * fixture's first exec as alasio's next request asks it, and the session then left to run past the
- * working-set-window: what runsc logged of the working set it recorded, and of the one it read first.
+ * fixture's first exec as alasio's next request asks it, with the node's page cache kept, and the
+ * session then left to run past the working-set-window, or, where the job says
+ * (BENCH_WORKING_SET=first-answer), saved live as soon as that exec answers, which ends runsc's
+ * recording of its working set then: what runsc logged of the working set it recorded, and of the
+ * one it read first; the working set recorded, W, as its line says it, for the job's
+ * `working-set` line, with how its recording ended (`cut`).
  */
-export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown>> {
+export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown> & { readonly w: { readonly cut: "first-answer" | "window"; readonly firstExecMs: number; readonly logged: ReturnType<typeof workingSetLogged>; readonly checkpoint: Record<string, unknown> | null } }> {
   const bound = await boundPodOf(workspace);
   if (!bound) throw new Error(`no pod is bound to ${workspace}`);
   const released = await release(workspace);
@@ -223,11 +227,22 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
   restores.lastAt = asked;
   await driver(workspace, "first", "--session", sessionId, "--fixture", fixture);
   const firstMs = Date.now() - asked;
-  await sleep(WORKING_SET_HELD_MS);
+  let checkpoint: Record<string, unknown> | null = null;
+  if (WORKING_SET_CUT === "first-answer") {
+    const { node, request } = await checkpointRequest(workspace);
+    const saved = await liveCheckpoint(node, request);
+    if ("failed" in saved) throw new Error(`the live checkpoint that ends the working set's recording failed: ${saved.failed}`);
+    checkpoint = { ms: saved.ms, snapshot: saved.manifest.snapshot, asked_after_ms: firstMs };
+  } else {
+    await sleep(WORKING_SET_HELD_MS);
+  }
   const restored = await boundPodOf(workspace);
   if (!restored) throw new Error(`no pod is bound to ${workspace} after its restore before the saves`);
   const lines = await bootLog(restored.node, await sandboxIdOf(restored.node, restored.name));
-  return { release_ms: released.ms, first_exec_ms: firstMs, working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets/u.test(line)) };
+  return {
+    release_ms: released.ms, first_exec_ms: firstMs, working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets/u.test(line)),
+    w: { cut: WORKING_SET_CUT, firstExecMs: firstMs, logged: workingSetLogged(lines), checkpoint },
+  };
 }
 
 /** How often the `trace` variant reads a restore's pod. */

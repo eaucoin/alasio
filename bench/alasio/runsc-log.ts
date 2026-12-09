@@ -18,6 +18,20 @@ export function logTimeMs(line: string): number | null {
   return matched ? (Number(matched[1]) * 3600 + Number(matched[2]) * 60 + Number(matched[3])) * 1000 : null;
 }
 
+/**
+ * The working set a restored sandbox recorded, as its boot log's first "Working set: N bytes in E extents touched in D" says
+ * it: the bytes of its image's memory first touched, in the recording's units, and over how long, from the restore's start
+ * of the recording to its end, the window's (runsc's --working-set-window) or a checkpoint's, which ends it sooner; null where
+ * none is logged.
+ */
+export function workingSetLogged(lines: readonly string[]): { readonly bytes: number; readonly extents: number; readonly windowMs: number } | null {
+  for (const line of lines) {
+    const said = /Working set: (\d+) bytes in (\d+) extents touched in (\S+?)[;.]?(?:\s|$)/u.exec(line);
+    if (said) return { bytes: Number(said[1]), extents: Number(said[2]), windowMs: goDurationMs(said[3] ?? "") };
+  }
+  return null;
+}
+
 /** The last bracketed Go duration a line matching `pattern` of `lines` gives (runsc's "... took [1.5s]."), in milliseconds, or null. */
 function tookMs(lines: readonly string[], pattern: RegExp): number | null {
   const said = lines.findLast((line) => pattern.test(line));

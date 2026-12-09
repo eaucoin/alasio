@@ -40,7 +40,7 @@ import { agentOk, coldCaches, driver, errorText, forgetWorkspace, gone, release,
 import { dropPageCache, shaping } from "./node.ts";
 import { emit, emitSpans, type Result, shapingExpected, type Tier } from "./results.ts";
 import { shapingBroken } from "./shaping.ts";
-import { awaitSpans, sessionWait, type Span, turnWait } from "./spans.ts";
+import { awaitSpans, rpcTrips, sessionWait, type Span, turnWait } from "./spans.ts";
 import { COMMON, HOST, PROFILE } from "./settings.ts";
 
 /** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of (BENCH_TIERS, as T0,T1 or T0,T0-control, where the job says others). */
@@ -173,6 +173,7 @@ export async function replayTurns(fixture: string, sizeMib: number, run: number,
       const waited = turnWait(spans, key, exec, saidAt);
       const held = sessionWait(spans, key, exec, saidAt);
       const measured = waited !== null && held !== null;
+      const trips = held === null ? [] : rpcTrips(spans, key, held.firstNs, held.forwardedNs).toSorted((a, b) => a - b);
       if (measured) waits.set(tier, { turn: waited.waitMs, session: held.waitMs });
       const running = waits.get("T0");
       const result: Result = {
@@ -185,6 +186,8 @@ export async function replayTurns(fixture: string, sizeMib: number, run: number,
           session_path_ms: held?.pathMs ?? null,
           session_requests: held?.requests.length ?? null,
           session_unforwarded: held?.requests.filter(({ unforwarded }) => unforwarded).length ?? null,
+          // The median of the turn's round trips from the gateway to its bayma, less bayma's own spans.
+          session_rpc_ms: trips.length === 0 ? null : (trips[Math.ceil(trips.length / 2) - 1] ?? null),
           turn_wait_ms: waited?.waitMs ?? null,
           added_latency_ms: !measured || running === undefined ? null : waited.waitMs - running.turn,
           t_llm_ms: T_LLM_MS, probe_exec_ms: execMs,

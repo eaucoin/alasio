@@ -8,6 +8,9 @@
  * A run of a case, but in the `turn-replay` variant (./turns.ts):
  * 1. exec-running: the probe's MCP session, control and first exec on the session as it runs,
  *    never stopped, which the first execs after a restore are reported net of;
+ *    (in the `restored` variant, the session then released and restored by its first exec, with the
+ *    node's page cache kept, and the working set runsc recorded of it written as phase `working-set`:
+ *    W, where the job ends the recording at that exec's answer, BENCH_WORKING_SET=first-answer);
  * 2. save-live: the node agent's live checkpoint, asked of the agent as the gateway's keepLive asks
  *    it; its unavailability the largest gap the fixture's ticker saw;
  * 3. save-stop: the gateway's release (POST /release), as alasio's own;
@@ -105,7 +108,7 @@ interface Held {
  * alasio's spans of it are read from the lake, which fill what the spans say of each.
  */
 async function runOnce(fixture: string, sizeMib: number, run: number, runId: string): Promise<void> {
-  const phases: readonly Phase[] = ["exec-running", "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
+  const phases: readonly Phase[] = ["exec-running", ...(VARIANT === "restored" ? ["working-set" as const] : []), "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
   const runStarted = Date.now();
   // How the store was reached, counted before the run, so that a run whose reads the profile did not shape fails.
   const shapedBefore = await shaping();
@@ -142,7 +145,17 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       metrics: { exec_running_ms: running.first_exec_ms, verify_ms: running.verify_ms, probe_exec_ms: probeExecMs(running), workload_rss_bytes: running.workload_rss_bytes },
       correctness: running.correctness, details: { t0_wall_ms: running.t0_wall_ms },
     }, running.t0_wall_ms, running.t0_wall_ms + running.first_exec_ms);
+    const restoredAt = Date.now();
     const restoredBefore = VARIANT === "restored" ? await restoreBefore(workspace, sessionId, fixture) : null;
+    if (restoredBefore !== null) {
+      // W, as runsc recorded it, ended by the live save at the first exec's answer, or by its window (WORKING_SET_CUT).
+      const { cut, firstExecMs, logged, checkpoint } = restoredBefore.w;
+      hold({
+        fixture, sizeMib, run, phase: "working-set", ok: logged !== null, failure: logged === null ? "runsc logged no working set of the restore" : null,
+        metrics: { working_set_bytes: logged?.bytes ?? null, working_set_window_ms: logged?.windowMs ?? null, first_exec_ms: firstExecMs },
+        details: { cut, extents: logged?.extents ?? null, checkpoint, t0_wall_ms: restoredAt },
+      }, restoredAt, restoredAt + firstExecMs);
+    }
 
     phase = "save-live";
     const { node: on, request } = await checkpointRequest(workspace);

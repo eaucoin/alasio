@@ -298,6 +298,27 @@ export function sessionWait(spans: readonly Span[], key: string, exec: { readonl
   return { firstNs, forwardedNs, waitMs: ms(unionNs(held)), pathMs: ms(unionNs(whole)), requests };
 }
 
+/**
+ * The round trips from the gateway to the session's bayma on a turn's path, the bounds' rpc term: of each of the session's
+ * requests the front passed on and saw answered before `forwardedNs` (the exec's own forward, as sessionWait says it), whose
+ * trace holds bayma's span of it (its MCP method's, of the service bayma) within its answer, from its last forward to its end
+ * less bayma's span; in ms, in the order of the requests. A request bayma answers with no span of its own, a notification's,
+ * says none.
+ */
+export function rpcTrips(spans: readonly Span[], key: string, firstNs: bigint, forwardedNs: bigint): number[] {
+  return spans
+    .filter((span) => span.name === "alasio.front.request" && span.attributes["alasio.sandbox.key"] === key && span.startNs >= firstNs && span.endNs <= forwardedNs)
+    .toSorted((a, b) => (a.startNs < b.startNs ? -1 : a.startNs > b.startNs ? 1 : 0))
+    .flatMap((front) => {
+      const forwards = front.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs);
+      if (forwards.length === 0) return [];
+      const passed = forwards.reduce((latest, at) => (at > latest ? at : latest));
+      const served = spans.filter((span) => span.service === "bayma" && span.traceId === front.traceId && span.startNs >= passed && span.endNs <= front.endNs)
+        .reduce<bigint | null>((longest, span) => (longest === null || span.endNs - span.startNs > longest ? span.endNs - span.startNs : longest), null);
+      return served === null ? [] : [ms(front.endNs - passed - served)];
+    });
+}
+
 /** The length of the union of `intervals`, each from its start to its end. */
 function unionNs(intervals: readonly (readonly [bigint, bigint])[]): bigint {
   let total = 0n;
