@@ -4306,6 +4306,8 @@ test("a fetch of a restored snapshot's image stopped as its agent stops leaves w
       // An agent of the node's, stopped as its fetch downloads and a checkpoint of the workspace's sandbox holds the workspace,
       // its runsc held.
       let stoppingAt = 0;
+      // The checkpoint forked as the agent stops, which outlives it, writing its image into the node's cache once let go.
+      let checkpointing: Fiber.Fiber<unknown, unknown> | null = null;
       const stopping = yield* Effect.forkDetach(Effect.scoped(Effect.gen(function*() {
         const agent = yield* there.restarted;
         const { exit } = yield* logging(preparing(agent, workspace));
@@ -4313,7 +4315,7 @@ test("a fetch of a restored snapshot's image stopped as its agent stops leaves w
         yield* agent.resume(resumeRequest(exit.value.manifest.snapshot));
         yield* untilSo(() => holding > 0, "its image was not fetched");
         writeFileSync(join(runscDir, "hold-checkpoint"), "");
-        yield* Effect.forkDetach(agent.checkpoint(request("fs-abc")));
+        checkpointing = yield* Effect.forkDetach(agent.checkpoint(request("fs-abc")));
         yield* untilSo(() => there.releases.calls(RELEASE).some((args) => args.includes("checkpoint")), "its sandbox was not checkpointed");
         stoppingAt = Date.now();
       })));
@@ -4325,6 +4327,8 @@ test("a fetch of a restored snapshot's image stopped as its agent stops leaves w
       rmSync(join(runscDir, "hold-checkpoint"), { force: true });
       gotten();
       yield* Fiber.join(stopping);
+      // That checkpoint ended, whatever it came to, before the test's directory is removed, which it writes in until it has.
+      if (checkpointing !== null) yield* Fiber.await(checkpointing);
       assert.ok(stopped, `the agent had not stopped ${stoppedMs} ms after it was asked to, its fetch waiting on the checkpoint that held the workspace`);
     })
   ));
