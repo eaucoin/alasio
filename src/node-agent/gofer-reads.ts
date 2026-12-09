@@ -14,8 +14,11 @@
  * and again, delivering nothing, so delays its reads rather than ends its following, and its URLs'
  * signing, under them: its URLs are signed on, and taken once the store is back, where they would
  * have lapsed, and been refused. It is done reading once its gofer has read the bytes of pages its
- * image holds, where the agent told them (expect), which ends its following, said once; where it
- * did not, once it is resumed and neither count has grown for QUIET_MS. Its restore done with
+ * image holds, where the agent told them (expect), said once, which ends its following once it is
+ * resumed: one done so before is followed on, its URLs kept and signed, until it is resumed or done
+ * with, within its prepare's time, as another gofer started on its options before its resume reads
+ * them too (the shim's `runsc image inspect` of each named container it creates from the image);
+ * where it did not, once it is resumed and neither count has grown for QUIET_MS. Its restore done with
  * (revoke), it is followed no more. What it is followed by is kept, where told (file), in a file
  * on the node's tmpfs, which an agent that starts again reads back: its gofer reads on without the
  * agent, and its count is on the node. One read back resumed and within its ceiling is followed
@@ -115,6 +118,8 @@ interface Followed {
   served: number;
   gets: number;
   grewAt: number;
+  /** Whether its gofer has read the bytes of pages it was told, as said once. */
+  read: boolean;
 }
 
 /** The file of what is followed (file): each restore, by the id of its reads, and how long it is followed. */
@@ -224,7 +229,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
           const until = restore.resumed && now < restore.ceiling ? Math.max(restore.until, Math.min(restore.ceiling, now + askedWindowMs)) : restore.until;
           if (until <= now) continue;
           const counted = servedIn(restore.servedFile);
-          followed.set(reader, { ...restore, until, served: counted?.bytes ?? 0, gets: counted?.gets ?? 0, grewAt: now });
+          followed.set(reader, { ...restore, until, served: counted?.bytes ?? 0, gets: counted?.gets ?? 0, grewAt: now, read: false });
           held.set(restore.holder, reader);
         }
         if (followed.size > 0) runSync(Effect.logInfo(`the node agent took back the following of ${followed.size} restores reading the snapshots bucket by URLs`));
@@ -269,8 +274,8 @@ export const makeGoferReads = Effect.fnUntraced(function*({
 
   /**
    * Whether the restore of the reads `reader` is done reading, as the module says, its count
-   * looked at anew: one done by its bytes, its load complete, is followed no more, said once;
-   * one past its time too.
+   * looked at anew: one done by its bytes, its load complete, said once, is followed no more once
+   * it is resumed, and until then for its URLs alone; one past its time is followed no more.
    */
   const doneReading = (reader: string): boolean => {
     const restore = followed.get(reader);
@@ -290,8 +295,11 @@ export const makeGoferReads = Effect.fnUntraced(function*({
     }
     if (restore.expected === null) return restore.resumed && now - restore.grewAt >= quietMs;
     if (restore.served < restore.expected) return false;
-    forget(reader, restore);
-    runSync(Effect.logInfo(`the restore of ${restore.holder} has read all ${restore.expected} bytes of its pages from the bucket`));
+    if (!restore.read) {
+      restore.read = true;
+      runSync(Effect.logInfo(`the restore of ${restore.holder} has read all ${restore.expected} bytes of its pages from the bucket`));
+    }
+    if (restore.resumed) forget(reader, restore);
     return true;
   };
 
@@ -311,6 +319,13 @@ export const makeGoferReads = Effect.fnUntraced(function*({
       retryMs = (yield* signAgain) ? null : Math.min(urlTtlMs / 3, retryMs === null ? signRetryFirstMs : retryMs * 2);
     }
   }));
+  // Those not resumed yet, followed for their URLs alone once read, or waited on by nothing, followed no longer than their
+  // prepare's time: their URLs removed within a look of its end.
+  yield* Effect.forkScoped(
+    Effect.sync(() => {
+      for (const [reader, restore] of [...followed]) if (!restore.resumed) doneReading(reader);
+    }).pipe(Effect.repeat(Schedule.spaced(READS_POLL))),
+  );
 
   return {
     follow: (holder, servedFile, objects) => {
@@ -321,7 +336,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
           const restore = followed.get(before ?? "");
           if (before !== undefined && restore !== undefined) forget(before, restore);
           const now = Date.now();
-          followed.set(reader, { holder, servedFile, objects, until: now + preparedForMs, resumed: false, ceiling: now + preparedForMs, expected: null, served: 0, gets: 0, grewAt: now });
+          followed.set(reader, { holder, servedFile, objects, until: now + preparedForMs, resumed: false, ceiling: now + preparedForMs, expected: null, served: 0, gets: 0, grewAt: now, read: false });
           held.set(holder, reader);
           keep();
           return { reader, urlsFile: urlsFileOf(reader) };
@@ -335,8 +350,11 @@ export const makeGoferReads = Effect.fnUntraced(function*({
       if (reader !== undefined && restore !== undefined) forget(reader, restore);
     },
     resumed: (holder, ms) => {
-      const restore = followed.get(held.get(holder) ?? "");
-      if (restore === undefined) return;
+      const reader = held.get(holder);
+      const restore = followed.get(reader ?? "");
+      if (reader === undefined || restore === undefined) return;
+      // Read whole before its resume, its URLs kept for the gofers started before it: no more now.
+      if (restore.read) return forget(reader, restore);
       const now = Date.now();
       restore.ceiling = now + resumedCeilingMs;
       restore.until = Math.min(restore.ceiling, now + ms);

@@ -46,12 +46,12 @@ const serve = (file: string, bytes: number, gets = 0): void => {
 
 const HOLDER = "main/fs-abc";
 
-test("a restore is followed by what its gofer counts, read as it grows, done once its gofer has read the bytes of pages it was told, which ends its following, or, told none, once resumed and quiet; revoked, or followed anew, it is done", () =>
+test("a restore is followed by what its gofer counts, read as it grows, done once its gofer has read the bytes of pages it was told, which ends its following once it is resumed, or, told none, once resumed and quiet; revoked, or followed anew, it is done", () =>
   inDirectory((directory) =>
     Effect.gen(function*() {
       const reads = yield* makeGoferReads({ urlsDir: join(directory, "urls"), presign: counting(), quietMs: 200 });
       const served = join(directory, "served");
-      const { reader } = yield* reads.follow(HOLDER, served, OBJECTS);
+      const { reader, urlsFile } = yield* reads.follow(HOLDER, served, OBJECTS);
       assert.ok(reads.follows(HOLDER));
       // Its gofer not started yet: nothing read, its bytes not known.
       assert.deepEqual(reads.readingOf(HOLDER), { served: 0, expected: null });
@@ -62,9 +62,13 @@ test("a restore is followed by what its gofer counts, read as it grows, done onc
       const done = yield* Effect.forkChild(reads.readsDone(reader));
       serve(served, 8192);
       yield* Fiber.join(done);
-      // Done by its bytes: followed no more.
+      // Done by its bytes, not resumed yet: done reading, followed for its URLs alone; once resumed, followed no more.
+      assert.equal(reads.readingOf(HOLDER), null);
+      assert.ok(existsSync(urlsFile));
+      reads.resumed(HOLDER, 60_000);
       assert.equal(reads.readingOf(HOLDER), null);
       assert.ok(!reads.follows(HOLDER));
+      assert.ok(!existsSync(urlsFile));
 
       // Told none: done once resumed and its count has not grown for its quiet, not before it is resumed.
       const { reader: quiet } = yield* reads.follow(HOLDER, served, OBJECTS);
@@ -118,6 +122,61 @@ test("a restore is followed for as long as its prepare is given, and once resume
       }
       const followedFor = Date.now() - start;
       assert.ok(followedFor >= 650 && followedFor < 900, `followed for ${followedFor} ms, want its ceiling's 700`);
+    })
+  ));
+
+test("a restore whose gofer reads all its pages before it is resumed keeps its URLs, signed anew, for the gofers started on its options before its resume, as the shim's runsc image inspect of its app container is; once it is resumed, nothing of it is left", () =>
+  inDirectory((directory) =>
+    Effect.gen(function*() {
+      const urlsDir = join(directory, "urls");
+      const reads = yield* makeGoferReads({ urlsDir, presign: counting(), urlTtlMs: 1500, preparedForMs: 60_000 });
+      const served = join(directory, "served");
+      const { reader, urlsFile } = yield* reads.follow(HOLDER, served, OBJECTS);
+      reads.expect(reader, 8192);
+      const done = yield* Effect.forkChild(reads.readsDone(reader));
+      serve(served, 8192, 2);
+      yield* Fiber.join(done);
+      assert.equal(reads.readingOf(HOLDER), null);
+      // Its load done, its app container still to be created: its URLs there, and signed anew as they near their expiry.
+      assert.ok(existsSync(urlsFile), "the URLs file was removed before the restore was resumed");
+      const signed = urlsIn(urlsFile);
+      yield* Effect.sleep("700 millis");
+      assert.ok(existsSync(urlsFile));
+      for (const [path, url] of Object.entries(urlsIn(urlsFile))) assert.notEqual(url, signed[path]);
+      // Resumed: followed no more, its URLs removed, and not signed again after.
+      reads.resumed(HOLDER, 60_000);
+      assert.ok(!reads.follows(HOLDER));
+      assert.deepEqual(readdirSync(urlsDir), []);
+      yield* Effect.sleep("700 millis");
+      assert.deepEqual(readdirSync(urlsDir), []);
+    })
+  ));
+
+test("a restore read whole before its resume, then revoked, or never resumed within its prepare's time, is followed no more, its URLs removed, though nothing waits on its reads", () =>
+  inDirectory((directory) =>
+    Effect.gen(function*() {
+      const urlsDir = join(directory, "urls");
+      const reads = yield* makeGoferReads({ urlsDir, presign: counting(), preparedForMs: 400 });
+      const served = join(directory, "served");
+      // Revoked, as its restore is done with before its resume.
+      const revoked = yield* reads.follow(HOLDER, served, OBJECTS);
+      reads.expect(revoked.reader, 8192);
+      serve(served, 8192);
+      assert.equal(reads.readingOf(HOLDER), null);
+      assert.ok(existsSync(revoked.urlsFile));
+      reads.revoke(HOLDER);
+      assert.ok(!reads.follows(HOLDER));
+      assert.deepEqual(readdirSync(urlsDir), []);
+      // Never resumed: removed within a look of its prepare's end, no one asking of it.
+      const unresumed = yield* reads.follow(HOLDER, join(directory, "served-again"), OBJECTS);
+      reads.expect(unresumed.reader, 8192);
+      serve(join(directory, "served-again"), 8192);
+      assert.equal(reads.readingOf(HOLDER), null);
+      assert.ok(existsSync(unresumed.urlsFile));
+      yield* Effect.sleep("1600 millis");
+      assert.ok(!existsSync(unresumed.urlsFile));
+      assert.deepEqual(readdirSync(urlsDir), []);
+      assert.ok(!reads.follows(HOLDER));
     })
   ));
 
