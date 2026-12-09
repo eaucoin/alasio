@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
 import { type Proxied, proxy, type Route } from "../src/binder/proxy.ts";
+import { heldPort } from "./support/ports.ts";
 
 // The binder's proxy, between a caller and a stand-in for a bound pod, each a server of the
 // loopback: the front one passes every request to `route` and records what each came to.
@@ -85,9 +86,9 @@ test("a request and its answer stream both ways, each part passed on as it comes
 });
 
 test("a pod that is not reached is said so, and nothing is answered for it", async () => {
-  const gone = await listening(() => {});
-  gone.server.close();
-  const proxying = await front(() => ({ address: "127.0.0.1", port: gone.port, token: "t" }));
+  // A port nothing listens on, held for the test so that no other server, the front among them, is given it.
+  const gone = await heldPort();
+  const proxying = await front(() => ({ address: gone.host, port: gone.port, token: "t" }));
   try {
     const response = await fetch(`http://127.0.0.1:${proxying.port}/mcp`, { method: "POST", body: "{}" });
     // The front's own answer, as it decides for a pod not reached.
@@ -96,6 +97,7 @@ test("a pod that is not reached is said so, and nothing is answered for it", asy
     assert.equal(proxying.came[0]?.reached, false);
   } finally {
     proxying.close();
+    await gone.release();
   }
 });
 

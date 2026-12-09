@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type AddressInfo, createServer, isIP } from "node:net";
+import { createServer, isIP } from "node:net";
 import { before, test } from "node:test";
 
 import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
@@ -13,6 +13,7 @@ import { BINDING_LABEL, boundLabels, FREE_LABEL, freeLabels, KEY_ANNOTATION, key
 import { KubeClient } from "../src/kube/client.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
+import { heldPort } from "./support/ports.ts";
 import { eventually } from "./support/wait.ts";
 
 // Bindings on a real API server, as the races between binders are its to decide: each
@@ -666,17 +667,15 @@ test("a pod whose readiness is its binder's, gated on its serving condition and 
   const of = await pool();
   const layer = binderOf({ waitMs: 8_000 });
   const key = "sessionfs:accepting";
-  // A port of the test's own, nothing accepting on it until the test listens again.
+  // A port of the test's own, held for it, nothing accepting on it until the test listens.
   const listener = createServer((socket) => socket.end());
+  const { host, port, release } = await heldPort();
   try {
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-    const port = (listener.address() as AddressInfo).port;
-    await new Promise<void>((resolve, reject) => listener.close((error) => (error ? reject(error) : resolve())));
     // Free, running at that address, its container running, and Ready not, as kubelet says a pod whose gate's condition is unset.
     await run(binder(), withKube((client) =>
       Effect.gen(function*() {
         yield* client.create<V1Pod>({ apiVersion: "v1", kind: "Pod", metadata: { name: "accepting", namespace: of.namespace, labels: { ...freeLabels(of) } }, spec: { containers: [{ name: "bayma", image: "agent", ports: [{ name: "mcp", containerPort: port }] }], readinessGates: [{ conditionType: SERVING_CONDITION }] } });
-        yield* client.patchPodStatus(of.namespace, "accepting", { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "ContainersReady", status: "True" }, { type: "Ready", status: "False" }] } });
+        yield* client.patchPodStatus(of.namespace, "accepting", { status: { phase: "Running", podIP: host, conditions: [{ type: "ContainersReady", status: "True" }, { type: "Ready", status: "False" }] } });
       })
     ));
     const bound = await bindIn(layer, (each) =>
@@ -687,17 +686,18 @@ test("a pod whose readiness is its binder's, gated on its serving condition and 
         assert.equal(binding.pollUnsafe(), undefined);
         assert.equal(yield* each.bound(of, key), null);
         // Accepting: serving, to the bind waiting on it, kubelet saying it Ready or not.
-        yield* Effect.promise(() => new Promise<void>((resolve) => listener.listen(port, "127.0.0.1", resolve)));
+        yield* Effect.promise(() => new Promise<void>((resolve) => listener.listen(port, host, resolve)));
         const { heldAt: _heldAt, ...got } = yield* Fiber.join(binding);
         assert.deepEqual(yield* each.bound(of, key), got);
         return got;
       })
     );
-    assert.deepEqual([bound.pod, bound.address], ["accepting", "127.0.0.1"]);
+    assert.deepEqual([bound.pod, bound.address], ["accepting", host]);
     const pod = await run(binder(), withKube((client) => client.read("v1", "Pod", of.namespace, "accepting"))) as V1Pod | null;
     assert.deepEqual(pod?.status?.conditions?.filter(({ type }) => type === SERVING_CONDITION).map(({ status, reason }) => [status, reason]), [["True", "Accepting"]]);
   } finally {
     listener.close();
+    await release();
   }
 });
 

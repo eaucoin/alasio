@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import { gunzipSync } from "node:zlib";
 
 import { createOtlpForwarder, retryAfterMs } from "../src/telemetry/forward.ts";
+import { heldPort } from "./support/ports.ts";
 
 // The forwarder sends what alasio relays as OpenTelemetry's exporters send alasio's own:
 // to each signal's endpoint, with its headers and compression, retrying what OTLP says
@@ -121,17 +122,15 @@ test("retries stop within what an export is given, where less than the signal's 
   } finally {
     forwarder.close();
   }
-  // A port nothing listens on, as a collector that is down.
-  const closed = createServer();
-  await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
-  const port = (closed.address() as AddressInfo).port;
-  await new Promise((resolve) => closed.close(resolve));
-  const down = createOtlpForwarder({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` });
+  // A port nothing listens on, as a collector that is down, held for the test.
+  const { host, port, release } = await heldPort();
+  const down = createOtlpForwarder({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://${host}:${port}` });
   try {
     const result = await down.export("traces", "protobuf", Buffer.from([1]), { withinMs: 300 });
     assert.deepEqual(result.ok ? null : [result.retryable, result.retryAfterMs], [true, null]);
   } finally {
     down.close();
+    await release();
   }
 });
 

@@ -32,6 +32,7 @@ import { type FolderBaymaScope, HostBayma } from "../src/mcp/bayma.ts";
 import { Store } from "../src/persistence/store.ts";
 import { SessionSandboxes } from "../src/sandbox/index.ts";
 import { sessionFsWorkspace } from "../src/workspace/kind.ts";
+import { heldPort } from "./support/ports.ts";
 import { newSchema, run, testPool, testStore } from "./support/store.ts";
 import { eventually } from "./support/wait.ts";
 
@@ -44,10 +45,10 @@ function answered(attached: Attached): TurnResult {
 const CALLER_KEY = Buffer.from("the environment's key");
 
 /** A relay of the Codex login on `port`, a free one unless given, refusing every request, as one asked without a token does: its URL, as a turn's Codex is given it. */
-async function relayAt(port = 0): Promise<{ readonly url: string; readonly close: () => void }> {
+async function relayAt(port = 0, host = "127.0.0.1"): Promise<{ readonly url: string; readonly close: () => void }> {
   const server = createServer((_incoming, outgoing) => void outgoing.writeHead(401).end("refused"));
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, close: () => server.close() };
+  await new Promise<void>((resolve) => server.listen(port, host, resolve));
+  return { url: `http://${host}:${(server.address() as AddressInfo).port}/v1`, close: () => server.close() };
 }
 /** The environment's relay of its Codex login, as the tests' turns reach it. */
 const RELAY = await relayAt();
@@ -666,10 +667,8 @@ test("a Codex turn starts once its environment's relay of its Codex login answer
   const conversationId = await run(store.upsertConversation({ chatId: "46", user: { id: 46 } }));
   await run(store.setActiveHarness(conversationId, CODEX_HARNESS));
   await run(store.setWorkingDirectory(conversationId, sessionFsWorkspace("fs-abc124")));
-  // A port nothing listens on yet, as the relay's Service has no pod while it is at none.
-  const free = await relayAt();
-  free.close();
-  const port = Number(new URL(free.url).port);
+  // A port nothing listens on yet, as the relay's Service has no pod while it is at none, held for the test.
+  const { host: relayHost, port, release } = await heldPort();
   const started: TurnStart[] = [];
   const scope = Effect.runSync(Scope.make());
   try {
@@ -677,14 +676,14 @@ test("a Codex turn starts once its environment's relay of its Codex login answer
     const stand = await front(podPort);
     try {
       const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
-      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: `http://127.0.0.1:${port}/v1`, home: CODEX_HOME } }).pipe(
+      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: `http://${relayHost}:${port}/v1`, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
       const epoch = await run(store.claimTurn({ conversationId, chatId: "46", messageId: "1", sessionId: null, harness: CODEX_HARNESS, prompt: "go" }));
       const turn = Effect.runPromise(reservedTurn(host, { conversationId, chatId: "46", messageId: "1", harness: CODEX_HARNESS, workingDirectory: sessionFsWorkspace("fs-abc124"), prompt: "go", fileIds: [], resumeSession: null, modelChoice: null, epoch, jobId: null, attachedTurn: null }));
       await eventually("the turn to say it waits on the relay", async () => ((await run(store.getActiveTurn(conversationId)))?.waiting_on === CODEX_LOGIN_RELAY ? true : undefined));
       assert.deepEqual(started, [], "the turn started before its relay answered");
-      const relay = await relayAt(port);
+      const relay = await relayAt(port, relayHost);
       try {
         await turn;
         assert.equal(started.length, 1);
@@ -696,6 +695,7 @@ test("a Codex turn starts once its environment's relay of its Codex login answer
     }
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
+    await release();
   }
 });
 

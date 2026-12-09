@@ -14,6 +14,7 @@ import { Effect } from "effect";
 import { environmentKey, NOT_PASSED_HEADER } from "../src/binder/names.ts";
 import { type TokenClaims, verifyToken } from "../src/binder/tokens.ts";
 import { makeGatewayWorkspaces, TOKEN_TTL_MS } from "../src/sandbox/gateway-client.ts";
+import { heldPort } from "./support/ports.ts";
 
 const master = Buffer.from("the gateway's caller key");
 
@@ -154,13 +155,10 @@ test("a file's write is asked again where the gateway was not reached, as while 
 });
 
 test("each call of the gateway's, a bind's, a release's and a workspace's alike, is passed again while the gateway is not reached, as while it starts again, and answered once it is; one past the bound fails", { timeout: 30_000 }, async (t) => {
-  // A port no one listens on yet, as the gateway's Service's while no pod of it is ready.
-  const free = createServer();
-  free.listen(0, "127.0.0.1");
-  await once(free, "listening");
-  const port = (free.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => free.close(() => resolve()));
-  const options = { url: `http://127.0.0.1:${port}/`, environment: "try", callerKey: environmentKey(master, "try") };
+  // A port no one listens on yet, as the gateway's Service's while no pod of it is ready, held for the test.
+  const { host, port, release } = await heldPort();
+  t.after(release);
+  const options = { url: `http://${host}:${port}/`, environment: "try", callerKey: environmentKey(master, "try") };
   const workspaces = makeGatewayWorkspaces(options, { unreachedForMs: 10_000 });
   const calls = Promise.all([
     run(workspaces.bind("fs-abc123", "none")),
@@ -176,7 +174,7 @@ test("each call of the gateway's, a bind's, a release's and a workspace's alike,
     incoming.resume();
     incoming.on("end", () => (incoming.url === "/bind" ? outgoing.writeHead(200).end(JSON.stringify({ binding: "binding-1" })) : outgoing.writeHead(204).end()));
   });
-  server.listen(port, "127.0.0.1");
+  server.listen(port, host);
   await once(server, "listening");
   t.after(() => server.close());
   await calls;

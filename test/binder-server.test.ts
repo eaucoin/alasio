@@ -1169,19 +1169,14 @@ async function podAt(host: string, port = 0, drops: () => boolean = () => false)
 
 /**
  * A pod's stand-in at 127.0.0.2 (podAt, dropping its connections unanswered while `drops` says so) and, at the same
- * port, another's at 127.0.0.1, as a pod gone and the one bound in its place serve on one port. The first is given
- * another port where another of the host's sockets holds its port at 127.0.0.1, ten times at most.
+ * port, another's at 127.0.0.1, as a pod gone and the one bound in its place serve on one port. The second is made
+ * first, on a port of its own, so that no other process takes that port at 127.0.0.2, where no other test listens,
+ * before the first is made on it: the kernel gives no one a port held at 127.0.0.1, nor lets one bind it everywhere.
  */
 async function podsOnOnePort(drops?: () => boolean): Promise<[Awaited<ReturnType<typeof podAt>>, Awaited<ReturnType<typeof podAt>>]> {
-  for (let tries = 1; ; tries++) {
-    const gone = await podAt("127.0.0.2", 0, drops);
-    const next = await podAt("127.0.0.1", gone.port).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EADDRINUSE" || tries === 10) throw error;
-      return null;
-    });
-    if (next !== null) return [gone, next];
-    await gone.close();
-  }
+  const next = await podAt("127.0.0.1");
+  const gone = await podAt("127.0.0.2", next.port, drops);
+  return [gone, next];
 }
 
 test("a binding is stamped active as its bind is through, so one whose bind took longer than the wait to release it, as a restore's may, is not idle as its first request comes", async () => {

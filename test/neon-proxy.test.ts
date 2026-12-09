@@ -6,7 +6,7 @@
  * it (neon/control/computes.ts), on a real Postgres.
  */
 import assert from "node:assert/strict";
-import { type AddressInfo, createServer } from "node:net";
+import { createServer } from "node:net";
 import { describe, test } from "node:test";
 
 import pg from "pg";
@@ -15,6 +15,7 @@ import type { ComputeCredentials } from "../neon/control/branches.ts";
 import { computeActivity, livePods, podsLeft, reaches, slicedPods } from "../neon/control/computes.ts";
 import { controlPlaneError, idleness, lsnDistance, proxyQuery, roleSecret, SERVING_LABEL, suspendCompute, suspendDue, wakeCompute, withdrawCompute } from "../neon/control/endpoints.ts";
 import { scramVerifier } from "../neon/control/scram.ts";
+import { heldPort } from "./support/ports.ts";
 import { startPostgres } from "./support/postgres.ts";
 
 /** dev's compute's own credentials, as its request gave them. */
@@ -278,13 +279,17 @@ describe("a compute", () => {
   });
 
   test("is reached at its Service while a connection there is taken, and no longer once one is refused", async () => {
-    const server = createServer((socket) => socket.destroy());
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    // A server listening on a TCP port has an address of its own.
-    const { port } = server.address() as AddressInfo;
-    assert.equal(await reaches("127.0.0.1", port), true);
-    await new Promise((resolve) => server.close(resolve));
-    assert.equal(await reaches("127.0.0.1", port), false);
+    // On a port held for the test, so that no other server is given it once this one is closed.
+    const { host, port, release } = await heldPort();
+    try {
+      const server = createServer((socket) => socket.destroy());
+      await new Promise<void>((resolve) => server.listen(port, host, resolve));
+      assert.equal(await reaches(host, port), true);
+      await new Promise((resolve) => server.close(resolve));
+      assert.equal(await reaches(host, port), false);
+    } finally {
+      await release();
+    }
   });
 
   test("is not taken for refused where it cannot be asked, its name resolving to nothing or nothing answering in time, but fails", async () => {

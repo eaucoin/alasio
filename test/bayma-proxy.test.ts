@@ -13,6 +13,7 @@ import { environmentKey, NOT_PASSED_HEADER } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import { type BaymaProxyOptions, makeBaymaProxy } from "../src/mcp/bayma-proxy.ts";
 import { makeGatewayWorkspaces, TOKEN_TTL_MS } from "../src/sandbox/gateway-client.ts";
+import { heldPort } from "./support/ports.ts";
 
 /** What a stand-in bayma was asked: each request's method, path, Authorization and body. */
 interface Asked {
@@ -27,7 +28,7 @@ interface Asked {
  * with server-sent events, the last once `finish` is called; or, where `accepts` refuses its
  * Authorization, 401.
  */
-async function standInBayma(accepts: (authorization: string | undefined) => boolean = () => true, port = 0) {
+async function standInBayma(accepts: (authorization: string | undefined) => boolean = () => true, port = 0, host = "127.0.0.1") {
   const asked: Asked[] = [];
   const waiting: (() => void)[] = [];
   const server = createServer(async (incoming: IncomingMessage, outgoing) => {
@@ -39,9 +40,9 @@ async function standInBayma(accepts: (authorization: string | undefined) => bool
     outgoing.write("data: first\n\n");
     waiting.push(() => outgoing.end("data: last\n\n"));
   });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(port, host, resolve));
   return {
-    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    base: `http://${host}:${(server.address() as AddressInfo).port}`,
     asked,
     finish: () => waiting.splice(0).forEach((end) => end()),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
@@ -114,20 +115,17 @@ test("a workspace's bayma at the loopback is reached by its own bearer alone: an
 });
 
 test("a request to a gateway not reached, as while it starts again, is passed again until it is, a call and its stream's GET alike; one past the bound is answered 502", async () => {
-  // A port no one listens on yet, as the gateway's Service's while no pod of it is ready.
-  const free = createServer();
-  await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
-  const port = (free.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => free.close(() => resolve()));
+  // A port no one listens on yet, as the gateway's Service's while no pod of it is ready, held for the test.
+  const { host, port, release } = await heldPort();
   const { proxy, close } = await loopback(Context.empty(), { unreachedForMs: 10_000 });
   let gateway: Awaited<ReturnType<typeof standInBayma>> | null = null;
   try {
-    const endpoint = await Effect.runPromise(proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://127.0.0.1:${port}/mcp`, headers: {} })));
+    const endpoint = await Effect.runPromise(proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://${host}:${port}/mcp`, headers: {} })));
     const call = ask(endpoint, { body: '{"id":1}' });
     const stream = ask(endpoint, { method: "GET", body: null });
     // Started again 2 s on, at the same address.
     await new Promise((resolve) => setTimeout(resolve, 2_000));
-    gateway = await standInBayma(() => true, port);
+    gateway = await standInBayma(() => true, port, host);
     for (let waited = 0; gateway.asked.length < 2 && waited < 5_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
     gateway.finish();
     assert.deepEqual([(await call).status, (await stream).status], [200, 200]);
@@ -139,12 +137,13 @@ test("a request to a gateway not reached, as while it starts again, is passed ag
   // Not reached within its bound: 502, as before.
   const bounded = await loopback(Context.empty(), { unreachedForMs: 1_500 });
   try {
-    const endpoint = await Effect.runPromise(bounded.proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://127.0.0.1:${port}/mcp`, headers: {} })));
+    const endpoint = await Effect.runPromise(bounded.proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://${host}:${port}/mcp`, headers: {} })));
     const started = Date.now();
     assert.equal((await ask(endpoint)).status, 502);
     assert.ok(Date.now() - started >= 1_000, `answered in ${Date.now() - started} ms`);
   } finally {
     await bounded.close();
+    await release();
   }
 });
 
@@ -190,14 +189,12 @@ test("a request to a gateway whose connection is never made, its SYN unanswered,
 });
 
 test("a request to a gateway not reached whose body streams, of no stated length, so cannot be read whole first, is answered 502 at once, never passed again", async () => {
-  const free = createServer();
-  await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
-  const port = (free.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => free.close(() => resolve()));
+  // A port no one listens on yet, held for the test.
+  const { host, port, release } = await heldPort();
   const { proxy, close } = await loopback(Context.empty(), { unreachedForMs: 10_000 });
   let gateway: Awaited<ReturnType<typeof standInBayma>> | null = null;
   try {
-    const endpoint = await Effect.runPromise(proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://127.0.0.1:${port}/mcp`, headers: {} })));
+    const endpoint = await Effect.runPromise(proxy.reach("folder:claude:telegram:1", Effect.succeed({ url: `http://${host}:${port}/mcp`, headers: {} })));
     const started = Date.now();
     // Its body sent in chunks, of no Content-Length.
     const status = await new Promise<number | undefined>((resolve, reject) => {
@@ -212,12 +209,13 @@ test("a request to a gateway not reached whose body streams, of no stated length
     assert.equal(status, 502);
     assert.ok(Date.now() - started < 1_000, `answered in ${Date.now() - started} ms`);
     // The gateway there again, nothing of it is passed on after.
-    gateway = await standInBayma(() => true, port);
+    gateway = await standInBayma(() => true, port, host);
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     assert.deepEqual(gateway.asked, []);
   } finally {
     await close();
     await gateway?.close();
+    await release();
   }
 });
 
