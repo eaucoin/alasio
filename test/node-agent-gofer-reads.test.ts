@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Effect, Exit, Fiber, Schedule, type Scope } from "effect";
+import { Effect, Exit, Fiber, Logger, Schedule, type Scope } from "effect";
 
 import { makeGoferReads } from "../src/node-agent/gofer-reads.ts";
 import { S3Error } from "../src/node-agent/s3.ts";
@@ -177,6 +177,42 @@ test("a restore read whole before its resume, then revoked, or never resumed wit
       assert.ok(!existsSync(unresumed.urlsFile));
       assert.deepEqual(readdirSync(urlsDir), []);
       assert.ok(!reads.follows(HOLDER));
+    })
+  ));
+
+test("a restore read whole before its resume, its agent started again in between, keeps its URLs until its resume, then nothing of it is left, its reading all its pages said once", () =>
+  inDirectory((directory) =>
+    Effect.gen(function*() {
+      const file = join(directory, "run", "gofer-reads.json");
+      const urlsDir = join(directory, "urls");
+      const served = join(directory, "served");
+      const logged: string[] = [];
+      const said = Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))]);
+      const readAll = (): number => logged.filter((line) => line.startsWith(`the restore of ${HOLDER} has read all 8192 bytes`)).length;
+      const urlsFile = yield* Effect.scoped(Effect.gen(function*() {
+        const before = yield* makeGoferReads({ urlsDir, presign: counting(), file }).pipe(Effect.provide(said));
+        const followed = yield* before.follow(HOLDER, served, OBJECTS);
+        before.expect(followed.reader, 8192);
+        serve(served, 8192, 2);
+        assert.equal(before.readingOf(HOLDER), null);
+        return followed.urlsFile;
+      }));
+      assert.equal(readAll(), 1);
+      // Started again before its resume: still followed for its URLs, done reading, not said again.
+      const again = yield* makeGoferReads({ urlsDir, presign: counting(), file }).pipe(Effect.provide(said));
+      assert.ok(again.follows(HOLDER));
+      assert.ok(existsSync(urlsFile));
+      assert.equal(again.readingOf(HOLDER), null);
+      yield* Effect.sleep("1200 millis");
+      assert.ok(existsSync(urlsFile));
+      assert.equal(readAll(), 1);
+      // Resumed: followed no more, its URLs removed, and not signed again after.
+      again.resumed(HOLDER, 60_000);
+      assert.ok(!again.follows(HOLDER));
+      assert.deepEqual(readdirSync(urlsDir), []);
+      yield* Effect.sleep("1200 millis");
+      assert.deepEqual(readdirSync(urlsDir), []);
+      assert.equal(readAll(), 1);
     })
   ));
 
