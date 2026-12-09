@@ -134,6 +134,7 @@ const FollowedFile = Schema.fromJsonString(Schema.Struct({
     resumed: Schema.Boolean,
     ceiling: Schema.Number,
     expected: Schema.NullOr(Schema.Number),
+    read: Schema.Boolean,
   })),
 }));
 
@@ -199,7 +200,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
     if (file === undefined) return;
     const written = JSON.stringify({
       schemaVersion: 1,
-      restores: [...followed].map(([reader, { holder, servedFile, objects, until, resumed, ceiling, expected }]) => ({ reader, holder, servedFile, objects, until, resumed, ceiling, expected })),
+      restores: [...followed].map(([reader, { holder, servedFile, objects, until, resumed, ceiling, expected, read }]) => ({ reader, holder, servedFile, objects, until, resumed, ceiling, expected, read })),
     });
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -229,7 +230,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
           const until = restore.resumed && now < restore.ceiling ? Math.max(restore.until, Math.min(restore.ceiling, now + askedWindowMs)) : restore.until;
           if (until <= now) continue;
           const counted = servedIn(restore.servedFile);
-          followed.set(reader, { ...restore, until, served: counted?.bytes ?? 0, gets: counted?.gets ?? 0, grewAt: now, read: false });
+          followed.set(reader, { ...restore, until, served: counted?.bytes ?? 0, gets: counted?.gets ?? 0, grewAt: now });
           held.set(restore.holder, reader);
         }
         if (followed.size > 0) runSync(Effect.logInfo(`the node agent took back the following of ${followed.size} restores reading the snapshots bucket by URLs`));
@@ -297,6 +298,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
     if (restore.served < restore.expected) return false;
     if (!restore.read) {
       restore.read = true;
+      keep();
       runSync(Effect.logInfo(`the restore of ${restore.holder} has read all ${restore.expected} bytes of its pages from the bucket`));
     }
     if (restore.resumed) forget(reader, restore);
