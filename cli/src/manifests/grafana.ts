@@ -14,7 +14,9 @@
  * unified alerting is highly available: they find each other through a headless Service
  * and gossip on GOSSIP_PORT, one of them evaluates the rules and shares what it finds, and
  * their Alertmanagers, gossiping, send each notification once. A scale of min and max
- * apart is KEDA's to move on its CPU. It starts once it can log in to its database, which
+ * apart is KEDA's to move on its CPU; of a fixed count, an apply short of room for the
+ * workloads it rolls lets it go first, its dashboards and alerts away until they have rolled
+ * and it is put back (./common.ts LET_GO_FOR_ROOM_ANNOTATION). It starts once it can log in to its database, which
  * alasio lets it once the database is made, rather than failing and being restarted until
  * then.
  * Its settings and what it is provisioned with are its image's; what is the
@@ -32,6 +34,7 @@ import {
   helperResources,
   imagePullSecrets,
   labels,
+  letGoForRoom,
   MOVABLE,
   NAMESPACE,
   replicasOf,
@@ -104,7 +107,8 @@ export function grafanaObjects(config: InstallConfig): KubernetesObject[] {
   const deployment: V1Deployment = {
     apiVersion: "apps/v1",
     kind: "Deployment",
-    metadata,
+    // Let go first by an apply short of room, as the lake's readers are, its alerts held meanwhile.
+    metadata: { ...metadata, ...letGoForRoom(scaling) },
     spec: {
       ...replicasOf(scaling),
       strategy: replicated(scaling) ? { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } } : { type: "Recreate" },
