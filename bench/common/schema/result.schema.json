@@ -79,6 +79,11 @@
         "page_cache": { "enum": ["dropped", "kept", null] },
         "compaction_at_t0": { "enum": ["none", "running", null] },
         "exec_running_ms": { "$ref": "#/$defs/ms" },
+        "session_wait_ms": { "$ref": "#/$defs/ms" },
+        "added_session_wait_ms": { "type": ["number", "null"] },
+        "session_path_ms": { "$ref": "#/$defs/ms" },
+        "session_requests": { "type": ["integer", "null"], "minimum": 0 },
+        "session_unforwarded": { "type": ["integer", "null"], "minimum": 0 },
         "turn_wait_ms": { "$ref": "#/$defs/ms" },
         "added_latency_ms": { "type": ["number", "null"] },
         "t_llm_ms": { "$ref": "#/$defs/ms" }

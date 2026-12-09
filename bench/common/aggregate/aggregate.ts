@@ -186,7 +186,10 @@ const SHOWN: Readonly<Record<string, readonly (readonly [string, readonly string
   "restore-warm": RESTORE_TABLES,
   "restore-cold": RESTORE_TABLES,
   "save-after-cold": [["", ["save_total_ms", "unavailable_ms", "pause_reported_ms", "uploaded_bytes", "image_bytes"]]],
-  "turn-replay": [["", ["turn_wait_ms", "added_latency_ms", "probe_exec_ms"]]],
+  "turn-replay": [
+    ["", ["added_session_wait_ms", "session_wait_ms", "session_requests", "session_unforwarded"]],
+    ["the turn's whole wait and the session's requests whole, for comparison", ["added_latency_ms", "turn_wait_ms", "session_path_ms", "probe_exec_ms"]],
+  ],
 };
 
 const shown = (name: string, value: number): string => {

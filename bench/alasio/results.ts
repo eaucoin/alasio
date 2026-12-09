@@ -31,8 +31,13 @@ export const METRICS = [
   // (client); and as it was read before, of the probe's first exec, its own client's start and handshake with it.
   "orchestration_ms", "orchestration_how", "orchestration_with_client_ms",
   "loaded_bytes", "store_received_bytes", "disk_read_bytes", "read_amplification", "page_cache", "compaction_at_t0",
-  // The exec on the session running, which the first execs after a restore are reported net of; and a replayed turn's wait.
-  "exec_running_ms", "turn_wait_ms", "added_latency_ms", "t_llm_ms",
+  // The exec on the session running, which the first execs after a restore are reported net of.
+  "exec_running_ms",
+  // A replayed turn's: the gateway's hold of its session's requests on its path, and that less the run's T0 turn's, the bar's
+  // added latency; the session's requests whole, bayma's answers in them; how many there were, and how many of those the front
+  // passed on with no forward traced (./spans.ts sessionWait); the turn's whole wait, and that less the run's T0 turn's, which a
+  // control of the session running against itself measured past the bar with nothing added (./turns.ts); its model's T_llm.
+  "session_wait_ms", "added_session_wait_ms", "session_path_ms", "session_requests", "session_unforwarded", "turn_wait_ms", "added_latency_ms", "t_llm_ms",
 ] as const;
 export type Metrics = Partial<Record<(typeof METRICS)[number], number | string | null>>;
 

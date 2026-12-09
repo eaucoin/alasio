@@ -14,12 +14,18 @@
  * Codex (test/e2e/codex-stand-in.ts), waits T_llm from its turn's start, as the model's thinking
  * takes it, then makes its first tool call, the fixture's first exec, in a span of its own.
  *
- * Both of the wait's moments are the gateway's, on its own clock (./spans.ts turnWait): the arrival
- * at its front of the turn's first request for the session, and the hand-over to its proxy of the
- * exec's request. Where the job says (BENCH_PROMOTE), alasio promotes the chat's session as each
+ * What a turn waited on its session is the gateway's hold of the session's requests on the turn's
+ * path (./spans.ts sessionWait), from the arrival at its front of the turn's first request for the
+ * session to the hand-over to its proxy of the exec's request: each request from its arrival to its
+ * hand-over to bayma, a refused one until it is asked again. Its added latency is that less the
+ * same of the run's T0 turn, the session running (added_session_wait_ms). The turn's whole wait
+ * between the same two moments, and that less the run's T0 turn's (turn_wait_ms, added_latency_ms),
+ * are kept beside it: a running session's turn replayed against itself (T0-control) measured them
+ * past the bar's T0-T1 row with nothing added, as they hold the harness's own work, its model's
+ * T_llm, alasio's turn and bayma's answers, which vary by tens of ms from turn to turn whatever the
+ * session's tier. Where the job says (BENCH_PROMOTE), alasio promotes the chat's session as each
  * message comes, as an installation that freezes and promotes sessions does, and a turn's spans are kept from its message said, its
- * promote's among them. The added latency is that wait less the same of the run's T0 turn, the session
- * running.
+ * promote's among them.
  */
 import { execFile } from "node:child_process";
 
@@ -34,7 +40,7 @@ import { agentOk, coldCaches, driver, errorText, forgetWorkspace, gone, release,
 import { dropPageCache, shaping } from "./node.ts";
 import { emit, emitSpans, type Result, shapingExpected, type Tier } from "./results.ts";
 import { shapingBroken } from "./shaping.ts";
-import { awaitSpans, type Span, turnWait } from "./spans.ts";
+import { awaitSpans, sessionWait, type Span, turnWait } from "./spans.ts";
 import { COMMON, HOST, PROFILE } from "./settings.ts";
 
 /** The tiers a run replays a turn against, in order: T0 first, which the others' added latency is of (BENCH_TIERS, as T0,T1 or T0,T0-control, where the job says others). */
@@ -158,26 +164,40 @@ export async function replayTurns(fixture: string, sizeMib: number, run: number,
     const setup = await driver<{ readonly session_id: string }>(workspace, "setup", "--fixture", fixture, "--size-mib", String(sizeMib), "--run-id", runId, "--rate-mib-s", String(HOST.copy_mib_s), "--workspace", "/workspace");
     const code = await codeOf(fixture);
     const key = sessionKey(workspace);
-    const waits = new Map<Tier, number>();
+    const waits = new Map<Tier, { readonly turn: number; readonly session: number }>();
     for (const tier of TIERS) {
       const readied = await intoTier(workspace, tier);
       const { traceId, spanId, execMs, saidAt } = await replay(setup.session_id, code);
       const exec = { traceId, spanId };
       const { spans, complete } = await awaitSpans([workspace], saidAt - 1000, Date.now() + 60_000, [(found: readonly Span[]) => turnWait(found, key, exec, saidAt) !== null]);
       const waited = turnWait(spans, key, exec, saidAt);
-      if (waited !== null) waits.set(tier, waited.waitMs);
+      const held = sessionWait(spans, key, exec, saidAt);
+      const measured = waited !== null && held !== null;
+      if (measured) waits.set(tier, { turn: waited.waitMs, session: held.waitMs });
       const running = waits.get("T0");
       const result: Result = {
         fixture, sizeMib, run, phase: "turn-replay", tier,
-        ok: waited !== null,
-        failure: waited !== null ? null : `the gateway's spans of the turn did not say its wait (complete: ${complete})`,
-        metrics: { turn_wait_ms: waited?.waitMs ?? null, added_latency_ms: waited === null || running === undefined ? null : waited.waitMs - running, t_llm_ms: T_LLM_MS, probe_exec_ms: execMs },
-        details: { workspace, readied, trace_id: traceId, span_id: spanId, said_wall_ms: saidAt, ...(waited === null ? {} : { first_ns: String(waited.firstNs), forwarded_ns: String(waited.forwardedNs) }) },
+        ok: measured,
+        failure: measured ? null : `the gateway's spans of the turn did not say its wait (complete: ${complete})`,
+        metrics: {
+          session_wait_ms: held?.waitMs ?? null,
+          added_session_wait_ms: !measured || running === undefined ? null : held.waitMs - running.session,
+          session_path_ms: held?.pathMs ?? null,
+          session_requests: held?.requests.length ?? null,
+          session_unforwarded: held?.requests.filter(({ unforwarded }) => unforwarded).length ?? null,
+          turn_wait_ms: waited?.waitMs ?? null,
+          added_latency_ms: !measured || running === undefined ? null : waited.waitMs - running.turn,
+          t_llm_ms: T_LLM_MS, probe_exec_ms: execMs,
+        },
+        details: {
+          workspace, readied, trace_id: traceId, span_id: spanId, said_wall_ms: saidAt,
+          ...(measured ? { first_ns: String(waited.firstNs), forwarded_ns: String(waited.forwardedNs), session_requests: held.requests } : {}),
+        },
       };
       results.push(result);
       // From the message said, where its chat's sessions are promoted, so the spans kept hold the promote its message asked, before
-      // the turn's first request; else from that request.
-      if (waited !== null) windows.push({ result, fromMs: PROMOTING ? saidAt : Number(waited.firstNs) / 1e6, toMs: Number(waited.forwardedNs) / 1e6 });
+      // the turn's first request; else from that request; to the exec's last forward, a re-route's among them.
+      if (measured) windows.push({ result, fromMs: PROMOTING ? saidAt : Number(held.firstNs) / 1e6, toMs: Number(held.forwardedNs) / 1e6 });
     }
     const { spans } = await awaitSpans([workspace], started, Date.now() + 60_000, []);
     for (const { result, fromMs, toMs } of windows) emitSpans(result, fromMs, toMs, spans);
