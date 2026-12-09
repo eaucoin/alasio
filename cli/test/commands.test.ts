@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { type AddressInfo, createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -172,16 +172,6 @@ async function rig(t: TestContext): Promise<Rig> {
     },
     config: () => JSON.parse(readFileSync(configFile, "utf8")),
   };
-}
-
-/** A port of the loopback no one listens on now. */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  // A server listening on a TCP port has an address of its own.
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
 }
 
 /** The message `run` failed with. */
@@ -1555,15 +1545,22 @@ test("grafana forwards a port here to Grafana's pod until interrupted, and print
   t.after(() => grafana.close());
   // A server listening on a TCP port has an address of its own.
   kube.forwarded.set("alasio-grafana-0:3000", (grafana.address() as AddressInfo).port);
-  const port = await freePort();
+  // Any free port, which it says as it listens on it.
+  let port: number | null = null;
+  const said = (line: string) => {
+    const listened = /^Grafana is at http:\/\/127\.0\.0\.1:(\d+),/u.exec(line)?.[1];
+    if (listened !== undefined) port ??= Number(listened);
+  };
   let interrupt = () => {};
-  const running = runAlasio(["grafana", "--port", String(port)], { env, machine, until: new Promise((resolve) => (interrupt = resolve)) });
+  const running = runAlasio(["grafana", "--port", "0"], { env, machine, until: new Promise((resolve) => (interrupt = resolve)), printing: said });
   let answered: string | null = null;
-  for (let attempt = 0; attempt < 100 && answered === null; attempt++) {
+  try {
+    for (let attempt = 0; attempt < 100 && port === null; attempt++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(port !== null, "it said no port it listens on within 10 s");
     answered = await fetch(`http://127.0.0.1:${port}/api/health`).then((response) => response.text(), () => null);
-    if (answered === null) await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    interrupt();
   }
-  interrupt();
   const run = await running;
   assert.equal(answered, "grafana answers /api/health");
   assert.deepEqual(kube.forwards.at(-1), { namespace: "alasio", pod: "alasio-grafana-0", port: 3000 });

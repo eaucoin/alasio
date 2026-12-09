@@ -6,7 +6,7 @@
  * that types the test's answers. What it prints, logs and exits with is kept.
  */
 import { NodeServices } from "@effect/platform-node";
-import { ConfigProvider, Effect, type Exit, Layer, Logger, Sink, Stdio, Stream, type Terminal } from "effect";
+import { ConfigProvider, Effect, type Exit, Fiber, Layer, Logger, Sink, Stdio, Stream, type Terminal } from "effect";
 import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
 
@@ -40,11 +40,12 @@ const FIT_MACHINE = { platform: "linux", arch: "x64" } as const;
 /**
  * Runs `alasio ...args` with the environment `env`, on `machine`, of the kind `kind`,
  * where k3s and gVisor are `releases`, and a terminal that answers `answers`, or stdin
- * that reads `stdin`; interrupted, as by Ctrl-C, once `until` resolves, if given.
+ * that reads `stdin`; interrupted, as by Ctrl-C, once `until` resolves, if given; each line
+ * it prints with Console.log told to `printing`, if given, as the run goes, within 20 ms.
  */
 export async function runAlasio(
   args: readonly string[],
-  { env, machine, kind = FIT_MACHINE, releases = fakeReleases(), answers = [], stdin, until }: {
+  { env, machine, kind = FIT_MACHINE, releases = fakeReleases(), answers = [], stdin, until, printing }: {
     readonly env: Readonly<Record<string, string>>;
     readonly machine: FakeMachine;
     readonly kind?: { readonly platform: string; readonly arch: string };
@@ -52,6 +53,7 @@ export async function runAlasio(
     readonly answers?: ReadonlyArray<readonly Terminal.UserInput[]>;
     readonly stdin?: string;
     readonly until?: Promise<void>;
+    readonly printing?: (line: string) => void;
   },
 ): Promise<CliRun> {
   const terminal = fakeTerminal(answers);
@@ -63,7 +65,16 @@ export async function runAlasio(
   const { exit, printed } = await Effect.runPromise(
     Effect.gen(function*() {
       const run = Command.runWith(alasio, { version: "9.9.9", renderErrors: false })(args);
+      // What it prints, told as it goes, for a test that acts on it while the command runs.
+      let told = 0;
+      const tell = Effect.gen(function*() {
+        const lines = yield* TestConsole.logLines;
+        for (const line of lines.slice(told)) printing?.(String(line));
+        told = lines.length;
+      });
+      const telling = printing === undefined ? null : yield* Effect.forkChild(Effect.forever(Effect.andThen(tell, Effect.sleep("20 millis"))));
       const exit = yield* Effect.exit(until === undefined ? run : Effect.raceFirst(run, Effect.andThen(Effect.promise(() => until), Effect.interrupt)));
+      if (telling !== null) yield* Fiber.interrupt(telling);
       const printed = (yield* TestConsole.logLines).map(String);
       return { exit, printed };
     }).pipe(
