@@ -109,7 +109,7 @@ jobs:
           for setting in $SETTINGS; do
             case "$setting" in
               BENCH_BAYMA_REF=*) echo "ref=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;;
-              BENCH_BAYMA_NODE_OPTIONS=*) echo "node-options=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;;
+              BENCH_BAYMA_V8_FLAGS=*) echo "v8-flags=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;;
             esac
           done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,17 +136,21 @@ jobs:
         name: Put it over the agent image's, and push that
         env:
           IMAGES: ${{ inputs.images }}
-          NODE_OPTIONS_OF_BAYMA: ${{ steps.ref.outputs.node-options }}
+          V8_FLAGS_OF_BAYMA: ${{ steps.ref.outputs.v8-flags }}
         run: |
           user=$(docker buildx imagetools inspect "$IMAGES/alasio-agent:e2e" --format '{{json .Image}}' | jq -r '.config.User // ""')
-          tag=bayma-$(git -C bayma rev-parse --short=12 HEAD)${NODE_OPTIONS_OF_BAYMA:+-$(printf '%s' "$NODE_OPTIONS_OF_BAYMA" | tr -c 'a-z0-9' '-')}
+          tag=bayma-$(git -C bayma rev-parse --short=12 HEAD)${V8_FLAGS_OF_BAYMA:+-$(printf '%s' "$V8_FLAGS_OF_BAYMA" | tr -c 'a-z0-9' '-')}
           context="$RUNNER_TEMP/agent"
           mkdir -p "$context"
           cp -r bayma/dist/bayma "$context/bayma"
           printf '%s\n' 'ARG AGENT_IMAGE' 'FROM ${AGENT_IMAGE}' 'ARG IMAGE_USER' 'USER 0' 'RUN rm -f /opt/bayma/*.js' \
             'COPY bayma/ /opt/bayma/' 'USER ${IMAGE_USER}' >"$context/Dockerfile"
-          # Node's options for bayma's server, where the settings give some (BENCH_BAYMA_NODE_OPTIONS), as --trace-gc.
-          [ -z "$NODE_OPTIONS_OF_BAYMA" ] || printf 'ENV NODE_OPTIONS=%s\n' "$NODE_OPTIONS_OF_BAYMA" >>"$context/Dockerfile"
+          # V8's flags for bayma's Node, where the settings give some (BENCH_BAYMA_V8_FLAGS), as --trace-gc: set as it starts
+          # by a module it requires first, as NODE_OPTIONS takes no V8 flag itself.
+          if [ -n "$V8_FLAGS_OF_BAYMA" ]; then
+            printf 'require("node:v8").setFlagsFromString(%s);\n' "$(jq --null-input --arg flags "$V8_FLAGS_OF_BAYMA" '$flags')" >"$context/bayma/v8-flags.cjs"
+            printf '%s\n' 'ENV NODE_OPTIONS="--require /opt/bayma/v8-flags.cjs"' >>"$context/Dockerfile"
+          fi
           tooling/push-estargz.sh "$IMAGES/alasio-agent:$tag" "$context" \
             --build-arg "AGENT_IMAGE=$IMAGES/alasio-agent:e2e" --build-arg "IMAGE_USER=${user:-0}"
           echo "tag=$tag" | tee --append "$GITHUB_OUTPUT"
