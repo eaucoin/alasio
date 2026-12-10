@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { alasioScaleOf, alasioWaking, benchMemoryOf, copyOnWriteOf, describeAlasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
+import { alasioScaleOf, alasioWaking, benchCpuOf, benchMemoryOf, copyOnWriteOf, describeAlasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
 import { overlaid } from "./e2e/release-config.ts";
 import { createTelegramStub } from "./e2e/telegram-stub.ts";
 
@@ -73,6 +73,11 @@ test("BENCH_COW asks a run's cluster for copy-on-write saves when on, none when 
 test("BENCH_MEMORY gives the benchmark's instances its limit in Mi or Gi, 5Gi where unset or empty, and refuses any other value", () => {
   assert.deepEqual([benchMemoryOf("2Gi"), benchMemoryOf("1536Mi"), benchMemoryOf(""), benchMemoryOf(undefined)], ["2Gi", "1536Mi", "5Gi", "5Gi"]);
   for (const value of ["2G", "0Gi", "2.5Gi", "Gi", "2 Gi"]) assert.throws(() => benchMemoryOf(value), new RegExp(`BENCH_MEMORY is ${value.replace(".", "\\.")}, not a whole number of Mi or Gi`, "u"));
+});
+
+test("BENCH_CPU gives the benchmark's instances a whole number of CPUs, 2 where unset or empty, and refuses any other value", () => {
+  assert.deepEqual([benchCpuOf("4"), benchCpuOf(""), benchCpuOf(undefined)], ["4", "2", "2"]);
+  for (const value of ["0", "1.5", "2000m", "x"]) assert.throws(() => benchCpuOf(value), /not a whole number of CPUs/u);
 });
 
 test("a shard there is not is refused, with those there are", () => {

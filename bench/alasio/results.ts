@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { NODE_PINS } from "../../cli/src/cluster/node.ts";
 import { copiesOnWrite } from "../../src/node-agent/names.ts";
-import { BENCH_MEMORY, BENCH_MEMORY_DEFAULT, COPY_ON_WRITE_SAVES, TARGET } from "../../test/e2e/harness.ts";
+import { BENCH_CPU, BENCH_MEMORY, BENCH_MEMORY_DEFAULT, COPY_ON_WRITE_SAVES, TARGET } from "../../test/e2e/harness.ts";
 import type { Expected } from "./shaping.ts";
 import { type Span, spanLine } from "./spans.ts";
 import { ALASIO_UNDER_TEST, BAYMA_UNDER_TEST, BENCH_DIR, HOST, PROFILE, PROFILES, RELEASE_UNDER_TEST, TOXIPROXY, VARIANT } from "./settings.ts";
@@ -92,7 +92,7 @@ export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics,
     correctness,
     host: HOST,
     store: store.probed,
-    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}${COPY_ON_WRITE_SAVES && copiesOnWrite(RELEASE_UNDER_TEST, NODE_PINS.gvisor.copiesOnWriteSince) ? ", copy-on-write saves" : ""}${BENCH_MEMORY === BENCH_MEMORY_DEFAULT ? "" : `, instances of ${BENCH_MEMORY}`}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
+    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}${COPY_ON_WRITE_SAVES && copiesOnWrite(RELEASE_UNDER_TEST, NODE_PINS.gvisor.copiesOnWriteSince) ? ", copy-on-write saves" : ""}${BENCH_MEMORY === BENCH_MEMORY_DEFAULT ? "" : `, instances of ${BENCH_MEMORY}`}${BENCH_CPU === "2" ? "" : `, ${BENCH_CPU} CPUs`}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "local", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details: { ...details, restore_reads: store.readPath },

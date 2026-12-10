@@ -203,6 +203,16 @@ export function benchMemoryOf(value: string | undefined): string {
  */
 export const BENCH_MEMORY = benchMemoryOf(process.env["BENCH_MEMORY"]);
 
+/** The CPUs that `value`, BENCH_CPU's, gives the benchmark's instances: a whole number of them, 2 where unset or empty. */
+export function benchCpuOf(value: string | undefined): string {
+  if (value === undefined || value === "") return "2";
+  if (/^[1-9][0-9]*$/u.test(value)) return value;
+  throw new Error(`BENCH_CPU is ${value}, not a whole number of CPUs`);
+}
+
+/** The benchmark's instances' CPU limit, as BENCH_CPU asks, so that an arm can measure them under another. */
+export const BENCH_CPU = benchCpuOf(process.env["BENCH_CPU"]);
+
 /** The shards whose suites need an installation of their own, run only when selected. */
 const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake", "bench"];
 
@@ -925,7 +935,7 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // or the memory BENCH_MEMORY gives them.
       // The soak shard's request alasio's own, so its nodes hold as many sessions as alasio's would, and its tier policy prices
       // them as it would.
-      resources: { requests: { cpu: "50m", memory: SHARD === "soak" ? "512Mi" : "128Mi" }, limits: SHARD === "bench" ? { cpu: "2", memory: BENCH_MEMORY } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
+      resources: { requests: { cpu: "50m", memory: SHARD === "soak" ? "512Mi" : "128Mi" }, limits: SHARD === "bench" ? { cpu: BENCH_CPU, memory: BENCH_MEMORY } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
       // Never released within the run but in the snapshots, upgrade and wake shards: the other suites
       // reach sessions by exec in their pods, which is no exec of bayma's, and a release would end
       // their pods under them.
