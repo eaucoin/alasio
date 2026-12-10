@@ -32,6 +32,16 @@ export function workingSetLogged(lines: readonly string[]): { readonly bytes: nu
   return null;
 }
 
+/**
+ * The lines of a restored sandbox's boot log that time its restore's end and its resume, as the
+ * Sentry logs them: the restore's last steps, the working set's recording as the resume reaches it,
+ * just before the kernel is unpaused, and each request to bayma's save/restore socket with how long
+ * it took to its answer; what a restore's split from its resume to bayma's hook is read from.
+ */
+export function resumeLines(lines: readonly string[]): string[] {
+  return lines.filter((line) => /Starting to restore|Restore successful|recording the working set|request to the save\/restore socket|Working set: /u.test(line));
+}
+
 /** The last bracketed Go duration a line matching `pattern` of `lines` gives (runsc's "... took [1.5s]."), in milliseconds, or null. */
 function tookMs(lines: readonly string[], pattern: RegExp): number | null {
   const said = lines.findLast((line) => pattern.test(line));

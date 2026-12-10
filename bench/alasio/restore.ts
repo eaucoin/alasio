@@ -5,6 +5,7 @@
  * counters, the sandbox's boot log, and, of the `trace` variant, the pod's own steps as kubelet
  * says them. What alasio's spans say of it is read once the run is over (withSpans).
  */
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { V1Lease, V1Pod } from "@kubernetes/client-node";
@@ -19,7 +20,7 @@ import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.
 import { agentOk, checkpointRequest, driver, errorText, gone, liveCheckpoint, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
 import { bootLog, diskReadBytes, layerCacheBytes, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
 import type { Metrics } from "./results.ts";
-import { restoreLogged, workingSetLogged } from "./runsc-log.ts";
+import { restoreLogged, resumeLines, workingSetLogged } from "./runsc-log.ts";
 import { compactionAtT0, orchestration, resumeSteps, type Span } from "./spans.ts";
 import { BENCH_DIR, PAGE_CACHE, RELEASE_UNDER_TEST, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 
@@ -105,7 +106,10 @@ export async function restore<D = null>(node: string, workspace: string, session
   const layerCache = await layerCacheBytes(node);
   // Its binding's Lease as the restore left it bound.
   const lease = (await kube.get<V1Lease>(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS)))?.metadata?.resourceVersion ?? null;
-  const logged = restoreLogged(await bootLog(node, await sandboxIdOf(node, name)), standby);
+  const booted = await bootLog(node, await sandboxIdOf(node, name));
+  const logged = restoreLogged(booted, standby);
+  // What runsc logged of the restore's resume and of bayma's hook in it, with their times, kept beside the results.
+  writeFileSync(join(BENCH_DIR, "logs", `boot-${fixture}-${kind}-${runId}.txt`), `${resumeLines(booted).join("\n")}\n`);
   const { line: prepared, snapshot: restoredSnapshot } = await preparedLine(node, workspace, manifest.snapshot);
   const source = await sourceOf(node, pod, `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${workspace}/${restoredSnapshot}`);
   const logs = await loggedOf(node, workspace);
