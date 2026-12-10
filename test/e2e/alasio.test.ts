@@ -3022,10 +3022,23 @@ if (inShard("snapshots")) {
       } finally {
         await undoThrottles(throttled);
       }
-      // Its store back, its restore loads the rest, and a release asked again, deferred again for as long as it still loads, is
-      // saved: the session released into a snapshot, its REPL's value live in it.
-      await until(`${big} released once its store is back`, async () => ((await gatewayCall(await mainToken(big), "POST", "/release")).status === 204 ? true : undefined), 900_000);
-      await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
+      // What its pod's cgroup says of its memory as it goes on, its limits and whether the kernel killed in it, read every 5 s, and
+      // the node's kernel's word of any kill for memory: said as the test ends, however it ends.
+      const uid = (await sessionPod(big)).metadata?.uid ?? "";
+      const cgroupRead = `for c in $(ls -d /sys/fs/cgroup/kubepods*/*pod${uid}* /sys/fs/cgroup/kubepods*/*/*pod${uid.replaceAll("-", "_")}* /sys/fs/cgroup/kubepods/*/pod${uid} /sys/fs/cgroup/kubepods/pod${uid} 2>/dev/null); do ` +
+        `echo "$c: max $(cat $c/memory.max) swap.max $(cat $c/memory.swap.max 2>/dev/null) current $(cat $c/memory.current) peak $(cat $c/memory.peak 2>/dev/null) swap $(cat $c/memory.swap.current 2>/dev/null) events $(tr '\\n' ' ' < $c/memory.events)"; done; true`;
+      let lastRead = "";
+      const sampling = setInterval(() => void onNode(node, cgroupRead).then((read) => void (lastRead = read.trim() || lastRead), () => {}), 5_000);
+      try {
+        // Its store back, its restore loads the rest, and a release asked again, deferred again for as long as it still loads, is
+        // saved: the session released into a snapshot, its REPL's value live in it.
+        await until(`${big} released once its store is back`, async () => ((await gatewayCall(await mainToken(big), "POST", "/release")).status === 204 ? true : undefined), 900_000);
+        await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
+      } finally {
+        clearInterval(sampling);
+        t.diagnostic(`its pod's cgroup, as last read: ${lastRead.replaceAll("\n", " | ") || "never read"}`);
+        t.diagnostic(`its node's kernel of kills for memory: ${(await onNode(node, "dmesg 2>/dev/null | grep -iE 'oom|killed process|memory cgroup out of memory' | tail -n 20; true")).trim().replaceAll("\n", " | ") || "none said"}`);
+      }
       assert.ok(await snapshotOf(big), `${big} was released into no snapshot`);
       const seen = await repl.read(big, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [`checkpointed by ${big}`, `checkpointed by ${big}`]);
