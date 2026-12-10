@@ -266,6 +266,7 @@ import { makeStandbyRestores, StandbyRestoreRequest, type StandbyRestores } from
 import { makeStoreProxy, type StoreProxyError } from "./store-proxy.ts";
 import { type NodeMemory, nodeMemory, observeNodeMemory } from "./memory.ts";
 import { observeStorageUsage } from "./storage-usage.ts";
+import { makeSwapless } from "./swap.ts";
 
 /** What serveNodeAgent is given: where it listens, the token it takes, and the agent and workspaces it serves. */
 export interface NodeAgentServerOptions {
@@ -894,6 +895,8 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // What the node's memory holds, its sandboxes' and the budget of what is held ahead, as gauges and as its API answers it.
   const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT, ...(freezing ? { frozenDir: frozenDir(runDir), leases } : {}) };
   yield* observeNodeMemory(memory);
+  // Its node's pods kept off swap, every one, as they are made and at each sweep (./swap.ts).
+  yield* makeSwapless({ nodeRoot: NODE_ROOT, host });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
   const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });

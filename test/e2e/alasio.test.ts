@@ -3454,6 +3454,89 @@ if (inShard("tiers")) {
   });
 }
 
+if (inShard("tiers")) {
+  describe("sessions kept off swap, on a node that has swap", { skip: TARGET !== "host" && "the host target's node is the machine itself, its systemd and its swap" }, () => {
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      await tg.say("/service codex");
+      await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+    });
+
+    after(() => {
+      telegram?.close();
+    });
+
+    test("a session's pod slice and sandbox scope are held off swap through systemd, through a daemon-reload, under memory pressure on a node whose own processes swap, and leave no setting behind once the pod is gone", { timeout: 30 * 60_000 }, async (t) => {
+      // zram's swap, as the hosted runner has it; made where it has none, and removed after.
+      let made: string | null = null;
+      if ((await onNode("", "swapon --show=NAME --noheadings")).trim() === "") {
+        made = (await onNode("", "modprobe zram && zramctl --find --size 1G")).trim();
+        await onNode("", `mkswap ${made} >/dev/null && swapon ${made}`);
+      }
+      try {
+        t.diagnostic(`the node's swap: ${(await onNode("", "swapon --show --noheadings")).trim().replaceAll("\n", "; ")}`);
+        const session = await newSession("none");
+        const { sessionId } = await repl.set(session, "kept off swap");
+        const pod = await sessionPod(session);
+        const uid = (pod.metadata?.uid ?? "").replaceAll("-", "_");
+        const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
+        assert.notEqual(slice, "", `the pod ${pod.metadata?.name} has no slice`);
+        const cgroups = [slice, ...(await onNode("", `ls -d ${slice}/*.scope`)).trim().split("\n").filter(Boolean)];
+        const unit = (cgroup: string) => cgroup.slice(cgroup.lastIndexOf("/") + 1);
+        /** Each cgroup's unit, its memory.swap.max and its memory.zswap.writeback, or - where the kernel has none. */
+        const values = async () =>
+          (await onNode("", cgroups.map((cgroup) => `echo "${unit(cgroup)} $(cat ${cgroup}/memory.swap.max) $(cat ${cgroup}/memory.zswap.writeback 2>/dev/null || echo -)"`).join("; "))).trim().split("\n");
+        const off = (said: readonly string[]) => said.every((line) => / 0 (?:0|-)$/u.test(line));
+        // The agent's, within a sweep of the pod's making.
+        await until(`the cgroups of ${pod.metadata?.name} off swap`, async () => (off(await values()) ? true : undefined), 60_000);
+        // Through a daemon-reload, which writes each unit's cgroup anew from what systemd keeps of it: read at once, before any sweep.
+        const reloaded = (await onNode("", `systemctl daemon-reload && ${cgroups.map((cgroup) => `echo "${unit(cgroup)} $(cat ${cgroup}/memory.swap.max) $(cat ${cgroup}/memory.zswap.writeback 2>/dev/null || echo -)"`).join("; ")}`)).trim().split("\n");
+        assert.ok(off(reloaded), reloaded.join("\n"));
+        assert.equal((await onNode("", `systemctl show --property=MemorySwapMax --value ${unit(slice)}`)).trim(), "0");
+
+        // Pressure: 256 MiB filled, then the slice held below its anonymous and shared memory, which only swap could take.
+        await repl.fill(session, 256);
+        const stat = await onNode("", `cat ${slice}/memory.stat`);
+        const anonymous = ["anon", "shmem"].reduce((sum, key) => sum + Number(new RegExp(`^${key} ([0-9]+)$`, "mu").exec(stat)?.[1] ?? 0), 0);
+        const high = Math.max(anonymous - 128 * 1024 ** 2, 64 * 1024 ** 2);
+        await onNode("", `systemctl set-property --runtime ${unit(slice)} MemoryHigh=${high}`);
+        try {
+          // Beside it, a scope of the node's own, let swap, held to 32 MiB and given 128 MiB: what it swapped.
+          const swapped = Number((await onNode("", `systemd-run --scope --quiet -p MemoryHigh=32M -p MemorySwapMax=infinity python3 -c "
+b = bytearray(128 << 20)
+for i in range(0, len(b), 4096): b[i] = 1
+import time; time.sleep(2)
+cg = open('/proc/self/cgroup').read().strip().split('::')[1]
+print(open('/sys/fs/cgroup' + cg + '/memory.swap.current').read().strip())
+"`)).trim());
+          assert.ok(swapped > 0, "the node swapped nothing of a scope let swap and held below what it holds, so the session's held off swap proves nothing");
+          await new Promise((resolve) => setTimeout(resolve, 10_000));
+          const held = await onNode("", `cat ${slice}/memory.swap.current; grep -E '^(zswap|zswapped) ' ${slice}/memory.stat`);
+          t.diagnostic(`the scope let swap swapped ${swapped} bytes; the session's slice, held to ${high} bytes: ${held.trim().replaceAll("\n", ", ")}`);
+          const [current, ...zswap] = held.trim().split("\n");
+          assert.equal(current, "0", held);
+          assert.ok(zswap.every((line) => line.endsWith(" 0")), held);
+        } finally {
+          await onNode("", `systemctl set-property --runtime ${unit(slice)} MemoryHigh=infinity`);
+        }
+        const seen = await repl.read(session, sessionId);
+        assert.equal(seen.live, "kept off swap");
+
+        // Its settings systemd's, a transient unit's, which go with it: none left once its pod is gone.
+        const kept = async () => (await onNode("", `ls -d ${cgroups.flatMap((cgroup) => ["transient", "system.control"].map((dir) => `/run/systemd/${dir}/${unit(cgroup)}.d`)).join(" ")} 2>/dev/null || true`)).trim();
+        t.diagnostic(`while its pod runs, systemd keeps its settings in ${(await kept()).replaceAll("\n", ", ")}`);
+        await kube.remove(ref("Pod", pod.metadata?.name ?? "", SESSIONS));
+        await until(`the slice of ${pod.metadata?.name} gone`, async () => ((await onNode("", `[ -d ${slice} ] && echo there || true`)).trim() === "" ? true : undefined), 300_000);
+        assert.equal(await kept(), "");
+      } finally {
+        if (made !== null) await onNode("", `swapoff ${made} && zramctl --reset ${made}`);
+      }
+    });
+  });
+}
+
 if (inShard("hold")) {
   describe("a session held frozen for an hour, as long as frozenHoldMax holds one by default", () => {
     before(async () => {
