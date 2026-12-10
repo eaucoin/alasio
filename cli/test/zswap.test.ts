@@ -53,7 +53,16 @@ function scriptMachine(t: TestContext) {
   write("/sys/block/loop7/loop/dio", "1\n");
   mkdirSync(join(root, "var", "lib"), { recursive: true });
   const fakes: Record<string, string> = {
-    uname: `echo "$(cat ${fake}/kernel 2>/dev/null || echo 6.12.113+deb13-amd64)"`,
+    // A cgroup made reads its zswap writeback as the kernel makes it: 1, of a kernel whose writeback holds of the hierarchy,
+    // unless the test says the kernel takes its parent's.
+    mkdir: `case "$1" in
+  ${root}/sys/fs/cgroup/*) /bin/mkdir "$1" && if [ -e ${fake}/inherits ] || { [ -e ${fake}/inherits-kubepods ] && [[ "$1" == */kubepods.slice/* ]]; }; then cat "$(dirname "$1")/memory.zswap.writeback" > "$1/memory.zswap.writeback"; else echo 1 > "$1/memory.zswap.writeback"; fi; [ -e ${fake}/no-memory ] && rm "$1/memory.zswap.writeback" || true ;;
+  *) exec /bin/mkdir "$@" ;;
+esac`,
+    rmdir: `case "$1" in
+  ${root}/sys/fs/cgroup/*) rm -rf "$1" ;;
+  *) exec /bin/rmdir "$@" ;;
+esac`,
     // systemd: its version; set-property writes the controls it is given, as systemd realises a unit's cgroup.
     systemctl: `case "$1" in
   --version) echo "systemd $(cat ${fake}/systemd 2>/dev/null || echo 257) (257.9-1)"; echo "+PAM" ;;
@@ -107,10 +116,10 @@ esac; else exec /usr/bin/stat "$@"; fi`,
   return { root, run, ran, set, write, read, table: () => readFileSync(join(fake, "table"), "utf8") };
 }
 
-test("the script's check refuses, saying why and changing nothing, a kernel without hierarchical writeback, no zswap, a missing tool or module, another swap, a crash kernel, a filesystem not ext4 or xfs, or too little room; and passes a machine that has all it needs", (t) => {
+test("the script's check refuses, saying why and changing nothing, a kernel whose writeback is not of the hierarchy, as a throwaway cgroup made under one at 0 reads 0, no zswap, a missing tool or module, another swap, a crash kernel, a filesystem not ext4 or xfs, or too little room; and passes a machine that has all it needs", (t) => {
   const refusals: [string, (at: ReturnType<typeof scriptMachine>) => void, RegExp][] = [
-    ["6.10", (at) => at.set("kernel", "6.10.14-generic"), /^the kernel is 6\.10\.14-generic, whose memory\.zswap\.writeback does not hold of a cgroup's descendants: 6\.11 or later is needed$/u],
-    ["5.15", (at) => at.set("kernel", "5.15.0-91-generic"), /^the kernel is 5\.15/u],
+    ["per cgroup", (at) => at.set("inherits"), /^a cgroup made under alasio-zswap-check, whose zswap writeback is 0, reads 0, not 1: the kernel keeps writeback of each cgroup alone/u],
+    ["no memory controller", (at) => at.set("no-memory"), /^a cgroup made under alasio-zswap-check, whose zswap writeback is 0, reads none, not 1/u],
     ["no zswap", (at) => rmSync(join(at.root, "sys/module/zswap/parameters/enabled")), /^the kernel has no zswap/u],
     ["no writeback", (at) => rmSync(join(at.root, "sys/fs/cgroup/system.slice/memory.zswap.writeback")), /^the kernel's cgroups have no memory\.zswap\.writeback$/u],
     ["no modules", (at) => at.set("no-modules"), /^the kernel cannot load loop, dm_crypt and lz4$/u],
@@ -128,6 +137,7 @@ test("the script's check refuses, saying why and changing nothing, a kernel with
     assert.equal(checked.code, 1, `${what}: ${checked.stdout}${checked.stderr}`);
     assert.match(checked.stdout.trim(), said, what);
     assert.ok(!existsSync(join(at.root, "var/lib/alasio")), `${what}: the check made the swap's directory`);
+    assert.ok(!existsSync(join(at.root, "sys/fs/cgroup/alasio-zswap-check")), `${what}: the check left its throwaway cgroup`);
     assert.ok(!at.ran().some((line) => /^(dmsetup create|losetup --find|fallocate|swapon|mkswap)/u.test(line)), `${what}: ${at.ran().join("\n")}`);
   }
   const at = scriptMachine(t);
@@ -307,4 +317,19 @@ test("at each boot the service runs before k3s, its modules loaded and the disks
   assert.equal(at.run("start").code, 0);
   const key = (table: string) => table.split(" ")[4];
   assert.notEqual(key(at.table()), key(first));
+});
+
+test("the script's start proves the pods' slice's writeback holds of the cgroups kubelet makes under it, a throwaway made and removed there, and turns no swap on where it does not", (t) => {
+  const at = scriptMachine(t);
+  const started = at.run("start");
+  assert.equal(started.code, 0, started.stdout);
+  assert.ok(at.ran().includes(`mkdir ${at.root}/sys/fs/cgroup/kubepods.slice/alasio-zswap-proof`), at.ran().join("\n"));
+  assert.ok(!existsSync(join(at.root, "sys/fs/cgroup/kubepods.slice/alasio-zswap-proof")));
+  // A kernel that keeps each cgroup's alone, as the throwaway reads the slice's 0: refused before the device, no swap on.
+  const old = scriptMachine(t);
+  old.set("inherits-kubepods");
+  const refused = old.run("start");
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /^a cgroup made under kubepods\.slice, whose zswap writeback is 0, reads 0, not 1/u);
+  assert.ok(!old.ran().some((line) => /^(losetup --find|dmsetup create|swapon)/u.test(line)), old.ran().join("\n"));
 });
