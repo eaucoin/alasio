@@ -151,11 +151,12 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     const restoredBefore = VARIANT === "restored" ? await restoreBefore(workspace, sessionId, fixture) : null;
     if (restoredBefore !== null) {
       // W, as runsc recorded it, ended at the first exec's answer, or by its window (WORKING_SET_CUT).
-      const { cut, firstExecMs, logged, checkpoint } = restoredBefore.w;
+      const { cut, firstExecMs, logged, checkpoint, askedWallMs } = restoredBefore.w;
       hold({
         fixture, sizeMib, run, phase: "working-set", ok: logged !== null, failure: logged === null ? "runsc logged no working set of the restore" : null,
         metrics: { working_set_bytes: logged?.bytes ?? null, working_set_window_ms: logged?.windowMs ?? null, first_exec_ms: firstExecMs },
-        details: { cut, extents: logged?.extents ?? null, checkpoint, toolbelt_again: restoredBefore["toolbelt_again"], t0_wall_ms: restoredAt },
+        // The first exec asked and answered on the wall clock, which bayma's log lines are read against.
+        details: { cut, extents: logged?.extents ?? null, checkpoint, toolbelt_again: restoredBefore["toolbelt_again"], t0_wall_ms: restoredAt, asked_wall_ms: askedWallMs, answered_wall_ms: askedWallMs + firstExecMs },
       }, restoredAt, restoredAt + firstExecMs);
       if (cut === "paused") return;
     }

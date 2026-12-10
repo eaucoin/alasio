@@ -223,7 +223,7 @@ const WORKING_SET_HELD_MS = 6000;
  * first, and of the save; the working set recorded, as its line says it, for the job's `working-set`
  * line, with how its recording ended.
  */
-export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown> & { readonly w: { readonly cut: typeof WORKING_SET_CUT; readonly firstExecMs: number; readonly logged: ReturnType<typeof workingSetLogged>; readonly checkpoint: Record<string, unknown> | null } }> {
+export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown> & { readonly w: { readonly cut: typeof WORKING_SET_CUT; readonly firstExecMs: number; readonly logged: ReturnType<typeof workingSetLogged>; readonly checkpoint: Record<string, unknown> | null; readonly askedWallMs: number } }> {
   const bound = await boundPodOf(workspace);
   if (!bound) throw new Error(`no pod is bound to ${workspace}`);
   const released = await release(workspace);
@@ -240,7 +240,7 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
     const { node, request } = await checkpointRequest(workspace);
     const saved = await liveCheckpoint(node, request);
     if ("failed" in saved) throw new Error(`the live checkpoint that ends the working set's recording failed: ${saved.failed}`);
-    checkpoint = { ms: saved.ms, snapshot: saved.manifest.snapshot, asked_after_ms: firstMs };
+    checkpoint = { ms: saved.ms, snapshot: saved.manifest.snapshot, asked_after_ms: firstMs, asked_wall_ms: asked };
   } else if (WORKING_SET_CUT === "paused") {
     // Nothing of the application runs from the pause on, so what it touched is what it touched to the answer, and
     // no save hook runs in it; the image goes to a directory of the bench's own, removed after.
@@ -248,12 +248,13 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
     const runsc = `${gvisorDirectory(RELEASE_UNDER_TEST)}/runsc --root=${RUNSC_ROOT}`;
     const image = join(BENCH_DIR, `working-set-cut-${workspace}`);
     await onNode(node, `${runsc} pause ${request.containerId}`);
-    const pausedAfterMs = Date.now() - asked;
+    const pausedWallMs = Date.now();
+    const pausedAfterMs = pausedWallMs - asked;
     const checkpointed = Date.now();
     const said = await onNode(node, `mkdir -p '${image}' && ${runsc} checkpoint --image-path='${image}' --compression=none --leave-running --load-wait=120s ${request.containerId} 2>&1; done=$?; rm -rf '${image}'; ${runsc} resume ${request.containerId} 2>&1 || done=1; exit $done`)
       .then(() => null, (error: unknown) => errorText(error));
     if (said !== null) throw new Error(`the checkpoint that ends the working set's recording failed: ${said}`);
-    checkpoint = { ms: Date.now() - checkpointed, paused_after_ms: pausedAfterMs, asked_after_ms: firstMs };
+    checkpoint = { ms: Date.now() - checkpointed, paused_after_ms: pausedAfterMs, asked_after_ms: firstMs, paused_wall_ms: pausedWallMs, resumed_wall_ms: Date.now() };
   } else {
     await sleep(WORKING_SET_HELD_MS);
   }
@@ -268,7 +269,7 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
   return {
     release_ms: released.ms, first_exec_ms: firstMs, toolbelt_again: said.some((line) => line.includes("installing the toolbelt again")),
     working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets|save request|Sandbox save started|Synced the sandbox|save\/restore/u.test(line)),
-    w: { cut: WORKING_SET_CUT, firstExecMs: firstMs, logged: workingSetLogged(lines), checkpoint },
+    w: { cut: WORKING_SET_CUT, firstExecMs: firstMs, logged: workingSetLogged(lines), checkpoint, askedWallMs: asked },
   };
 }
 
