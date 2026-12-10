@@ -57,7 +57,7 @@ import { type Client, probeExecMs, type Probed, restore, restoreBefore, restoreO
 import { saveLogged } from "./runsc-log.ts";
 import { shapingBroken, tornDown } from "./shaping.ts";
 import { awaitSpans, hasSpan, liveDurableMs, releaseDurableMs } from "./spans.ts";
-import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT } from "./settings.ts";
+import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 import { storeMeasures } from "./store.ts";
 import { replayTurns } from "./turns.ts";
 
@@ -108,7 +108,9 @@ interface Held {
  * alasio's spans of it are read from the lake, which fill what the spans say of each.
  */
 async function runOnce(fixture: string, sizeMib: number, run: number, runId: string): Promise<void> {
-  const phases: readonly Phase[] = ["exec-running", ...(VARIANT === "restored" ? ["working-set" as const] : []), "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
+  // A working set cut by runsc's own checkpoint leaves the sandbox's last save another than its agent's, which its next live save
+  // is a delta of: such a run ends with its working set (WORKING_SET_CUT).
+  const phases: readonly Phase[] = WORKING_SET_CUT === "paused" ? ["exec-running", "working-set"] : ["exec-running", ...(VARIANT === "restored" ? ["working-set" as const] : []), "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
   const runStarted = Date.now();
   // How the store was reached, counted before the run, so that a run whose reads the profile did not shape fails.
   const shapedBefore = await shaping();
@@ -155,6 +157,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
         metrics: { working_set_bytes: logged?.bytes ?? null, working_set_window_ms: logged?.windowMs ?? null, first_exec_ms: firstExecMs },
         details: { cut, extents: logged?.extents ?? null, checkpoint, t0_wall_ms: restoredAt },
       }, restoredAt, restoredAt + firstExecMs);
+      if (cut === "paused") return;
     }
 
     phase = "save-live";

@@ -60,7 +60,8 @@ export const MIXED_LOAD = (MIXED?.[1] ?? null) as "release" | "saves" | "fill" |
  * its first exec answers (`saved`), which counts what the save's wait for the image's pages and its hook in
  * the sandbox touch too; or by a pause as soon as that exec answers, then runsc's own checkpoint of the paused
  * sandbox with no hook (`paused`), so that what it recorded is W, the bytes the restore touched to that
- * answer, as the bounds take it.
+ * answer, as the bounds take it; that checkpoint is the sandbox's last save, of which the agent's next live save
+ * would be no delta, so a `paused` run ends with its working set.
  */
 export const WORKING_SET_CUT = (() => {
   const said = process.env["BENCH_WORKING_SET"] ?? "window";
