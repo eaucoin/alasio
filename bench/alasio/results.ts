@@ -40,8 +40,8 @@ export const METRICS = [
   // and the median of its round trips from the gateway to its bayma, less bayma's own spans (./spans.ts rpcTrips).
   "session_wait_ms", "added_session_wait_ms", "session_path_ms", "session_requests", "session_unforwarded", "turn_wait_ms", "added_latency_ms", "t_llm_ms",
   "session_rpc_ms",
-  // Of `restored`'s restore before its saves, W: the working set runsc recorded, and over how long, its recording ended by a live
-  // save at its first exec's answer, or by its window (./restore.ts restoreBefore).
+  // Of `restored`'s restore before its saves, W: the working set runsc recorded, and over how long, its recording ended at its
+  // first exec's answer, or by its window (./restore.ts restoreBefore).
   "working_set_bytes", "working_set_window_ms",
 ] as const;
 export type Metrics = Partial<Record<(typeof METRICS)[number], number | string | null>>;

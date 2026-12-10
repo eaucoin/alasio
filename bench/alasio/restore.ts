@@ -5,21 +5,23 @@
  * counters, the sandbox's boot log, and, of the `trace` variant, the pod's own steps as kubelet
  * says them. What alasio's spans say of it is read once the run is over (withSpans).
  */
+import { join } from "node:path";
+
 import type { V1Lease, V1Pod } from "@kubernetes/client-node";
 
 import { BINDING_LABEL, keyHash, leaseName } from "../../src/binder/names.ts";
 import { STANDBY_ANNOTATION, STANDBY_LABEL } from "../../src/kube/sandbox-shape.ts";
 import type { Manifest } from "../../src/node-agent/agent.ts";
 import { memoryByTier, type NodeMemory, type SandboxTier } from "../../src/node-agent/memory.ts";
-import { SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
+import { gvisorDirectory, RUNSC_ROOT, SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { boundPodOf, kube, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
-import { agentOk, checkpointRequest, driver, gone, liveCheckpoint, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
+import { agentOk, checkpointRequest, driver, errorText, gone, liveCheckpoint, loggedOf, msBetween, preparedLine, release, restores, sleep, sourceOf, watchRestore } from "./alasio.ts";
 import { bootLog, diskReadBytes, layerCacheBytes, podMemory, sandboxIdOf, storeBytes, storeQuiet } from "./node.ts";
 import type { Metrics } from "./results.ts";
 import { restoreLogged, workingSetLogged } from "./runsc-log.ts";
 import { compactionAtT0, orchestration, resumeSteps, type Span } from "./spans.ts";
-import { PAGE_CACHE, VARIANT, WORKING_SET_CUT } from "./settings.ts";
+import { BENCH_DIR, PAGE_CACHE, RELEASE_UNDER_TEST, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 
 /** What the driver's probe says of a restore (bench/common/driver/driver.ts probe). */
 export interface Probed {
@@ -208,14 +210,16 @@ const WORKING_SET_HELD_MS = 6000;
 
 /**
  * `restored`'s release and restore of the session before its saves, the restore asked by the
- * fixture's first exec as alasio's next request asks it, with the node's page cache kept, and the
- * session then left to run past the working-set-window, or, where the job says
- * (BENCH_WORKING_SET=first-answer), saved live as soon as that exec answers, which ends runsc's
- * recording of its working set then: what runsc logged of the working set it recorded, and of the
- * one it read first; the working set recorded, W, as its line says it, for the job's
- * `working-set` line, with how its recording ended (`cut`).
+ * fixture's first exec as alasio's next request asks it, with the node's page cache kept; then, as
+ * the job says (BENCH_WORKING_SET, ./settings.ts WORKING_SET_CUT), the session left to run past
+ * runsc's working-set-window (`window`), saved live by its node's agent as soon as that exec answers
+ * (`saved`), or, as soon as it answers, paused by runsc and checkpointed by runsc itself, with no
+ * save hook and its pages left where they are, then resumed (`paused`), each checkpoint ending runsc's
+ * recording of the working set: what runsc logged of the working set it recorded, of the one it read
+ * first, and of the save; the working set recorded, as its line says it, for the job's `working-set`
+ * line, with how its recording ended.
  */
-export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown> & { readonly w: { readonly cut: "first-answer" | "window"; readonly firstExecMs: number; readonly logged: ReturnType<typeof workingSetLogged>; readonly checkpoint: Record<string, unknown> | null } }> {
+export async function restoreBefore(workspace: string, sessionId: string, fixture: string): Promise<Record<string, unknown> & { readonly w: { readonly cut: typeof WORKING_SET_CUT; readonly firstExecMs: number; readonly logged: ReturnType<typeof workingSetLogged>; readonly checkpoint: Record<string, unknown> | null } }> {
   const bound = await boundPodOf(workspace);
   if (!bound) throw new Error(`no pod is bound to ${workspace}`);
   const released = await release(workspace);
@@ -228,11 +232,24 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
   await driver(workspace, "first", "--session", sessionId, "--fixture", fixture);
   const firstMs = Date.now() - asked;
   let checkpoint: Record<string, unknown> | null = null;
-  if (WORKING_SET_CUT === "first-answer") {
+  if (WORKING_SET_CUT === "saved") {
     const { node, request } = await checkpointRequest(workspace);
     const saved = await liveCheckpoint(node, request);
     if ("failed" in saved) throw new Error(`the live checkpoint that ends the working set's recording failed: ${saved.failed}`);
     checkpoint = { ms: saved.ms, snapshot: saved.manifest.snapshot, asked_after_ms: firstMs };
+  } else if (WORKING_SET_CUT === "paused") {
+    // Nothing of the application runs from the pause on, so what it touched is what it touched to the answer, and
+    // no save hook runs in it; the image goes to a directory of the bench's own, removed after.
+    const { node, request } = await checkpointRequest(workspace);
+    const runsc = `${gvisorDirectory(RELEASE_UNDER_TEST)}/runsc --root=${RUNSC_ROOT}`;
+    const image = join(BENCH_DIR, `working-set-cut-${workspace}`);
+    await onNode(node, `${runsc} pause ${request.containerId}`);
+    const pausedAfterMs = Date.now() - asked;
+    const checkpointed = Date.now();
+    const said = await onNode(node, `mkdir -p '${image}' && ${runsc} checkpoint --image-path='${image}' --compression=none --leave-running --load-wait=120s ${request.containerId} 2>&1; done=$?; rm -rf '${image}'; ${runsc} resume ${request.containerId} 2>&1 || done=1; exit $done`)
+      .then(() => null, (error: unknown) => errorText(error));
+    if (said !== null) throw new Error(`the checkpoint that ends the working set's recording failed: ${said}`);
+    checkpoint = { ms: Date.now() - checkpointed, paused_after_ms: pausedAfterMs, asked_after_ms: firstMs };
   } else {
     await sleep(WORKING_SET_HELD_MS);
   }
@@ -240,7 +257,8 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
   if (!restored) throw new Error(`no pod is bound to ${workspace} after its restore before the saves`);
   const lines = await bootLog(restored.node, await sandboxIdOf(restored.node, restored.name));
   return {
-    release_ms: released.ms, first_exec_ms: firstMs, working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets/u.test(line)),
+    release_ms: released.ms, first_exec_ms: firstMs,
+    working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets|save request|Sandbox save started|Synced the sandbox|save\/restore/u.test(line)),
     w: { cut: WORKING_SET_CUT, firstExecMs: firstMs, logged: workingSetLogged(lines), checkpoint },
   };
 }

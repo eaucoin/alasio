@@ -10,7 +10,7 @@
  *    never stopped, which the first execs after a restore are reported net of;
  *    (in the `restored` variant, the session then released and restored by its first exec, with the
  *    node's page cache kept, and the working set runsc recorded of it written as phase `working-set`:
- *    W, where the job ends the recording at that exec's answer, BENCH_WORKING_SET=first-answer);
+ *    W, where the job ends the recording at that exec's answer, BENCH_WORKING_SET=paused or saved);
  * 2. save-live: the node agent's live checkpoint, asked of the agent as the gateway's keepLive asks
  *    it; its unavailability the largest gap the fixture's ticker saw;
  * 3. save-stop: the gateway's release (POST /release), as alasio's own;
@@ -148,7 +148,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     const restoredAt = Date.now();
     const restoredBefore = VARIANT === "restored" ? await restoreBefore(workspace, sessionId, fixture) : null;
     if (restoredBefore !== null) {
-      // W, as runsc recorded it, ended by the live save at the first exec's answer, or by its window (WORKING_SET_CUT).
+      // W, as runsc recorded it, ended at the first exec's answer, or by its window (WORKING_SET_CUT).
       const { cut, firstExecMs, logged, checkpoint } = restoredBefore.w;
       hold({
         fixture, sizeMib, run, phase: "working-set", ok: logged !== null, failure: logged === null ? "runsc logged no working set of the restore" : null,
