@@ -156,8 +156,9 @@ test("a release at or past the first that takes copy-on-write checkpoints takes 
   for (const release of ["20261102.0-eaucoin.12", "20261102.0-eaucoin.11", "20990101.0"]) {
     assert.ok(!flags(release, since).some((flag) => flag.startsWith("--cow")), release);
   }
-  // As pinned: the first release that takes them is past the releases alasio keeps until it is pinned.
+  // As pinned: the first release that takes them is the one alasio runs now.
   assert.equal(pins.gvisor.copiesOnWriteSince, since);
+  assert.equal(pins.gvisor.releases[0]?.release, since);
 });
 
 test("a release at or past the first that spares chosen files from a restore's checks has runsc check none of the files an attach writes, and one before it, which knows no such flag, checks every file", () => {
