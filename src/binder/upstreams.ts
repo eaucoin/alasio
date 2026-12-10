@@ -19,11 +19,11 @@
 import { Agent } from "node:http";
 
 /**
- * How long a socket is kept idle: below the keep-alive timeout of the bayma alasio pins, Node's
- * default of 5 s, after which bayma's server ends it, so the front never takes one its server let
- * go of for that.
+ * How long a socket is kept idle: below the keep-alive timeout of the bayma alasio pins, 10
+ * minutes (its server's --keep-alive-ms unless told, which it says as `Keep-Alive: timeout=600`),
+ * after which bayma's server ends it, so the front never takes one its server let go of for that.
  */
-export const UPSTREAM_IDLE_MS = 4_000;
+export const UPSTREAM_IDLE_MS = 9 * 60_000;
 /** How many sockets to a pod are open at once, and how many of them are kept idle. */
 export const UPSTREAM_SOCKETS = 16;
 export const UPSTREAM_IDLE_SOCKETS = 4;
