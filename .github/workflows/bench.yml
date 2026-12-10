@@ -85,6 +85,66 @@ jobs:
               else {include: [$profiles[] as $profile | $variants[] as $variant | {profile: $profile, variant: $variant}]} end')
           echo "matrix=$matrix" | tee --append "$GITHUB_OUTPUT"
 
+  # Spike: bayma's bundle built at the settings' BENCH_BAYMA_REF, put over the bundle of the kept images' agent image, and
+  # pushed beside it under the tag the bench jobs then install (BENCH_AGENT_TAG, test/e2e/harness.ts).
+  bayma:
+    needs: matrix
+    if: contains(inputs.settings, 'BENCH_BAYMA_REF=')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: ref
+        name: Say the bayma ref
+        env:
+          SETTINGS: ${{ inputs.settings }}
+          IMAGES: ${{ inputs.images }}
+        run: |
+          [ -n "$IMAGES" ] || { echo "::error::a bayma bundle goes over kept images only"; exit 1; }
+          for setting in $SETTINGS; do
+            case "$setting" in BENCH_BAYMA_REF=*) echo "ref=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;; esac
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: eaucoin/bayma
+          ref: ${{ steps.ref.outputs.ref }}
+          path: bayma
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.14.0
+      - name: Build the bundle
+        working-directory: bayma
+        run: bun install --frozen-lockfile && bun run build
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: push
+        name: Put it over the agent image's, and push that
+        env:
+          IMAGES: ${{ inputs.images }}
+        run: |
+          user=$(docker buildx imagetools inspect "$IMAGES/alasio-agent:e2e" --format '{{json .Image}}' | jq -r '.config.User // ""')
+          tag=bayma-$(git -C bayma rev-parse --short=12 HEAD)
+          context="$RUNNER_TEMP/agent"
+          mkdir -p "$context"
+          cp -r bayma/dist/bayma "$context/bayma"
+          printf '%s\n' 'ARG AGENT_IMAGE' 'FROM ${AGENT_IMAGE}' 'ARG IMAGE_USER' 'USER 0' 'RUN rm -f /opt/bayma/*.js' \
+            'COPY bayma/ /opt/bayma/' 'USER ${IMAGE_USER}' >"$context/Dockerfile"
+          tooling/push-estargz.sh "$IMAGES/alasio-agent:$tag" "$context" \
+            --build-arg "AGENT_IMAGE=$IMAGES/alasio-agent:e2e" --build-arg "IMAGE_USER=${user:-0}"
+          echo "tag=$tag" | tee --append "$GITHUB_OUTPUT"
+
   images:
     needs: matrix
     if: inputs.images == ''
@@ -94,8 +154,8 @@ jobs:
       packages: write
 
   bench:
-    needs: [matrix, images]
-    if: ${{ !cancelled() && needs.matrix.result == 'success' && needs.images.result != 'failure' }}
+    needs: [matrix, images, bayma]
+    if: ${{ !cancelled() && needs.matrix.result == 'success' && needs.images.result != 'failure' && needs.bayma.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -109,6 +169,7 @@ jobs:
       BENCH_VARIANT: ${{ matrix.variant }}
       BENCH_CASES: ${{ inputs.cases }}
       BENCH_RUNS: ${{ inputs.runs }}
+      BENCH_AGENT_TAG: ${{ needs.bayma.outputs.tag }}
     steps:
       # Every measure is of one CPU model, and of the disk that comes with it: a job elsewhere ends
       # at once, to be re-run (gh run rerun <id> --failed) until it lands on one.

@@ -240,7 +240,9 @@ const REGISTRY_HOST = `${REGISTRY}:5000`;
 /** The image `name` as it is built here, and pushed to the run's registry. */
 const imageOf = (name: keyof typeof IMAGES): string => `alasio-e2e/${name}:e2e`;
 /** Where the image `name` is pulled from: where it was pushed already, or the run's registry. */
-const pulledOf = (name: keyof typeof IMAGES) => ({ repository: `${PUSHED ?? `${REGISTRY_HOST}/alasio-e2e`}/${name}`, tag: "e2e" });
+// Spike: the agent image under BENCH_AGENT_TAG where set, the kept images' own with another bayma bundle over its own
+// (.github/workflows/bench.yml's bayma job).
+const pulledOf = (name: keyof typeof IMAGES) => ({ repository: `${PUSHED ?? `${REGISTRY_HOST}/alasio-e2e`}/${name}`, tag: (name === "alasio-agent" && process.env["BENCH_AGENT_TAG"]) || "e2e" });
 /** The node image, which alasio init makes the cluster from: pulled by it from where it was pushed already, or built here. */
 const NODE_IMAGE = PUSHED ? `${PUSHED}/alasio-node:e2e` : imageOf("alasio-node");
 
