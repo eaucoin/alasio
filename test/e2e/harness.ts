@@ -187,6 +187,22 @@ export function copyOnWriteOf(value: string | undefined): boolean {
  */
 export const COPY_ON_WRITE_SAVES = copyOnWriteOf(process.env["BENCH_COW"]);
 
+/** The benchmark's instances' memory limit unless BENCH_MEMORY says another: its largest fixture's 3 GiB with room for bayma and gVisor. */
+export const BENCH_MEMORY_DEFAULT = "5Gi";
+
+/** The memory limit that `value`, BENCH_MEMORY's, gives the benchmark's instances, in Mi or Gi: the default where unset or empty. */
+export function benchMemoryOf(value: string | undefined): string {
+  if (value === undefined || value === "") return BENCH_MEMORY_DEFAULT;
+  if (/^[1-9][0-9]*(Mi|Gi)$/u.test(value)) return value;
+  throw new Error(`BENCH_MEMORY is ${value}, not a whole number of Mi or Gi`);
+}
+
+/**
+ * The benchmark's instances' memory limit, as BENCH_MEMORY asks, so that an arm can measure them under a smaller one, as
+ * alasio's own default is.
+ */
+export const BENCH_MEMORY = benchMemoryOf(process.env["BENCH_MEMORY"]);
+
 /** The shards whose suites need an installation of their own, run only when selected. */
 const OWN_INSTALLATION: readonly Shard[] = ["snapshots", "tiers", "hold", "soak", "upgrade", "agents", "wake", "bench"];
 
@@ -905,10 +921,11 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
     sessions: {
       storage: { size: "1Gi" },
       // The snapshots shard's sessions hold a REPL of BIG_REPL_MEBIBYTES live, with room for bayma and gVisor.
-      // The benchmark's, as every system's instance is: 2 CPUs and 5 GiB, its largest fixture's 3 GiB with room for bayma and gVisor.
+      // The benchmark's, as every system's instance is: 2 CPUs and 5 GiB, its largest fixture's 3 GiB with room for bayma and gVisor,
+      // or the memory BENCH_MEMORY gives them.
       // The soak shard's request alasio's own, so its nodes hold as many sessions as alasio's would, and its tier policy prices
       // them as it would.
-      resources: { requests: { cpu: "50m", memory: SHARD === "soak" ? "512Mi" : "128Mi" }, limits: SHARD === "bench" ? { cpu: "2", memory: "5Gi" } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
+      resources: { requests: { cpu: "50m", memory: SHARD === "soak" ? "512Mi" : "128Mi" }, limits: SHARD === "bench" ? { cpu: "2", memory: BENCH_MEMORY } : { cpu: "1", memory: SHARD === "snapshots" ? "3Gi" : "1Gi" } },
       // Never released within the run but in the snapshots, upgrade and wake shards: the other suites
       // reach sessions by exec in their pods, which is no exec of bayma's, and a release would end
       // their pods under them.
