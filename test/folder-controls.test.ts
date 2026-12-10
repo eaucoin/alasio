@@ -26,7 +26,7 @@ const CONVERSATION = "telegram:1";
 /** Folder instances that record what they are asked, in `asked`. */
 function recordingHostBayma(asked: string[]): HostBayma["Service"] {
   const said = (verb: string) => ({ harness, threadKey }: FolderScope) => Effect.sync(() => (asked.push(`${verb} ${harness} ${threadKey}`), `${verb} of ${harness}`));
-  return HostBayma.of({ ensure: () => Effect.die(new Error("no turn runs")), retry: said("retry"), restart: said("restart") });
+  return HostBayma.of({ ensure: () => Effect.die(new Error("no turn runs")), retry: said("retry"), restart: said("restart"), bindAhead: () => Effect.die(new Error("no turn runs")), hint: () => Effect.die(new Error("no turn runs")) });
 }
 
 /** A press of the workspace panel's button `kind`, carrying `payload`. */

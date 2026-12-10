@@ -159,7 +159,8 @@ export function shardOf(value: string | undefined): Shard | undefined {
  * alasio's Neon; `telemetry`, where alasio's telemetry goes, on a session of its own;
  * `branches`, branch environments; `scaling`, how alasio is scaled, sized and drained,
  * with Grafana highly available; `agents`, conversations' harnesses in pools of their own,
- * on an installation that releases an idle one within HARNESS_RELEASE_AFTER_SECONDS;
+ * on an installation that releases an idle one within HARNESS_RELEASE_AFTER_SECONDS, and, on
+ * the host target, promotes chats' sessions and folder instances as their messages come;
  * `snapshots`, sessions released into whole-sandbox snapshots and restored from them, on an
  * installation that releases them within RELEASE_AFTER_SECONDS; `tiers`, sessions frozen as they idle and promoted as their
  * chat's messages come, on an installation that freezes them after RELEASE_AFTER_SECONDS and holds them frozen for
@@ -923,6 +924,9 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       // Frozen in the hold shard; frozen and promoted, frozenHoldMax its default, in the soak shard.
       ...(SHARD === "hold" ? { freeze: true } : {}),
       ...(SHARD === "soak" ? { freeze: true, promote: true } : {}),
+      // Promoted as their chat's messages come in the agents shard on the host target, as the box has it, folder instances among
+      // them; on Docker's, as by default, none, so the default path keeps its coverage.
+      ...(SHARD === "agents" && TARGET === "host" ? { promote: true } : {}),
       // Frozen where the benchmark's turn replay replays turns of frozen sessions (bench/alasio/turns.ts), or its job says
       // (BENCH_FREEZE), as its control of the measure installs alasio as the replay of frozen sessions does: by its harness alone, as
       // its releases are, never by the gateway within the run.

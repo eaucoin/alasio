@@ -5853,6 +5853,62 @@ if (inShard("agents")) {
       await tg.waitFor((call) => replied(call, CLAUDE_ANSWER, FOLDER_CHAT));
       assert.equal((await folderChatPod()).metadata?.labels?.["alasio.dev/pool"], "harness-claude");
     });
+
+    test("on the host target, which promotes them, a folder chat's message, delivered to the webhook intake, promotes its folder instance, let go, ahead of its turn, which finds it bound; and, the gateway started again, the chat's first message promotes it by the hint the gateway recorded", { skip: TARGET !== "host" && "chats are promoted on the host target alone, as the box has them", timeout: 20 * 60_000 }, async (t) => {
+      const folder = "e2e-harness-folder";
+      const key = `folder:claude:telegram:${FOLDER_CHAT}`;
+      /** The pods of the chat's folder instance, but those being deleted. */
+      const instancePods = async () =>
+        (await kube.list<V1Pod>("Pod", { namespace: HOST_NAMESPACE, labelSelector: "alasio.dev/pool=folder" }))
+          .filter(({ metadata }) => metadata?.annotations?.["alasio.dev/binding-key"] === key && metadata.deletionTimestamp === undefined).map(({ metadata }) => metadata?.name ?? "");
+      const promotedLine = (line: string) => line.includes(`promoted ${key}, of chat ${FOLDER_CHAT} of `);
+      /** Lets the chat's folder instance go, as alasio folder restart does, and an upgrade, until its pod is gone. */
+      const letGo = async () => {
+        assert.match(await alasioOk("folder", "restart", `telegram:${FOLDER_CHAT}`), /its folder instance of [^\n]+ is let go/u);
+        await until("the folder instance let go", async () => ((await instancePods()).length === 0 ? true : undefined), 15 * 60_000);
+      };
+      /** A message of the chat that runs no turn promotes its instance, made ahead; its turn, next, finds it bound: one pod. */
+      const promotedAhead = async (what: string) => {
+        const seen = (await gatewayLogs()).filter(promotedLine).length;
+        await tg.say("/service", FOLDER_CHAT);
+        const line = await until(what, async () => {
+          const lines = (await gatewayLogs()).filter(promotedLine);
+          return lines.length > seen ? lines.at(-1) : undefined;
+        }, 180_000);
+        t.diagnostic(line);
+        const into = /, into ([a-z0-9-]+)/u.exec(line)?.[1];
+        assert.ok(into, line);
+        await tg.say("hello", FOLDER_CHAT);
+        await tg.waitFor((call) => replied(call, CLAUDE_ANSWER, FOLDER_CHAT));
+        assert.deepEqual(await instancePods(), [into]);
+      };
+      // Back in its folder, under Claude: its turn tells the gateway its folder instance, which the gateway records.
+      await tg.calls();
+      await tg.say(`/workspace ${folder}`, FOLDER_CHAT);
+      await tg.waitFor((call) => Number(call.payload.chat_id) === FOLDER_CHAT && new RegExp(folder, "u").test(call.payload.text ?? ""));
+      await tg.say("hello", FOLDER_CHAT);
+      await tg.waitFor((call) => replied(call, CLAUDE_ANSWER, FOLDER_CHAT));
+      await until("the chat's folder instance recorded", async () =>
+        (await kube.list("Lease", { namespace: HOST_NAMESPACE, labelSelector: "alasio.dev/folder-hint=true" })).some(({ metadata }) => metadata?.annotations?.["alasio.dev/binding-key"] === key) ? true : undefined, 60_000);
+      await letGo();
+      await promotedAhead("the promote of the folder chat's instance");
+      // Claimed by its turn: never released at its hold's end as one no bind claimed.
+      await sleep(150_000);
+      assert.ok(!(await gatewayLogs()).some((line) => line.includes(`released ${key}, promoted `)), "the promoted folder instance was released as unclaimed");
+      // Let go, then the gateway started again, knowing no chat's hint in memory: the chat's first message promotes it all the same.
+      await letGo();
+      const gateway = ref("Deployment", GATEWAY, NAMESPACE);
+      const gateways = () => kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("sandbox-gateway")) });
+      try {
+        await kube.patch(gateway, { spec: { replicas: 0 } });
+        await until("no gateway left", async () => ((await gateways()).length === 0 ? true : undefined), 300_000);
+      } finally {
+        await kube.patch(gateway, { spec: { replicas: 1 } });
+        await until("a gateway ready again", async () => ((await gateways()).some((pod) => !pod.metadata?.deletionTimestamp && pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True")) ? true : undefined), 300_000);
+      }
+      await promotedAhead("the promote after the gateway started again");
+      assert.ok(!(await gatewayLogs()).some((line) => line.includes(`the promote of chat ${FOLDER_CHAT} of `) && line.includes(": no-hint, ")), "the folder chat's message said no-hint");
+    });
   });
 
   // Here, where the run's conversations' harnesses are let go of once idle, so nothing keeps alasio awake but what waits.

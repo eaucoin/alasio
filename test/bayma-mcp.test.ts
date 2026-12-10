@@ -39,6 +39,7 @@ function fakeFolders(binds: () => Effect.Effect<void, FolderBindFailed | Gateway
     release: (scope: FolderScope) => Effect.sync(() => void calls.push(`release ${scope.harness} ${scope.threadKey}`)),
     endpoint: (scope: FolderScope, held?: HeldTo) => Effect.sync(() => (calls.push(`endpoint ${scope.harness} ${scope.threadKey}${held ? ` held to ${held.binding}` : ""}`), { url: BAYMA.url, headers: BAYMA.headers })),
     starting: (_scope: FolderScope) => Effect.succeed<string | null>(null),
+    hint: (scope: FolderScope, chat: string) => Effect.sync(() => void calls.push(`hint ${scope.harness} ${scope.threadKey} of ${chat}`)),
   };
   return { calls, folders };
 }
@@ -92,6 +93,30 @@ test("a folder instance that did not start leaves the turn without bayma, told w
       assert.equal(yield* host.restart(SCOPE), "Its folder instance is stopped, its REPL sessions saved, and its failed binds forgotten: the next message starts it anew.");
     }));
   assert.deepEqual(calls.filter((call) => !call.startsWith("bind claude")), ["bind retry claude telegram:42", "release claude telegram:42"]);
+});
+
+test("a folder instance bound ahead, as its turn's harness was reserved, is waited for by its turn's bayma: bound, its endpoint given; failed, its failure the turn's, said as one is, the instance not bound again for the turn", async () => {
+  let failing: FolderBindFailed | null = null;
+  const { calls, folders } = fakeFolders(() => (failing ? Effect.fail(failing) : Effect.void));
+  const telegram = recordingTelegram();
+  await withHostBayma(folders, telegram, (host) =>
+    Effect.gen(function*() {
+      // Bound ahead: the turn's bind, asked again, finds it bound, as the gateway answers a bind of a key bound.
+      const ahead = yield* Effect.forkChild(Effect.result(host.bindAhead(SCOPE)));
+      assert.deepEqual(yield* host.ensure({ ...SCOPE, chatId: "42", ahead }), { server: LOOPBACK, notice: null });
+      assert.deepEqual(calls, ["bind claude telegram:42", "bind claude telegram:42"]);
+      // Its bind ahead failing: the turn told so, as of a bind of its own that failed, and not bound again.
+      calls.length = 0;
+      failing = new FolderBindFailed({ reason: "its pod is pending: no node", held: false });
+      const failed = yield* Effect.forkChild(Effect.result(host.bindAhead(SCOPE)));
+      const notice = "Folder workspace /home/op/repo: its bayma did not start (its pod is pending: no node). This turn runs without bayma's REPL tools; your REPL sessions are kept and come back when it starts.";
+      assert.deepEqual(yield* host.ensure({ ...SCOPE, chatId: "42", ahead: failed }), { server: null, notice });
+      assert.deepEqual(calls, ["bind claude telegram:42"]);
+      // Told it, as alasio's turn tells the gateway: its folder instance's hint.
+      yield* host.hint(SCOPE, "42").pipe(Effect.orDie);
+      assert.equal(calls.at(-1), "hint claude telegram:42 of 42");
+    }));
+  assert.equal(telegram.calls.sendMessage.length, 1);
 });
 
 test("a restart of a folder instance being bound or released says its failed binds are forgotten but it was not restarted, and its chat is told again of it held", async () => {

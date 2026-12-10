@@ -528,7 +528,9 @@ const Sessions = Schema.Struct({
   gateway: defaulted(Schema.Struct({ resources: Resources({ requests: { cpu: "20m", memory: "256Mi" }, limits: { memory: "256Mi" } }) }), {}),
   /**
    * Whether a chat's session is promoted, restored ahead of its turn as the chat's message reaches the webhook intake, which
-   * asks the gateway for it, alasio telling the gateway which session each chat's last turn ran in (src/gateway/promotes.ts).
+   * asks the gateway for it, alasio telling the gateway which session each chat's last turn ran in (src/gateway/promotes.ts);
+   * and, on the host profile, a folder chat's folder instance, made ahead of its turn where it was let go, the gateway keeping
+   * which one each chat's last turn ran in across its restarts (src/gateway/folder-hints.ts).
    */
   promote: defaulted(Schema.Boolean, false),
   /**

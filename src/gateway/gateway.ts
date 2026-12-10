@@ -53,6 +53,7 @@ import {
   heldToHarness,
   promoteToken,
 } from "./names.ts";
+import { makeFolderHints } from "./folder-hints.ts";
 import { makeFolders } from "./folders.ts";
 import { makeHarnesses } from "./harnesses.ts";
 import { makePromotes, PROMOTE_HOLD_MS } from "./promotes.ts";
@@ -144,6 +145,21 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       agents,
       binder,
     );
+    // Which folder instance each chat's last turn ran in, recorded where the gateway's restarts do not forget it, where chats are
+    // promoted and there are folder instances (./folder-hints.ts).
+    const folderHints = config.folders && config.promote ? yield* makeFolderHints(config.folders.namespace) : undefined;
+    // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).
+    const folders = config.folders
+      ? yield* makeFolders({
+        namespace: config.folders.namespace,
+        template: config.folders.template as V1PodTemplateSpec,
+        stateRoot: config.folders.stateRoot,
+        releaseAfterMs: config.folders.releaseAfterSeconds * 1000,
+        main: config.environment.name,
+        podPort: config.podPort,
+        bindingKey,
+      }, binder)
+      : null;
     // Chats' sessions promoted ahead of their turns, where the installation promotes them (./promotes.ts); and alasio's hints
     // heard, with its conversations' gaps, where it promotes them or freezes idle ones.
     const promotes = config.promote || config.freeze
@@ -157,19 +173,9 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         inputs: tierInputs,
         roomNamespaces: namespaces.current,
         otherPodsReserveBytes: config.otherPodsReserveBytes,
+        // main's folder instances too, as their chats' messages come, where there are any.
+        folders: folders && folderHints ? { main: config.environment.name, instances: folders, hints: folderHints } : undefined,
       })
-      : null;
-    // Folder conversations' instances, where the installation has folder workspaces (./folders.ts).
-    const folders = config.folders
-      ? yield* makeFolders({
-        namespace: config.folders.namespace,
-        template: config.folders.template as V1PodTemplateSpec,
-        stateRoot: config.folders.stateRoot,
-        releaseAfterMs: config.folders.releaseAfterSeconds * 1000,
-        main: config.environment.name,
-        podPort: config.podPort,
-        bindingKey,
-      }, binder)
       : null;
     // Of the pools there are as each round begins, the folder instances' and the harnesses' among them, each binding lost told of as its kind's.
     const setRight = Effect.gen(function*() {

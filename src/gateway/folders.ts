@@ -33,6 +33,17 @@
  *
  * Its pod requests what its template's does, as the host profile sizes it, its limit the room
  * its typechecks and tests take beyond it.
+ *
+ * Promoted, as a session is (./promotes.ts), where chats' sessions are: made as its chat's message
+ * reaches the webhook intake, ahead of its turn, and stamped active where it is bound already, so
+ * its idle release does not come between the message and its turn; held for that turn's bind for
+ * the promote's hold, and released again where none claims it (releaseUnclaimed). Never frozen:
+ * its pod runs as the machine's own processes, not in a sandbox, so a pause of it would free none
+ * of the memory it holds, nor its request, where an idle bayma uses next to no CPU running; it
+ * would put a thaw on its turn's way, and hold its builds and servers paused with it; and nothing
+ * of it is saved as a frozen session's is first. Its tiers are two: bound, until it has been idle
+ * for its time, then released to its REPL sessions' dumps on its machine, which the promote of
+ * its chat's next message restores them from ahead of its turn.
  */
 import { randomBytes } from "node:crypto";
 
@@ -40,8 +51,8 @@ import type { V1Lease, V1Pod, V1PodSpec, V1PodTemplateSpec, V1Secret } from "@ku
 import type { ObservableResult } from "@opentelemetry/api";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
-import { type Binder, BindStepFailed } from "../binder/binder.ts";
-import { type BindingLease, heldLeases } from "../binder/bindings.ts";
+import { type Binder, BindStepFailed, type Released } from "../binder/binder.ts";
+import { activeAt, type BindingLease, heldLeases, readLease } from "../binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
 import type { TokenClaims } from "../binder/tokens.ts";
@@ -52,6 +63,7 @@ import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
 import { meter } from "../telemetry/index.ts";
 import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, RELEASE_VERSION_LABEL, releasedBefore, templateHash } from "./names.ts";
+import { memoryRequestOf } from "./node-memory.ts";
 import { killedForMemory, memoryLimitOf, released } from "./releases.ts";
 
 /** How many binds of a key failing one after another, within FOLDER_FAILING_MS, hold it. */
@@ -78,8 +90,9 @@ const failingGauge = meter.createObservableGauge("alasio.gateway.folders.failing
   unit: "{folder}",
 });
 
-/** What bayma's /status says of its last exec, as a folder instance's listing reads it. */
+/** What bayma's /status says of its last exec, as a folder instance's listing reads it, and of the execs it runs and has asked, as a promote's release of one no bind claimed reads it. */
 const BaymaStatus = Schema.Struct({ idleSinceMs: Schema.NullOr(Schema.Number) });
+const BaymaExecs = Schema.Struct({ execsRunning: Schema.Number, execsQueued: Schema.Number });
 
 /** A folder instance, as `GET /folders` lists it. */
 export interface FolderInstance {
@@ -142,6 +155,15 @@ export interface Folders {
   readonly operate: (claims: TokenClaims, operation: Operation) => Effect.Effect<Answer>;
   /** How many keys are held now, as the last look counted them. */
   readonly failing: () => number;
+  /** The memory a folder instance's pod requests, as its template says. */
+  readonly requestBytes: number;
+  /**
+   * Releases the folder instance `key`, bound to `pod` by a promote whose bind stamped it active at `heldAt`, where no bind
+   * claimed it since, its Lease stamped by none, and its bayma runs no exec nor has one asked: its pod deleted, its REPL
+   * sessions dumped as it stops, as an idle one's are. How that went: `kept` where it was claimed, `unbound` where it is bound
+   * to it no more.
+   */
+  readonly releaseUnclaimed: (key: string, pod: string, heldAt: number) => Effect.Effect<Released, KubeApiError | BindStepFailed>;
 }
 
 /**
@@ -348,7 +370,8 @@ export const makeFolders = Effect.fnUntraced(function*(
         settled: settled(key),
         // As long as its pod takes to get, so a bind of it waits out another's, or a release, of none of its own failing.
         waitMs: folderBindMs(pullMs, startMs),
-        // Its caller's restart forgets its binds' failures, so the next bind goes on, held or not.
+        // Its caller's restart forgets its binds' failures, so the next bind goes on, held or not. Its chat's hint of it is kept,
+        // as its chat works in its folder still, its next message promoting it: an upgrade lets it go so too (cli/src/folders.ts).
         reset: forgotten(key),
       };
     });
@@ -496,5 +519,32 @@ export const makeFolders = Effect.fnUntraced(function*(
     held = leases.filter((lease) => recent(lease, now).length >= FOLDER_FAILURES).length;
   });
 
-  return { pool, place, sweep, live: Effect.andThen(live, countHeld), list, operate, failing: () => held };
+  const releaseUnclaimed = (key: string, pod: string, heldAt: number): Effect.Effect<Released, KubeApiError | BindStepFailed> =>
+    Effect.gen(function*() {
+      /** Whether its bayma, asked with its binding's token, says no exec runs nor is asked: kept where it cannot say. */
+      const quiet = (lease: BindingLease, bound: V1Pod) =>
+        statusOf(bound, key, lease.metadata?.uid ?? "").pipe(
+          Effect.flatMap((text) => Schema.decodeUnknownEffect(Schema.fromJsonString(BaymaExecs))(text)),
+          Effect.map(({ execsRunning, execsQueued }) => execsRunning === 0 && execsQueued === 0),
+          Effect.orElseSucceed(() => false),
+        );
+      const lease = yield* Effect.provideService(readLease(pool, key), KubeClient, kube);
+      const bound = (yield* kube.read("v1", "Pod", namespace, pod)) as V1Pod | null;
+      if (!lease || lease.spec?.holderIdentity !== pod || !bound) return "unbound" as const;
+      // A turn's exec, as one whose requests the front stamps no oftener than its throttle, never ended by a promote's hold.
+      if (!(yield* quiet(lease, bound))) return "kept" as const;
+      return yield* binder.release(pool, key, {
+        // Claimed, as a request of it was stamped since the promote's own bind: read as the release marks it, by its version.
+        unless: (read) => activeAt(read) !== heldAt,
+        // And once marked releasing, its bayma asked again: an exec that came between the two keeps it, the release failing.
+        before: ({ pod: name }) =>
+          Effect.gen(function*() {
+            const marked = yield* Effect.provideService(readLease(pool, key), KubeClient, kube);
+            if (!marked || !(yield* quiet(marked, bound))) return yield* new BindStepFailed({ reason: "its bayma runs an exec, or has one asked, as a turn came" });
+            yield* removed(name);
+          }),
+      }, pod);
+    }).pipe(Effect.tap((done) => (done === "released" ? released(pool, "unclaimed") : Effect.void)));
+
+  return { pool, place, sweep, live: Effect.andThen(live, countHeld), list, operate, failing: () => held, requestBytes: memoryRequestOf(template.spec), releaseUnclaimed };
 });
