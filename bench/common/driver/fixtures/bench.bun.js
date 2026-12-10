@@ -34,6 +34,7 @@ const HELD_TICKS = 6;
 const POLLS = 7;
 const MAX_GAP_MS = 8;
 const TICKS = 9;
+const MAX_GAP_END_WALL_MS = 10;
 
 const { fixture, sizeMib, runId, rateMibS = 0, workspace = "/workspace" } = PARAMS;
 /** Whether the fixture is the saturating one, of one process or of several. */
@@ -86,7 +87,10 @@ onmessage = ({ data: { ctl, counters } }) => {
     while (Atomics.load(ctl, ${MEASURE}) === 1) {
       Atomics.wait(ctl, ${NEVER}, 0, 1);
       const now = performance.now();
-      if (now - last > counters[${MAX_GAP_MS}]) counters[${MAX_GAP_MS}] = now - last;
+      if (now - last > counters[${MAX_GAP_MS}]) {
+        counters[${MAX_GAP_MS}] = now - last;
+        counters[${MAX_GAP_END_WALL_MS}] = Date.now();
+      }
       counters[${TICKS}] += 1;
       last = now;
     }
@@ -386,6 +390,7 @@ globalThis.bench = {
   },
   mark() {
     counters[MAX_GAP_MS] = 0;
+    counters[MAX_GAP_END_WALL_MS] = 0;
     counters[TICKS] = 0;
     marked = { at: now(), bytes: counters[REWRITTEN_BYTES] };
     Atomics.store(ctl, MEASURE, 1);
@@ -398,6 +403,7 @@ globalThis.bench = {
     const rate = (counters[REWRITTEN_BYTES] - marked.bytes) / CHUNK / ((now() - marked.at) / 1000);
     return {
       max_gap_ms: counters[MAX_GAP_MS],
+      max_gap_end_wall_ms: counters[MAX_GAP_END_WALL_MS],
       ticks: counters[TICKS],
       window_ms: now() - marked.at,
       rate_mib_s: rate,
