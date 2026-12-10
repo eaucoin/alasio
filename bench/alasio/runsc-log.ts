@@ -74,8 +74,25 @@ export function saveLogged(lines: readonly string[]): {
     memoryMs: split.memory_files_ms,
     overallMs: split.overall_ms,
     split,
-    said: [pausing, paused, done, skipped, scanned, written, collected, ...timers, ...armed].filter((line): line is string => line !== undefined),
+    said: [pausing, paused, done, skipped, scanned, written, collected, ...timers, ...armed, ...traced(last)].filter((line): line is string => line !== undefined),
   };
+}
+
+/**
+ * Measurement only: the trace build's lines of the last save (cowtrace: wall µs, ms, event, a, b, c), but the many
+ * short ones: faults (a: ns) and marks (b: ns) under a millisecond, pre-arm steps that held the locks (b: ns) under
+ * two, and the tasks' first runs.
+ */
+function traced(lines: readonly string[]): string[] {
+  return lines.filter((line) => {
+    const fields = /cowtrace \d+ \S+ (\S+) (-?\d+) (-?\d+)/u.exec(line);
+    if (fields === null) return false;
+    const [, event = "", a = "0", b = "0"] = fields;
+    if (event === "fault") return Number(a) >= 1_000_000;
+    if (event === "mark") return Number(b) >= 1_000_000;
+    if (event === "pre-arm-step") return Number(b) >= 2_000_000 || Number(a) >= 1_000_000;
+    return event !== "task-run";
+  });
 }
 
 /**
