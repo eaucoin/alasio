@@ -2066,6 +2066,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         ]).pipe(Effect.map(([inspected, digests]) => ({ image: inspected, layers: digests })))
         : summaryOf(release, summaryFile).pipe(step("alasio.node_agent.checkpoint.summary", request));
       const { image, layers: digests, ...said } = yield* described;
+      if ("saveSaid" in said && typeof said.saveSaid === "string") yield* Effect.annotateCurrentSpan({ "alasio.snapshot.summary": said.saveSaid });
       // How long its sandbox was paused: runsc's run, but under copy-on-write, where its summary says its pause, a part of it.
       const pauseMs = cow && "pauseMs" in said && typeof said.pauseMs === "number" ? Math.round(said.pauseMs) : ranMs;
       if (image.version !== runscVersion(release)) {

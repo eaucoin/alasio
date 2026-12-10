@@ -241,6 +241,8 @@ export interface SummarizedImage {
   readonly layers: readonly string[];
   /** How long its sandbox was paused, in ms, where the summary says. */
   readonly pauseMs?: number;
+  /** What the summary says of its save, its pre-copy and its copy-on-write, as JSON text, for the benchmark's spans. */
+  readonly saveSaid: string;
 }
 
 /**
@@ -250,9 +252,12 @@ export interface SummarizedImage {
  */
 export const summaryOf = (release: string, path: string): Effect.Effect<SummarizedImage, RunscError> =>
   Effect.tryPromise({
-    try: async () => Schema.decodeUnknownSync(CheckpointSummary)(JSON.parse(await readFile(path, "utf8"))),
+    try: async () => {
+      const parsed = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+      return { ...Schema.decodeUnknownSync(CheckpointSummary)(parsed), saveSaid: JSON.stringify({ save: parsed["save"], precopy: parsed["precopy"], cow: parsed["cow"] }) };
+    },
     catch: (cause) => new RunscError({ release, command: "checkpoint --summary-file", reason: `its summary is not one: ${cause instanceof Error ? cause.message : String(cause)}` }),
-  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files }, save }) => ({
+  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files }, save, saveSaid }) => ({
     image: {
       digest,
       version,
@@ -261,6 +266,7 @@ export const summaryOf = (release: string, path: string): Effect.Effect<Summariz
     },
     layers,
     ...(typeof save?.pause_ms === "number" ? { pauseMs: save.pause_ms } : {}),
+    saveSaid,
   })));
 
 /**
