@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { alasioScaleOf, alasioWaking, describeAlasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
+import { alasioScaleOf, alasioWaking, benchMemoryOf, describeAlasioWaking, LOGGED_ERROR, runsShard, shardOf, SHARDS, targetOf, withoutBearers } from "./e2e/harness.ts";
 import { overlaid } from "./e2e/release-config.ts";
 import { createTelegramStub } from "./e2e/telegram-stub.ts";
 
@@ -63,6 +63,11 @@ test("a node's logs are read for its errors as k3s, containerd, stargz-snapshott
   ];
   assert.deepEqual(errors.filter((line) => !LOGGED_ERROR.test(line)), []);
   assert.deepEqual(others.filter((line) => LOGGED_ERROR.test(line)), []);
+});
+
+test("BENCH_MEMORY gives the benchmark's instances its limit in Mi or Gi, 5Gi where unset or empty, and refuses any other value", () => {
+  assert.deepEqual([benchMemoryOf("2Gi"), benchMemoryOf("1536Mi"), benchMemoryOf(""), benchMemoryOf(undefined)], ["2Gi", "1536Mi", "5Gi", "5Gi"]);
+  for (const value of ["2G", "0Gi", "2.5Gi", "Gi", "2 Gi"]) assert.throws(() => benchMemoryOf(value), new RegExp(`BENCH_MEMORY is ${value.replace(".", "\\.")}, not a whole number of Mi or Gi`, "u"));
 });
 
 test("a shard there is not is refused, with those there are", () => {
