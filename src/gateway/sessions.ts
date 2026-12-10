@@ -421,7 +421,9 @@ export const makeSessions = Effect.fnUntraced(function*(
         thaw: (pod) => thaw(pool, key, pod),
         // Released as it is when idle: saved whole first, then, as the release is answered, ended and detached, then deleted.
         release: savedThenEnded(pool, volumeId, released(pool, "asked")),
-        // A bind of it while its release saves it asks that release, copy-on-write, to be aborted, so it runs on for the bind.
+        // A bind of it while its release saves it asks that release, copy-on-write, to be aborted, so it runs on for the bind; not
+        // one that ends its pod (./snapshots.ts abortRelease). One released to make room or keep a node's budget, or to drain a
+        // cordoned node, that a bind aborts keeps that memory, or the node, busy until the next sweep releases it again.
         abortRelease: (pod) => snapshots.abortRelease(pool, volumeId, pod),
         // A free pod's workspace attached; what was attached into one whose readying failed,
         // which the binder deletes, detached once its containers stopped, its directory with it.

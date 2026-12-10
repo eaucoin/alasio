@@ -876,6 +876,22 @@ test("a bind that waits for its key's release asks it to be aborted, again where
   assert.deepEqual(happened, ["saving", "abort true", "abort true"]);
 });
 
+test("a bind that waits for its key's release asks no more once told the release cannot be aborted, as of a sandbox that takes no copy-on-write checkpoints: it waits for the release, and binds anew after", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ renewMs: 300, staleMs: 1_500 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  // Its save, a second long, as a release that is not aborted runs it out.
+  const releasing = bindIn(layer, (each) => each.release(of, "sessionfs:workspace", { before: () => Effect.sleep(1_000) }));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  let asks = 0;
+  const bound = await bindIn(binderOf({ renewMs: 300, staleMs: 1_500 }), (each) =>
+    each.bind(of, "sessionfs:workspace", { abortRelease: () => Effect.sync(() => (asks += 1, false)) }));
+  assert.equal(await releasing, "released");
+  assert.equal(asks, 1);
+  assert.notEqual(bound.pod, first.pod);
+});
+
 test("a bind asks no abort of a release whose save is through, its pod ending: it waits for it, and binds anew after", async () => {
   const of = await pool();
   await freePods(of, 2);

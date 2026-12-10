@@ -422,6 +422,12 @@ export const hooksOverSocket = (release: string, since: string): boolean => rele
  */
 export const copiesOnWrite = (release: string, since: string): boolean => releaseAtOrPast(release, since);
 
+/**
+ * The variable that gives the node agent the first gVisor release that takes copy-on-write checkpoints (copiesOnWrite), whose
+ * runsc says of a sandbox that takes none that it has no release to abort (../node-agent/runsc.ts ABORT_RELEASE_COW_OFF).
+ */
+export const COPIES_ON_WRITE_SINCE_VARIABLE = "ALASIO_GVISOR_COPIES_ON_WRITE_SINCE";
+
 /** The variable that gives the node agent the first gVisor release that asks bayma's hook over its socket (hooksOverSocket). */
 export const HOOKS_OVER_SOCKET_SINCE_VARIABLE = "ALASIO_GVISOR_HOOKS_OVER_SOCKET_SINCE";
 

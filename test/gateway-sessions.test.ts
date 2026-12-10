@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
 import { CoreV1Api, KubeConfig, type V1Deployment, type V1Node, type V1Pod, type V1PodSpec, type V1PodTemplateSpec } from "@kubernetes/client-node";
-import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect";
+import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 import { added, collected } from "./support/metrics.ts";
@@ -1320,6 +1320,40 @@ test("a record of a workspace's release that cannot be read is written over by a
   assert.deepEqual(recorded.asked.filter((each) => each.startsWith("record")), []);
 });
 
+test("a session's placement asks its pod's node agent to abort the release under way of it, for a bind; not of a pod being deleted, whose save keeps the session; and an agent of a release before, which answers 404, is taken as one that aborts none", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  let answering: "asks" | "404" = "asks";
+  const agentsAsking: NodeAgents = {
+    ...recorded.agents,
+    abortRelease: (node, request) =>
+      answering === "404"
+        ? Effect.fail(new NodeAgentError({ node, call: "abort a release", status: 404, reason: "there is no POST /releases/abort" }))
+        : Effect.sync(() => (recorded.asked.push(`abort ${node} ${request.pod}`), true)),
+  };
+  try {
+    const { binder, sessions } = await sessionsOf(options(env, stand.port), agentsAsking);
+    const key = sessionKey("fs-abc123");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    assert.ok(placement.abortRelease);
+    assert.equal(await Effect.runPromise(placement.abortRelease(bound.pod)), true);
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("abort ")), [`abort node-a ${bound.pod}`]);
+    answering = "404";
+    assert.equal(await Effect.runPromise(placement.abortRelease(bound.pod)), false);
+    // Being deleted, held by a finalizer as its stop runs: never asked.
+    answering = "asks";
+    await run(withKube((kube) => kube.patch("v1", "Pod", env.namespace, bound.pod, { metadata: { finalizers: ["alasio.dev/test"] } })));
+    await run(withKube((kube) => kube.remove("v1", "Pod", env.namespace, bound.pod)));
+    assert.equal(await Effect.runPromise(placement.abortRelease(bound.pod)), false);
+    assert.equal(recorded.asked.filter((each) => each.startsWith("abort ")).length, 1);
+    await run(withKube((kube) => kube.patch("v1", "Pod", env.namespace, bound.pod, { metadata: { finalizers: null } })));
+  } finally {
+    stand.close();
+  }
+});
+
 test("a release whose save fails, outlasts alasio's wait for it, is deferred as the pages it saves are still loading, or is aborted for a bind of its session, leaving the sandbox running keeps the binding, recording nothing, and one whose save fails ending it goes on, as bayma's checkpoints keep what ran", async () => {
   for (const [outcome, kept] of [["fails", true], ["outlasts alasio's wait", true], ["is deferred", true], ["is aborted", true], ["fails, ending it", false]] as const) {
     const env = await environment(1, { gvisor: true });
@@ -1331,7 +1365,11 @@ test("a release whose save fails, outlasts alasio's wait for it, is deferred as 
       const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
       const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
       stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
-      assert.deepEqual(await Effect.runPromise(sessions.sweep), kept ? [] : [key], outcome);
+      const logged: string[] = [];
+      assert.deepEqual(await Effect.runPromise(sessions.sweep.pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(Arr.ensure(message).join(" ")))])))), kept ? [] : [key], outcome);
+      // Said as aborted alone of an aborted one, which runs on as the bind that asked it is served: not as a failed save.
+      const saidAborted = logged.some((line) => line.includes("'s release was aborted, as a bind of it asked: "));
+      assert.equal(saidAborted, outcome === "is aborted", `${outcome}: ${logged.join("\n")}`);
       const lease = await run(readLease(env.none, key));
       if (kept) {
         assert.deepEqual([lease?.spec?.holderIdentity, lease?.metadata?.annotations?.["alasio.dev/releasing"]], [bound.pod, undefined], outcome);

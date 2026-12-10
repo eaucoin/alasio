@@ -7,7 +7,7 @@ import type { V1Pod } from "@kubernetes/client-node";
 import { ConfigProvider, Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
 
 import { INITIAL_EVENTS_END, KubeClient, type WatchEvent } from "../src/kube/client.ts";
-import type { NodeAgent } from "../src/node-agent/agent.ts";
+import { type CheckpointRequest, type NodeAgent, ReleaseAborted } from "../src/node-agent/agent.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
 import type { Workspaces } from "../src/node-agent/workspaces.ts";
 import { makeNodeAgents } from "../src/sandbox/node-agents.ts";
@@ -85,4 +85,39 @@ test("the node agent's API keeps a caller's connection open past 6 s idle, the s
   assert.match(await answered(), /^HTTP\/1\.1 200/u);
   await new Promise((resolve) => setTimeout(resolve, 6_000));
   assert.match(await answered(), /^HTTP\/1\.1 200/u);
+});
+
+test("a bind's ask that a pod's release be aborted reaches its node's agent (POST /releases/abort), which says whether it asked; and a release's save the abort ended reaches the gateway as 424, through the operation it polls", { timeout: 30_000 }, async () => {
+  const scope = Effect.runSync(Scope.make());
+  closing.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const asked: unknown[] = [];
+  const agent = {
+    abortRelease: (request: unknown) => Effect.sync(() => (asked.push(request), true)),
+    checkpoint: (request: CheckpointRequest) => Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: "s-2", reason: "its image was written" })),
+  } as unknown as NodeAgent;
+  const { port } = await Effect.runPromise(serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent, workspaces: {} as Workspaces }).pipe(Scope.provide(scope)));
+  const pod: V1Pod = {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: "alasio-node-agent-abcde", namespace: "alasio", resourceVersion: "5", labels: { "app.kubernetes.io/version": "10.0.30" } },
+    spec: { nodeName: "node-1", containers: [] },
+    status: { podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }] },
+  };
+  const events = Effect.runSync(Queue.unbounded<WatchEvent>());
+  Effect.runSync(Queue.offerAll(events, [{ type: "ADDED", object: pod }, { type: "BOOKMARK", object: { metadata: { resourceVersion: "5", annotations: { [INITIAL_EVENTS_END]: "true" } } } }]));
+  const unreachable = () => Effect.die("not asked");
+  const kube = KubeClient.of({ read: unreachable, create: unreachable, replace: unreachable, patch: unreachable, patchPodStatus: unreachable, remove: unreachable, exec: unreachable, list: () => Effect.succeed([pod]), watch: () => Stream.fromQueue(events) });
+  const agents = await Effect.runPromise(
+    makeNodeAgents({ namespace: "alasio", selector: "app.kubernetes.io/component=node-agent", daemonSet: "alasio-node-agent", port, release: "10.0.30" }).pipe(
+      Effect.provide(Layer.merge(Layer.succeed(KubeClient, kube), ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ALASIO_NODE_AGENT_TOKEN: "the token" } })))),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Scope.provide(scope),
+    ),
+  );
+  const container = "c".repeat(64);
+  const request = { namespace: "alasio-sessions", pod: "none-0", containerId: container };
+  assert.equal(await Effect.runPromise(agents.abortRelease("node-1", request)), true);
+  assert.deepEqual(asked, [request]);
+  const taken = await Effect.runPromise(Effect.flip(agents.checkpoint("node-1", { environment: "main", workspace: "fs-abc", namespace: "alasio-sessions", pod: "none-0", containerId: container, hook: ["hook"], podTemplate: {} })));
+  assert.equal(taken._tag === "NodeAgentError" ? taken.status : undefined, 424, taken.message);
 });

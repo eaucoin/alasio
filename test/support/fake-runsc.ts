@@ -22,9 +22,12 @@
  *   sandbox running is a release, which, while it waits, marks itself `releasing` beside it,
  *   and is aborted once a file `abort-release` is beside it: it then writes its image and
  *   exits with 3, or as a file `aborted-status` says, 5, or 4 without writing it, its error
- *   saying its staging filled, as the fork's runsc does (runsc/cmd/checkpoint.go);
+ *   saying its staging filled, as the fork's runsc does (runsc/cmd/checkpoint.go); any other,
+ *   once written, exits as a file `checkpoint-status` beside it says, where there is one;
  * - `checkpoint --abort-release ID`: aborts the release under way, as `abort-release`
  *   beside it says, or fails, saying no release of ID is under way, while none is `releasing`;
+ *   or, while a file `abort-status` is beside it, exits as it says, saying of 6 that the
+ *   sandbox takes no copy-on-write checkpoints, as the fork's runsc does of one started so;
  * - `image inspect --json DIR`: describes the image, as saved by the release's runsc, whose
  *   version is `release-RELEASE` (or what a file `saved-by` beside it says), with the CPU
  *   features of `image-cpu-features`, its digest that of its pages metadata but for the page
@@ -142,6 +145,7 @@ const checkpoint = () => {
   }
 };
 if (rest[0] === "checkpoint" && rest.includes("--abort-release")) {
+  if (existsSync(join(here, "abort-status"))) { process.stderr.write("aborting the release: the sandbox of " + rest[rest.length - 1] + " takes no copy-on-write checkpoints\\n"); process.exit(Number(read("abort-status", "6"))); }
   if (!existsSync(join(here, "releasing"))) { process.stderr.write("aborting the release: no copy-on-write release of " + rest[rest.length - 1] + " is under way\\n"); process.exit(1); }
   writeFileSync(join(here, "abort-release"), "");
 } else if (rest[0] === "checkpoint") {
@@ -167,6 +171,8 @@ if (rest[0] === "checkpoint" && rest.includes("--abort-release")) {
     return;
   }
   checkpoint();
+  // Written, then exiting as a file checkpoint-status says, as a runsc of another contract might.
+  if (existsSync(join(here, "checkpoint-status"))) process.exit(Number(read("checkpoint-status", "0")));
 } else if (rest[0] === "image" && rest[1] === "inspect") {
   const image = rest[rest.length - 1];
   const inspect = () => {

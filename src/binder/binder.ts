@@ -204,8 +204,11 @@ export interface BindOptions {
   readonly abortRelease?: ((pod: string) => Effect.Effect<boolean, { readonly message: string }>) | undefined;
 }
 
-/** How often a bind that waits for its key's release asks again that the release be aborted (BindOptions abortRelease), where the ask failed. */
-export const ABORT_ASK_MS = 1_000;
+/**
+ * How often a bind that waits for its key's release asks again that the release be aborted (BindOptions abortRelease), where the
+ * ask failed: often, as the window an abort can be asked in, a copy-on-write save's copy, may be shorter than a second.
+ */
+export const ABORT_ASK_MS = 200;
 
 /** How many times the mark of a thawed binding's Lease is tried, a request's active stamp moving it between, before it is given up. */
 const MARK_TRIES = 5;

@@ -577,7 +577,13 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       const containerId = baymaId(pod);
       const node = pod?.spec?.nodeName;
       if (!snapshots || pool.namespace !== mainNamespace || !node || !containerId) return false;
-      const asked = yield* agents.abortRelease(node, { namespace: pool.namespace, pod: name, containerId });
+      // Not of a pod that ends, as a drain's or a deleted pod's release is: its save is what keeps the session, and its pod
+      // ends whatever the save comes to.
+      if (pod?.metadata?.deletionTimestamp !== undefined) return false;
+      // An agent of a release before, which aborts none, answers 404: settled, as one that cannot abort it.
+      const asked = yield* agents.abortRelease(node, { namespace: pool.namespace, pod: name, containerId }).pipe(
+        Effect.catchIf((error) => error._tag === "NodeAgentError" && error.status === 404, () => Effect.succeed(false)),
+      );
       if (asked) yield* Effect.logInfo(`asked ${node}'s agent to abort the release of ${pool.namespace}/${workspace}, as a bind of it runs`);
       return asked;
     }).pipe(sandboxSpan("alasio.sandbox.release.abort", pool, workspace), withLogScope("snapshots"));

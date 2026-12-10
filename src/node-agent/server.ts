@@ -246,6 +246,7 @@ import {
   RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE,
   HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   SAVES_SYNC_SINCE_VARIABLE,
+  COPIES_ON_WRITE_SINCE_VARIABLE,
   SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
   SNAPSHOT_CACHE_BYTES_VARIABLE,
   SNAPSHOT_CACHE_DIR,
@@ -313,10 +314,9 @@ const BindingRequest = Schema.Struct({
 const DetachRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerIds: Schema.Array(Schema.NonEmptyString) });
 /** What `POST /sync` is given. */
 const SyncRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
-/** What `POST /stop` is given. */
 /** A bind's ask that the release under way of a pod's container be aborted (NodeAgent abortRelease). */
 const AbortReleaseRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
-
+/** What `POST /stop` is given. */
 const StopRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString, hook: Schema.Array(Schema.String.check(Schema.isPattern(/^\S+$/u))).check(Schema.isMinLength(1)) });
 
 /** The least a test's look interval may be (LOADING_SAVE_TEST_TIMINGS_VARIABLE pollMs): one look of the proxy's restores every 100 ms at the most. */
@@ -751,7 +751,8 @@ const CONDITIONS_TRIES = Schedule.min([Schedule.exponential("1 second"), Schedul
  * pages still loading (SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE; none unless given), the first that writes a checkpoint's
  * summary (SAVES_SUMMARY_SINCE_VARIABLE; none unless given), the first that asks bayma's hook over
  * its socket (HOOKS_OVER_SOCKET_SINCE_VARIABLE; none unless given), the first of those that syncs the sandbox
- * itself after the hook's save (SAVES_SYNC_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
+ * itself after the hook's save (SAVES_SYNC_SINCE_VARIABLE; none unless given), the first that takes copy-on-write checkpoints
+ * (COPIES_ON_WRITE_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
  * bucket itself (RESTORES_WITH_ETAGS_SINCE_VARIABLE; none unless given, each file then looked at as the restore is
  * prepared), the first that writes a restore's pages files through to the node's cache
  * (RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE; none unless given, each image then downloaded whole after its restore),
@@ -789,6 +790,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const restoresByUrlSince = yield* Config.String(RESTORES_BY_URL_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const hooksOverSocketSince = yield* Config.String(HOOKS_OVER_SOCKET_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const savesSyncSince = yield* Config.String(SAVES_SYNC_SINCE_VARIABLE).pipe(Config.withDefault(""));
+  const copiesOnWriteSince = yield* Config.String(COPIES_ON_WRITE_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const current = yield* Config.String(GVISOR_RELEASE_VARIABLE);
   const backgroundReadSeconds = yield* Config.Int(BACKGROUND_READ_SECONDS_VARIABLE);
   const loadingStallSeconds = yield* Config.Int(LOADING_STALL_SECONDS_VARIABLE);
@@ -847,6 +849,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
     restoresWithPagesCacheSince,
     hooksOverSocketSince,
     savesSyncSince,
+    copiesOnWriteSince,
     backgroundReadMs: backgroundReadSeconds * 1000,
     loadingSave: { stallMs: loadingStallSeconds * 1000, ...loadingTimings },
     ...(loadWaitSeconds === undefined ? {} : { loadWait: { waitSeconds: loadWaitSeconds } }),

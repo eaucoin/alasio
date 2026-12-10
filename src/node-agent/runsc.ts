@@ -231,12 +231,16 @@ const CheckpointSummary = Schema.Struct({
     layers: Schema.Array(Schema.NonEmptyString),
     memory_files: Schema.Array(Schema.Struct({ layer_bytes: Schema.Array(Schema.Number) })),
   }),
+  // How long its sandbox was paused, of a release that says: under copy-on-write, a part of runsc's whole run alone.
+  save: Schema.optionalKey(Schema.NullOr(Schema.Struct({ pause_ms: Schema.optionalKey(Schema.NullOr(Schema.Number)) }))),
 });
 
 /** The image a checkpoint wrote and the images it holds pages of besides its own, its layers, as its summary says them. */
 export interface SummarizedImage {
   readonly image: InspectedImage;
   readonly layers: readonly string[];
+  /** How long its sandbox was paused, in ms, where the summary says. */
+  readonly pauseMs?: number;
 }
 
 /**
@@ -248,7 +252,7 @@ export const summaryOf = (release: string, path: string): Effect.Effect<Summariz
   Effect.tryPromise({
     try: async () => Schema.decodeUnknownSync(CheckpointSummary)(JSON.parse(await readFile(path, "utf8"))),
     catch: (cause) => new RunscError({ release, command: "checkpoint --summary-file", reason: `its summary is not one: ${cause instanceof Error ? cause.message : String(cause)}` }),
-  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files } }) => ({
+  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files }, save }) => ({
     image: {
       digest,
       version,
@@ -256,6 +260,7 @@ export const summaryOf = (release: string, path: string): Effect.Effect<Summariz
       pageBytes: memory_files.reduce((sum, { layer_bytes }) => sum + layer_bytes.reduce((each, bytes) => each + bytes, 0), 0),
     },
     layers,
+    ...(typeof save?.pause_ms === "number" ? { pauseMs: save.pause_ms } : {}),
   })));
 
 /**
@@ -292,6 +297,13 @@ export const VERIFY_STATUSES = { invalid: 3, layerNotFound: 4, notRestorable: 5 
  */
 export const ABORTED_RELEASE_STATUSES = { imageWritten: 3, imageFailed: 4, stopped: 5 } as const;
 
+/**
+ * What `runsc checkpoint --abort-release` exits with, as the fork's runsc does (runsc/cmd/checkpoint.go
+ * ExitAbortReleaseCoWOff), where the sandbox takes no copy-on-write checkpoints, as one started before they were asked for:
+ * none of its releases can be aborted. Any other failure is of a release not under way now.
+ */
+export const ABORT_RELEASE_COW_OFF = 6;
+
 /** What `runsc image verify --host` found of an image: restorable, or why not, by its exit status, and what it said. */
 export type Verified = { readonly restorable: true } | { readonly restorable: false; readonly status: number; readonly said: string };
 
@@ -309,11 +321,14 @@ export interface Runsc {
   /**
    * Aborts the release under way of a container, by its runtime's id, under `release`, a copy-on-write checkpoint that
    * does not leave its sandbox running (`runsc checkpoint --abort-release`): its sandbox resumes once its save point is
-   * taken, and runs on, and that checkpoint exits as ABORTED_RELEASE_STATUSES says. Whether it was asked: not of a release
-   * whose runsc options take no copy-on-write checkpoints (./names.ts copiesOnWrite), whose releases cannot be aborted. It
-   * fails where runsc does, as where no release of the container is under way.
+   * taken, and runs on, and that checkpoint exits as ABORTED_RELEASE_STATUSES says. Asked of the sandbox whatever its
+   * release's options say now, as nothing but the sandbox knows whether it was started taking copy-on-write checkpoints:
+   * true once asked; it fails where runsc refuses, as where no release of the container is under way, or the sandbox takes
+   * none (ABORT_RELEASE_COW_OFF), which its caller takes as a wait for the release, as a bind waited before.
    */
   readonly abortRelease: (release: string, containerId: string) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled>;
+  /** Whether `release`'s runsc options take copy-on-write checkpoints (--cow=on), as its shim's flags say. */
+  readonly copiesOnWrite: (release: string) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled>;
   /** Runs `argv` in a container, by its runtime's id, under `release`, as a process of its own, for `timeoutMs` at most, failing where it fails. */
   readonly exec: (release: string, containerId: string, argv: readonly string[], timeoutMs: number) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
   /**
@@ -482,6 +497,15 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
       throw new Error(`its runtime's options file ${options} is not readable: ${cause instanceof Error ? cause.message : String(cause)}`);
     }));
   };
+  /** Whether `release`'s runsc options take copy-on-write checkpoints, as its shim's flags say (--cow=on). */
+  const copiesOnWrite = (release: string): Effect.Effect<boolean, RunscError | ReleaseNotInstalled> =>
+    installed(release).pipe(
+      Effect.andThen(Effect.tryPromise({
+        try: () => shimFlags(release),
+        catch: (cause) => new RunscError({ release, command: "checkpoint", reason: `its options could not be read: ${cause instanceof Error ? cause.message : String(cause)}` }),
+      })),
+      Effect.map((flags) => flags.includes("--cow=on")),
+    );
 
   /**
    * Runs `release`'s runsc's `command` with its shim's flags and `args`, at the lowest priority if `lowest`, stopped and
@@ -559,14 +583,10 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
         Effect.asVoid,
       ),
 
-    abortRelease: (release, containerId) =>
-      installed(release).pipe(
-        Effect.andThen(Effect.tryPromise({
-          try: () => shimFlags(release),
-          catch: (cause) => new RunscError({ release, command: "checkpoint --abort-release", reason: cause instanceof Error ? cause.message : String(cause) }),
-        })),
-        Effect.flatMap((flags) => (flags.includes("--cow=on") ? run(release, ["checkpoint"], ["--abort-release", containerId]).pipe(Effect.as(true)) : Effect.succeed(false))),
-      ),
+    // Asked of the sandbox itself, whatever the release's options say now, as only it knows whether it was started taking
+    // copy-on-write checkpoints: one that was not refuses, as runsc does where no release of it is under way.
+    abortRelease: (release, containerId) => run(release, ["checkpoint"], ["--abort-release", containerId]).pipe(Effect.as(true)),
+    copiesOnWrite: (release) => copiesOnWrite(release),
 
     exec: (release, containerId, argv, timeoutMs) =>
       run(release, ["exec"], [containerId, ...argv]).pipe(
