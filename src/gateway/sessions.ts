@@ -106,7 +106,7 @@ import type { V1Node, V1Pod, V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
 import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
-import { activeAt, type BindingLease, frozen, FROZEN_BY_ANNOTATION, heldLeases, markTier, readLease, RELEASING_ANNOTATION } from "../binder/bindings.ts";
+import { activeAt, type BindingLease, frozen, FROZEN_BY_ANNOTATION, heldLeases, markReclaimed, markTier, readLease, reclaimedOf, RELEASING_ANNOTATION } from "../binder/bindings.ts";
 import type { Freezes } from "../binder/freezes.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
 import { type Answer, type Operation, type Placement, PlacementRefused } from "../binder/server.ts";
@@ -122,7 +122,7 @@ import type { GatewaySnapshots as GatewaySnapshotsConfig } from "./names.ts";
 import { killedForMemory, memoryRunOutOf, released } from "./releases.ts";
 import { mayRunOn, memoryRequestOf, OTHER_PODS_REQUEST_BYTES, requestRoomOn, wantingRoom } from "./node-memory.ts";
 import { BaymaStatus, makeGatewaySnapshots } from "./snapshots.ts";
-import { counted, type Hold, holdOf, makeTierInputs, overBudget, pressureOf, T3_RESTORE_MS, T4_RESTORE_MS, type TierInputs } from "./tiers.ts";
+import { counted, type Hold, holdOf, makeTierInputs, overBudget, pressureOf, reclaimedHoldOf, reclaimOf, T3_RESTORE_MS, T4_RESTORE_MS, type TierInputs, TRIGGER_BYTES } from "./tiers.ts";
 
 /** The metrics of the gateway's sessions, as the module says. */
 export const ATTACH_DURATION = "alasio.gateway.attach.duration";
@@ -189,7 +189,14 @@ export interface SessionsFreeze {
   readonly memoryFreshMs?: number | undefined;
   /** How long after the pod of a frozen session released for room on a node has gone no other is released there: ROOM_GONE_SETTLE_MS unless given. */
   readonly roomGoneSettleMs?: number | undefined;
+  /** Whether a frozen session held long enough is reclaimed into zswap on its node, as the tier policy says (./tiers.ts reclaimOf): none unless given. */
+  readonly reclaim?: boolean | undefined;
+  /** When a frozen session is reclaimed, as the tier policy says it: ./tiers.ts reclaimOf unless given. */
+  readonly reclaimOf?: typeof reclaimOf | undefined;
 }
+
+/** How long a frozen session whose reclaim its agent refused is not asked to be reclaimed again. */
+export const RECLAIM_RETRY_MS = 10 * 60_000;
 
 /** Whether `error`, a freeze's, says its agent paused nothing: it refused the freeze, as of no sandbox (404) or none to freeze now (409), or was never asked. */
 const pausedNothing = (error: NodeAgentError | KubeApiError): boolean =>
@@ -353,9 +360,27 @@ export const makeSessions = Effect.fnUntraced(function*(
   const addressOf = (host: string): Effect.Effect<string, BindStepFailed> =>
     Effect.tryPromise({ try: () => lookup(host), catch: (error) => new BindStepFailed({ reason: `${host} did not resolve: ${String(error)}` }) }).pipe(Effect.map(({ address }) => address));
 
-  /** Thaws `pod`, the frozen pod of `key`'s binding in `pool`, by its node's agent, once a freeze of it under way is through (../binder/freezes.ts thawing). */
+  /**
+   * Of a reclaimed session about to be thawed, its pages to fault back from zswap as it runs, `lease` saying how many: where
+   * its node's memory, as its agent says it now, would leave less than the policy's trigger once they are back, the oldest
+   * other frozen session on its node released, in the background, so its thaw waits on nothing (./tiers.ts TRIGGER_BYTES).
+   */
+  const roomToThaw = (lease: BindingLease | null, key: string, node: string): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      const reclaimed = lease ? reclaimedOf(lease) : null;
+      if (!reclaimed || !node) return;
+      viewed.delete(node);
+      const view = yield* memoryOf(node);
+      const back = Math.max(0, reclaimed.movedBytes - reclaimed.zswapBytes);
+      if (view === null || view.availableBytes - back >= TRIGGER_BYTES) return;
+      const others = ((yield* frozenByNode).get(node) ?? []).filter((parked) => parked.key !== key);
+      yield* Effect.forkDetach(releaseOldest(others, "room", `as ${key}, reclaimed, is thawed on ${node}, its ${back} bytes coming back from zswap into ${view.availableBytes} available`));
+    }).pipe(Effect.catch((error) => Effect.logWarning(`could not make room on ${node} for ${key}'s thaw: ${error.message}`)));
+
+  /** Thaws `pod`, the frozen pod of `key`'s binding in `pool`, by its node's agent, once a freeze of it under way is through (../binder/freezes.ts thawing); room made first where it was reclaimed (roomToThaw). */
   const thaw = (pool: Pool, key: string, pod: V1Pod): Effect.Effect<void, BindStepFailed> => {
-    const thawing = agents.thaw(pod.spec?.nodeName ?? "", pool.namespace, pod.metadata?.name ?? "").pipe(
+    const room = freeze?.reclaim ? Effect.flatMap(Effect.provideService(readLease(pool, key), KubeClient, kube).pipe(Effect.orElseSucceed(() => null)), (lease) => roomToThaw(lease, key, pod.spec?.nodeName ?? "")) : Effect.void;
+    const thawing = Effect.andThen(room, agents.thaw(pod.spec?.nodeName ?? "", pool.namespace, pod.metadata?.name ?? "")).pipe(
       Effect.tap(() => Effect.sync(() => freezes.add(1, { "alasio.gateway.freeze.action": "thawed" }))),
       Effect.mapError((error) => new BindStepFailed({ reason: `its frozen pod could not be thawed: ${error.message}` })),
     );
@@ -469,6 +494,15 @@ export const makeSessions = Effect.fnUntraced(function*(
     return {
       before: ({ pod: name }) =>
         Effect.gen(function*() {
+          // A reclaimed one, its idle save its state as it froze, released into that save, never thawed, as a thaw would fault
+          // its pages back as its save reads them: its pod ended, paused, by its node's agent once it is deleting.
+          const unthawed = releasedReclaimed(pool, volumeId, name).pipe(
+            Effect.catchTag("NodeAgentError", (error) => Effect.fail(new BindStepFailed({ reason: `its release into its idle save could not be recorded: ${error.message}` }))),
+          );
+          if (yield* unthawed) {
+            saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
+            return yield* through;
+          }
           // A frozen one thawed first, as its save runs in it.
           yield* thawed(pool, sessionKey(volumeId), name);
           saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
@@ -478,6 +512,20 @@ export const makeSessions = Effect.fnUntraced(function*(
       after: () => (saved ? endAndDetach(pool, saved) : Effect.void),
     };
   };
+
+  /**
+   * Where `volumeId` of `pool` is frozen, reclaimed, and its idle save, taken live as it idled, is its snapshot still, as its
+   * freeze required: its release recorded into that save, and true; false otherwise, its release to thaw and save it as any.
+   */
+  const releasedReclaimed = (pool: Pool, volumeId: string, name: string): Effect.Effect<boolean, KubeApiError | NodeAgentError> =>
+    Effect.gen(function*() {
+      const lease = yield* Effect.provideService(readLease(pool, sessionKey(volumeId)), KubeClient, kube);
+      if (!lease || !frozen(lease) || reclaimedOf(lease) === null || lease.spec?.holderIdentity !== name) return false;
+      if ((yield* snapshots.liveSnapshotOf(pool, volumeId)) === null) return false;
+      yield* snapshots.releasedUnsaved(pool, volumeId, name);
+      yield* Effect.logInfo(`released ${pool.namespace}/${volumeId}, reclaimed, into its idle save, unthawed`);
+      return true;
+    });
 
   /** Whether bayma's status `after` says nothing went on in it since it said `before`: no exec running nor queued, and its last exec's end and its state generation as they were. */
   const unmoved = (before: BaymaStatus, after: BaymaStatus | null): boolean =>
@@ -589,12 +637,15 @@ export const makeSessions = Effect.fnUntraced(function*(
       const gaps = inputs.gapsOf(namespace, volumeId);
       const pressure = pressureOf(view);
       const wastedShare = promoteHoldMs === undefined ? null : inputs.wastedShareOf(namespace, volumeId);
-      const hold = holdOf({ bytes, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 });
+      const inputsOf = { bytes, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 };
+      const reclaimed = reclaimedOf(lease);
+      // Reclaimed, priced at what it holds compressed, never held shorter than were it not.
+      const hold = reclaimed ? reclaimedHoldOf(inputsOf, reclaimed, holdOf(inputsOf)) : holdOf(inputsOf);
       const holdMs = Math.max(releaseAfterMs, Math.min(hold.holdMs, holdMaxMs ?? Number.POSITIVE_INFINITY));
       const s = (ms: number) => `${Math.round(ms / 1000)} s`;
       const said = [
         `held ${s(holdMs)} idle (break-even ${s(hold.breakEvenMs)}, at least ${s(releaseAfterMs)}${holdMaxMs === undefined ? "" : `, at most ${s(holdMaxMs)}`})`,
-        `its memory or its pod's request, the more, ${bytes} bytes on ${node || "no node"}`,
+        `its memory or its pod's request, the more, ${bytes} bytes on ${node || "no node"}${reclaimed ? `, reclaimed: ${reclaimed.movedBytes} bytes in zswap as ${reclaimed.zswapBytes}` : ""}`,
         view ? `which has ${view.availableBytes} bytes available, a budget of ${view.budgetBytes} bytes, ${view.budgetedBytes} held ahead` : "whose memory is unknown",
         `pressure ${pressure}`,
         `its next turn's wait once released ${releasedWaitMs} ms`,
@@ -630,7 +681,54 @@ export const makeSessions = Effect.fnUntraced(function*(
         counted({ tier: "T1", decision: "hold" });
         yield* Effect.logInfo(`holding ${key} frozen: ${hold.said}`);
       }
-      return { idle: false, askAt: Math.min(idle.askAt, now + HOLD_POLL_MS) };
+      // Reclaimed, where the gateway reclaims, once its idle time passes the policy's point for it; asked again then.
+      const reclaimAt = policy.reclaim && pod ? yield* reclaimed(lease, pod, now) : null;
+      return { idle: false, askAt: Math.min(idle.askAt, now + HOLD_POLL_MS, reclaimAt ?? Number.POSITIVE_INFINITY) };
+    });
+
+  /** Until when each frozen binding whose reclaim its agent refused is not asked again, by its Lease's uid. */
+  const reclaimRefused = new Map<string, number>();
+  /**
+   * The frozen binding `lease`, its pod `pod`, reclaimed at `now` where it is not yet and its idle time is past the policy's
+   * point for it (./tiers.ts reclaimOf), its Lease marked so, counted and said; where it is not yet due, when it is; null
+   * where it is not to be (reclaimed, refused of late, or its memory unknown).
+   */
+  const reclaimed = (lease: BindingLease, pod: V1Pod, now: number): Effect.Effect<number | null> =>
+    Effect.gen(function*() {
+      const uid = lease.metadata?.uid ?? "";
+      const key = lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "";
+      for (const [refused, until] of reclaimRefused) if (until <= now) reclaimRefused.delete(refused);
+      if (reclaimedOf(lease) !== null || reclaimRefused.has(uid)) return null;
+      const node = pod.spec?.nodeName ?? "";
+      const name = pod.metadata?.name ?? "";
+      const view = node ? yield* memoryOf(node) : null;
+      const bytes = view?.sandboxes.find((sandbox) => sandbox.namespace === pod.metadata?.namespace && sandbox.pod === name)?.bytes;
+      if (!bytes) return null;
+      const { reclaimAfterMs, faultMs } = (freeze?.reclaimOf ?? reclaimOf)({ bytes, pressure: pressureOf(view) });
+      // Idle since its last request, or its pod's making, the later, as its hold counts it (../binder/sweep.ts lingered).
+      const since = Math.max(activeAt(lease) ?? 0, Date.parse(String(pod.metadata?.creationTimestamp ?? "")) || 0);
+      const dueAt = since + reclaimAfterMs;
+      if (now < dueAt) return dueAt;
+      const done = yield* Effect.result(agents.reclaim(node, pod.metadata?.namespace ?? "", name));
+      if (done._tag === "Failure") {
+        reclaimRefused.set(uid, now + RECLAIM_RETRY_MS);
+        yield* Effect.logWarning(`${key} was not reclaimed, so it is held frozen as it is, asked again in ${RECLAIM_RETRY_MS / 60_000} min: ${done.failure.message}`);
+        return null;
+      }
+      if (done.success.outcome === "thawed") return null;
+      const marked = yield* Effect.provideService(markReclaimed(lease, done.success), KubeClient, kube).pipe(Effect.orElseSucceed(() => null));
+      // Its Lease moved as it was reclaimed: thawed by a bind, which closed it, or stamped; the next look reads it again.
+      if (marked === null) {
+        reclaimRefused.set(uid, now + RECLAIM_RETRY_MS);
+        yield* Effect.logWarning(`${key} was reclaimed, but its Lease moved meanwhile, so it is not marked: its thaw, where one came, closed it`);
+        return null;
+      }
+      counted({ tier: "T1", decision: "reclaim" });
+      yield* Effect.logInfo(
+        `reclaimed ${key} into zswap on ${node}: ${done.success.movedBytes} of its ${bytes} bytes, in ${done.success.zswapBytes} (${done.success.outcome}), ` +
+          `idle ${Math.round((now - since) / 1000)} s, past ${Math.round(reclaimAfterMs / 1000)} s, its next turn's wait ${Math.round(faultMs)} ms more`,
+      );
+      return null;
     });
 
   /** A frozen binding: its pool, its key, its Lease, and its pod's name. */
@@ -885,6 +983,11 @@ export const makeSessions = Effect.fnUntraced(function*(
   const drained = (pool: Pool, workspace: string, pod: V1Pod): Effect.Effect<void, KubeApiError | NodeAgentError | BindStepFailed> =>
     Effect.gen(function*() {
       const name = pod.metadata?.name ?? "";
+      // A reclaimed one released into its idle save, unthawed, as a release of it is; its node's agent ends it as it is deleting.
+      if (yield* releasedReclaimed(pool, workspace, name)) {
+        yield* stopped(pool, name);
+        return yield* timed(detachDuration, pool, agents.detach(pod.spec?.nodeName ?? "", pool.namespace, name, containerIdsOf(pod)));
+      }
       // A frozen one thawed first, as its bayma's stop runs in it.
       yield* thawed(pool, sessionKey(workspace), name);
       yield* snapshots.saveStopping(pool, workspace, pod);

@@ -133,6 +133,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
             inputs: tierInputs,
             holdMaxMs: config.frozenHoldMaxSeconds === null ? undefined : config.frozenHoldMaxSeconds * 1000,
             promoteHoldMs: config.promote ? PROMOTE_HOLD_MS : undefined,
+            reclaim: config.reclaim,
           }
           : undefined,
         // A node's room, as the pods of alasio's own namespaces hold it, those whose bindings it watches, and its other pods' reserve.

@@ -13,14 +13,14 @@ import { TestClock } from "effect/testing";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
-import { activeAt, type BindingLease, markReleasing, markTier, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
+import { activeAt, type BindingLease, markReclaimed, markReleasing, markTier, readLease, reconcile, releaseLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, KEY_ANNOTATION, leaseName, type Pool } from "../src/binder/names.ts";
 import { verifyToken } from "../src/binder/tokens.ts";
 import type { Environments, SessionsEnvironment } from "../src/gateway/environments.ts";
 import { RELEASES } from "../src/gateway/releases.ts";
 import { ATTACH_DURATION, DETACH_DURATION, FREEZES, makeSessions, type SessionsOptions, STATUS_POLL } from "../src/gateway/sessions.ts";
-import { TIER_DECISIONS } from "../src/gateway/tiers.ts";
+import { TIER_DECISIONS, TRIGGER_BYTES } from "../src/gateway/tiers.ts";
 import { makeStandbys, STANDBY_MEMORY_BYTES, type Standbys } from "../src/gateway/standbys.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import type { CheckpointRequest, Manifest } from "../src/node-agent/agent.ts";
@@ -139,6 +139,8 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // A sandbox frozen and thawed by its node's agent.
       freeze: (node, namespace, pod) => Effect.sync(() => void asked.push(`freeze ${node} ${namespace}/${pod}`)),
       thaw: (node, namespace, pod) => Effect.sync(() => void asked.push(`thaw ${node} ${namespace}/${pod}`)),
+      // And reclaimed into zswap, a 512 MiB sandbox's, in 128 MiB.
+      reclaim: (node, namespace, pod) => Effect.sync(() => (asked.push(`reclaim ${node} ${namespace}/${pod}`), { outcome: "reclaimed" as const, requestedBytes: 512 * 1024 ** 2, movedBytes: 512 * 1024 ** 2, zswapBytes: 128 * 1024 ** 2 })),
       checkpoint: (node, request) =>
         Effect.gen(function*() {
           asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
@@ -848,6 +850,81 @@ test("an idle session whose freeze would bring its node over its budget of what 
     assert.deepEqual(decided, { "alasio.gateway.tier=T0,alasio.gateway.tier.decision=release": 1 });
     assert.deepEqual(recorded.asked.filter((each) => each.startsWith("freeze ")), []);
     await letGo(env.none, key);
+  } finally {
+    stand.close();
+  }
+});
+
+test("a frozen session idle past the policy's point for its reclaim is reclaimed into zswap by its node's agent, its Lease marked so and tier T1 still, counted as reclaim; released for its node's budget, it is released into its idle save, never thawed nor saved", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const node = { availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0 };
+    const nodeAgents: NodeAgents = {
+      ...recorded.agents,
+      memory: () => Effect.sync(() => ({ ...node, sandboxes: [{ namespace: env.namespace, pod: "none-0", bytes: 512 * 1024 ** 2 }] })),
+      // Its current snapshot its idle save, taken live as it idled, as its freeze required.
+      current: () => Effect.succeed({ snapshot: "s-live", release: "r1", durability: "store", live: { stateDir: "/state", generation: 1, running: [] } } as unknown as Manifest),
+    };
+    // Reclaimed once idle 2 s, as the policy would say of a node far under pressure.
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, memoryFreshMs: 0, reclaim: true, reclaimOf: () => ({ reclaimAfterMs: 2_000, faultMs: 926 }) };
+    const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
+    const { key, pod } = await frozenSession(env, of, stand, recorded, "fs-reclaimed");
+    // Each sweep a gateway's started anew, which asks of each binding at once, its Lease stamped as the test says.
+    const sweep = async () => Effect.runPromise(Effect.provide((await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents)).sessions.sweep, Layer.fresh(KubeClient.layer)));
+    // Asked of just now: held, not reclaimed yet.
+    await run(touchLease(env.none, key, Date.now()));
+    recorded.asked.splice(0);
+    assert.deepEqual(await sweep(), []);
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("reclaim ")), []);
+    // Idle past its point: reclaimed, held still (its hold about 49 min, against a cold restore).
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    const decided = await added(TIER_DECISIONS, async () => assert.deepEqual(await sweep(), []));
+    assert.equal(decided["alasio.gateway.tier=T1,alasio.gateway.tier.decision=reclaim"], 1);
+    assert.deepEqual(recorded.asked.filter((each) => each.startsWith("reclaim ")), [`reclaim node-a ${env.namespace}/${pod}`]);
+    const lease = await run(readLease(env.none, key));
+    assert.deepEqual([lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.["alasio.dev/reclaimed"]], ["T1", `${512 * 1024 ** 2}/${128 * 1024 ** 2}`]);
+    // Reclaimed already: not asked again.
+    assert.deepEqual(await sweep(), []);
+    assert.equal(recorded.asked.filter((each) => each.startsWith("reclaim ")).length, 1);
+    // Over its node's budget: released into its idle save, its pod ended, neither thawed nor saved.
+    node.budgetedBytes = node.budgetBytes + 1;
+    recorded.asked.splice(0);
+    assert.deepEqual(await sweep(), [key]);
+    // Its sandbox ended paused by its node's agent as its pod is deleting, as kubelet then says it.
+    await run(withKube((kube) => kube.patchPodStatus(env.namespace, pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://ended", state: { terminated: { exitCode: 137 } } }] } })));
+    await letGo(env.none, key);
+    assert.deepEqual(recorded.asked.filter((each) => /^(thaw|checkpoint) /u.test(each)), []);
+    assert.ok(recorded.asked.includes(`record ${env.namespace}/fs-reclaimed released into s-live`), recorded.asked.join("\n"));
+  } finally {
+    stand.close();
+  }
+});
+
+test("a reclaimed session thawed on a node whose memory would fall short of the policy's trigger once its pages come back has the oldest other frozen session there released for room, in the background, its thaw waiting on none of it", async () => {
+  const env = await environment(2, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const node = { availableBytes: 8 * 1024 ** 3, budgetBytes: 16 * 1024 ** 3, budgetedBytes: 0 };
+    const nodeAgents: NodeAgents = { ...recorded.agents, memory: () => Effect.sync(() => ({ ...node, sandboxes: [] })) };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, memoryFreshMs: 0, reclaim: true };
+    const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
+    const other = await frozenSession(env, of, stand, recorded, "fs-other");
+    const thawed = await frozenSession(env, of, stand, recorded, "fs-thawed");
+    await run(touchLease(env.none, other.key, Date.now() - 1_000));
+    const lease = await run(readLease(env.none, thawed.key));
+    assert.ok(lease && (await run(markReclaimed(lease, { movedBytes: 1024 ** 3, zswapBytes: 256 * 1024 ** 2 }))));
+    // 768 MiB coming back into what leaves 512 MiB above the trigger.
+    node.availableBytes = TRIGGER_BYTES + 512 * 1024 ** 2;
+    const before = await releasedFor(env.namespace, "room");
+    recorded.asked.splice(0);
+    const bound = await Effect.runPromise(of.binder.bind(thawed.placement.pool, thawed.key, thawed.placement));
+    assert.equal(bound.pod, thawed.pod);
+    assert.ok(recorded.asked.includes(`thaw node-a ${env.namespace}/${thawed.pod}`), recorded.asked.join("\n"));
+    await letGo(env.none, other.key);
+    await countedReleased(env.namespace, "room", before);
   } finally {
     stand.close();
   }

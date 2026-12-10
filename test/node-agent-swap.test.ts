@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { Effect, Logger } from "effect";
 
 import type { HostCommands } from "../src/node-agent/host.ts";
+import { majorMinor } from "../src/node-agent/reclaim.ts";
 import { cgroupDriver, makeSwapless, podCgroups, podNamespaces, systemdVersion } from "../src/node-agent/swap.ts";
 
 const UID = "0b6e4c1a_2f3d_4e5f_8a9b_0c1d2e3f4a5b";
@@ -230,6 +231,31 @@ test("the pods of namespaces not alasio's, as another workload's on a node alasi
   } finally {
     at.remove();
   }
+});
+
+test("a pod's cgroups a reclaim of its frozen sandbox holds open to swap are left be, its thaw closing them; the rest limited as ever", async () => {
+  const at = node();
+  try {
+    const pod = `kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod${UID}.slice`;
+    at.cgroup(pod, { writeback: null });
+    at.cgroup(`${pod}/cri-containerd-${"a".repeat(64)}.scope`, { writeback: null });
+    at.logs("alasio-sessions", UID);
+    const { host, ran } = systemd(at.cgroups);
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const swapless = yield* makeSwapless({ nodeRoot: at.root, host, namespaces: NAMESPACES, sweeping: false, opened: async () => new Set([`kubepods-burstable-pod${UID}.slice`]) });
+      yield* swapless.sweep;
+    })));
+    assert.deepEqual(ran(), [`systemctl set-property --runtime cri-containerd-${"a".repeat(64)}.scope MemorySwapMax=0`]);
+    assert.equal(at.read(pod, "memory.swap.max"), "max");
+  } finally {
+    at.remove();
+  }
+});
+
+test("a device's major:minor is read from a stat's rdev as Linux packs it", () => {
+  assert.equal(majorMinor((253 << 8) | 0), "253:0");
+  assert.equal(majorMinor((8 << 8) | 17), "8:17");
+  assert.equal(majorMinor(((259 & 0xfff) << 8) | (300 & 0xff) | ((300 & ~0xff) << 12)), "259:300");
 });
 
 test("systemd's version is read from the first line systemctl --version prints", () => {

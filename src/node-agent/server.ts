@@ -161,6 +161,9 @@
  *   not frozen is left; 502 where containerd failed. An agent that freezes none has nothing of its
  *   own frozen, so it answers 204, but where it resumes what an earlier agent froze (./freeze.ts
  *   makeFreezes resumes), which it thaws as asked.
+ * - `POST /reclaim`, `{ namespace, pod }`: reclaims the sandbox it froze into zswap (./freeze.ts reclaim), answering what it
+ *   came to, `{ outcome, requestedBytes, movedBytes, zswapBytes }` (200); 409 where it is not frozen by it, reclaimed
+ *   already, or the node is not one to reclaim to, nothing opened, saying why; 501 where the agent freezes none.
  * - `GET /healthz`: 200 once it serves.
  *
  * A manifest is ./agent.ts Manifest.
@@ -211,7 +214,7 @@ import {
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
-import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
+import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, openedUnits, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
@@ -224,6 +227,7 @@ import {
   CONTAINERD_SOCKET,
   frozenDir,
   NODE_AGENT_FREEZES_VARIABLE,
+  NODE_AGENT_RECLAIMS_VARIABLE,
   DELTA_AFTER_COLD_RESTORE_VARIABLE,
   GVISOR_RELEASES,
   HOLDINGS_WAIT_MS,
@@ -353,6 +357,7 @@ const STATUS: Readonly<Record<string, number>> = {
   StandbyUnavailable: 409,
   NoSandbox: 404,
   NotFreezable: 409,
+  NotReclaimable: 409,
   ContainerdError: 502,
 };
 
@@ -449,6 +454,8 @@ export const CHANGE_BOUNDS = {
   abandon: ABANDON_SCANS * KILL_TIMEOUT_MS + LOOKUPS_MS,
   /** `DELETE /cache/...`: the node's cache's own files. */
   cache: LOOKUPS_MS,
+  /** `POST /reclaim`: a frozen sandbox's memory, 2 GiB at most as the swap holds no more, taken into zswap a chunk at a time. */
+  reclaim: OPERATION_LIMIT_SECONDS * 1000,
 } as const;
 
 /**
@@ -469,6 +476,7 @@ export const requestKind = (method: string, url: string): RequestKind => {
   if (method === "POST" && url === "/attach") return changes(CHANGE_BOUNDS.attach);
   if (method === "POST" && url === "/detach") return changes(CHANGE_BOUNDS.detach);
   if (method === "POST" && url === "/abandon") return changes(CHANGE_BOUNDS.abandon);
+  if (method === "POST" && url === "/reclaim") return changes(CHANGE_BOUNDS.reclaim);
   if (method === "DELETE" && (SNAPSHOT.test(url) || SPENT.test(url))) return changes(CHANGE_BOUNDS.bucket);
   if (method === "DELETE" && CACHED.test(url)) return changes(CHANGE_BOUNDS.cache);
   // A file's write, a release's record, a binding: a file each, and any other, as long.
@@ -631,6 +639,10 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
       if (url === "/freeze" && !freezes?.freezing) return Effect.succeed(answer(501, { error: "this node agent freezes no sandbox" }));
       if (freezes === undefined) return body(FreezeRequest).pipe(Effect.as(HttpServerResponse.empty({ status: 204 })));
       return body(FreezeRequest).pipe(Effect.flatMap(url === "/freeze" ? freezes.freeze : freezes.thaw), Effect.as(HttpServerResponse.empty({ status: 204 })));
+    }
+    if (method === "POST" && url === "/reclaim") {
+      if (freezes === undefined) return Effect.succeed(answer(501, { error: "this node agent freezes no sandbox, so reclaims none" }));
+      return body(FreezeRequest).pipe(Effect.flatMap(freezes.reclaim), Effect.map((reclaimed) => answer(200, reclaimed)));
     }
     if (method === "GET" && url === "/attachments") return workspaces.attachments.pipe(Effect.map((attachments) => answer(200, { attachments })));
     if (method === "POST" && url === "/sync") {
@@ -853,6 +865,8 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // its API answers, not by its guard, which looks far oftener, by what it froze. Where it freezes none, it reads no Lease,
   // makes no client of containerd, and answers no freeze, as before freezes were.
   const freezing = yield* Config.Boolean(NODE_AGENT_FREEZES_VARIABLE).pipe(Config.withDefault(false));
+  // Where the frozen are reclaimed into zswap as its gateway asks; else none, and what an earlier agent opened closed as it starts.
+  const reclaiming = freezing && (yield* Config.Boolean(NODE_AGENT_RECLAIMS_VARIABLE).pipe(Config.withDefault(false)));
   const leases = (namespace: string) =>
     kube.list("coordination.k8s.io/v1", "Lease", namespace, BINDING_LABEL).pipe(
       Effect.map((listed) => listed as readonly BindingLease[]),
@@ -870,6 +884,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
       // containerd's client, and gRPC's with it, loaded only where the agent freezes: one that freezes none loads neither.
       tasks: yield* Effect.flatMap(Effect.promise(() => import("./containerd.ts")), ({ makeContainerdTasks }) => makeContainerdTasks({ socket: CONTAINERD_SOCKET })),
       dir: frozenDir(runDir),
+      reclaims: { enabled: reclaiming, nodeRoot: NODE_ROOT, host },
       cluster: !freezing ? undefined : {
         leases: (namespace) =>
           Effect.map(leases(namespace), (listed) =>
@@ -891,7 +906,9 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
       },
     })
     : undefined;
-  // What it recorded of its freezes looked at as the module says, every SWEEP_MS.
+  // What an earlier agent reclaimed closed or marked as this one's reclaims say, once; then what it recorded of its freezes
+  // looked at as the module says, every SWEEP_MS.
+  if (freezes) yield* freezes.recover;
   if (freezes) yield* Effect.forkScoped(Effect.repeat(freezes.sweep, Schedule.spaced(FREEZES_SWEEP_MS)));
   // What the node's memory holds, its sandboxes' and the budget of what is held ahead, as gauges and as its API answers it.
   const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT, ...(freezing ? { frozenDir: frozenDir(runDir), leases } : {}) };
@@ -899,7 +916,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // alasio's pods on its node kept off swap, as they are made and at each sweep (./swap.ts): of the namespaces the installation
   // names (SWAPLESS_NAMESPACES_VARIABLE), and of its branch environments.
   const swaplessNamespaces = (yield* Config.String(SWAPLESS_NAMESPACES_VARIABLE).pipe(Config.withDefault(""))).split(",").filter(Boolean);
-  yield* makeSwapless({ nodeRoot: NODE_ROOT, host, namespaces: swaplessNamespaces });
+  yield* makeSwapless({ nodeRoot: NODE_ROOT, host, namespaces: swaplessNamespaces, opened: () => openedUnits(frozenDir(runDir)) });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
   const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });

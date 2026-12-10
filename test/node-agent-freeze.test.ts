@@ -10,7 +10,7 @@ import { endedSpan } from "./support/spans.ts";
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,14 +20,15 @@ import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerW
 import { Effect, Exit, Fiber, Scope } from "effect";
 
 import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
-import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, RESUME_TRIES } from "../src/node-agent/freeze.ts";
+import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, openedUnits, RECLAIMS, reclaimedOf, RESUME_TRIES } from "../src/node-agent/freeze.ts";
+import type { HostCommands } from "../src/node-agent/host.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
 import type { NodeAgent } from "../src/node-agent/agent.ts";
 import type { Workspaces } from "../src/node-agent/workspaces.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
-import { fakeReleases } from "./support/fake-runsc.ts";
+import { fakeReleases, POD_UID } from "./support/fake-runsc.ts";
 
 const RELEASE = "20261102.0-eaucoin.10";
 const NAMESPACE = "alasio-sessions";
@@ -95,7 +96,7 @@ const envelope = (topic: string, id: string, type: string): Buffer =>
  * called, and a resume of one in `resumeHeld` so too; one of one in `resumeFailing` is refused, resuming nothing; a resume answers after `resumeMs`. Whether the agent's record of the pod was there as each pause was asked is kept
  * (`recordedAtPause`).
  */
-async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeHeld = new Set<string>(), resumeFailing = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeHeld?: Set<string>; resumeFailing?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster } = {}) {
+async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeHeld = new Set<string>(), resumeFailing = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster, reclaims }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeHeld?: Set<string>; resumeFailing?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster; reclaims?: Parameters<typeof makeFreezes>[0]["reclaims"] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-freeze-"));
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
@@ -150,7 +151,8 @@ async function freezingNode({ silent = false, failing = new Set<string>(), late 
   // A call of the task API bounded far below the agent's own, so one answered late is past it, unless said.
   const tasks = await Effect.runPromise(makeContainerdTasks({ socket, callTimeoutMs }).pipe(Scope.provide(scope)));
   /** The agent's freezes on this node, as an agent started anew makes them, its records read back. */
-  const agent = (staleMs?: number, resumes = false) => makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }), ...(resumes ? { resumes } : {}) });
+  const agent = (staleMs?: number, resumes = false, given = reclaims) =>
+    makeFreezes({ runsc, tasks, dir, eventWaitMs: 500, ...(cluster ? { cluster } : {}), ...(staleMs === undefined ? {} : { staleMs }), ...(resumes ? { resumes } : {}), ...(given ? { reclaims: given } : {}) });
   const freezes = agent();
   const done = async () => {
     for (const answer of answers.splice(0)) answer();
@@ -484,4 +486,152 @@ test("a frozen pod kubelet is ending, as its eviction does, with no deletion, is
     ],
     [true, true, false],
   );
+});
+
+/**
+ * A node's filesystem for reclaims, under a directory of the test's: zswap on, alasio's swap mapped as dm-0 (253:0) over
+ * loop7 by direct I/O, and the only swap on, as `deviceOf` reads /dev/dm-0; the pod's cgroup and its sandbox's scope, as
+ * systemd makes them under kubepods.slice, whose writeback is off, holding `bytes`; and the node's commands, systemctl's
+ * set-property writing the unit's memory.swap.max as systemd does, each command kept.
+ */
+function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "alasio-reclaim-"));
+  closing.push(() => rmSync(root, { recursive: true, force: true }));
+  const write = (path: string, content: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  write("sys/module/zswap/parameters/enabled", "Y\n");
+  write("sys/block/dm-0/dm/name", "alasio-swap\n");
+  write("sys/block/dm-0/dev", "253:0\n");
+  mkdirSync(join(root, "sys/block/dm-0/slaves/loop7"), { recursive: true });
+  write("sys/block/loop7/loop/dio", "1\n");
+  write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n");
+  write("sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "0\n");
+  write("sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/memory.zswap.writeback", "1\n");
+  const slice = `sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod${POD_UID.replaceAll("-", "_")}.slice`;
+  const scope = `${slice}/cri-containerd-pause.scope`;
+  for (const path of [slice, scope]) {
+    write(`${path}/memory.current`, `${bytes}\n`);
+    write(`${path}/memory.swap.max`, "0\n");
+    write(`${path}/memory.zswap.writeback`, "1\n");
+  }
+  write(`${slice}/memory.reclaim`, "");
+  write(`${slice}/memory.stat`, `anon 1024\nzswap ${bytes / 4}\nzswapped ${bytes}\n`);
+  const ran: string[] = [];
+  const unitPath = (unit: string) => (unit.endsWith(".scope") ? scope : slice);
+  const host: HostCommands = {
+    run: (command) =>
+      Effect.sync(() => {
+        ran.push(command.join(" "));
+        const [, , , unit = "", property = ""] = command;
+        if (refuses) return { exitCode: 1, stdout: "", stderr: `Failed to set unit properties on ${unit}` };
+        if (property === "MemorySwapMax=infinity") writeFileSync(join(root, unitPath(unit), "memory.swap.max"), "max\n");
+        if (property === "MemorySwapMax=0") writeFileSync(join(root, unitPath(unit), "memory.swap.max"), "0\n");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }),
+    inNetwork: () => Effect.die("not a reclaim's"),
+  };
+  const deviceOf = async (path: string) => (path.endsWith("/dev/dm-0") ? "253:0" : path.endsWith("/swap.img") ? null : "8:1");
+  const read = (path: string) => readFileSync(join(root, path), "utf8").trim();
+  return { root, write, read, ran, slice, scope, reclaims: { enabled: true, nodeRoot: root, host, deviceOf, chunkBytes: 1024 ** 2 } };
+}
+
+test("a frozen sandbox reclaimed: the node checked first, its record written, its pod's cgroup and its sandbox's opened to swap through systemd, what it holds asked of the kernel a chunk at a time, what zswap holds recorded and counted; the sweep of alasio's pods off swap leaves them be; its thaw resumes it first, then closes them again", async () => {
+  const at = reclaimNode();
+  const node = await freezingNode({ reclaims: at.reclaims });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  const counted = await added(RECLAIMS, async () => {
+    const outcome = await Effect.runPromise(node.freezes.reclaim(asked));
+    assert.deepEqual(outcome, { outcome: "reclaimed", requestedBytes: 4 * 1024 ** 2, movedBytes: 4 * 1024 ** 2, zswapBytes: 1024 ** 2 });
+  });
+  assert.deepEqual(counted, { "alasio.node_agent.reclaim.outcome=reclaimed": 1 });
+  const unit = `kubepods-burstable-pod${POD_UID.replaceAll("-", "_")}.slice`;
+  assert.deepEqual(at.ran, [`systemctl set-property --runtime ${unit} MemorySwapMax=infinity`, "systemctl set-property --runtime cri-containerd-pause.scope MemorySwapMax=infinity"]);
+  assert.equal(at.read(`${at.slice}/memory.reclaim`), String(1024 ** 2));
+  assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
+  assert.deepEqual([...(await openedUnits(node.dir))], [unit, "cri-containerd-pause.scope"]);
+  // Reclaimed already: refused, nothing opened again.
+  assert.match((await Effect.runPromise(Effect.flip(node.freezes.reclaim(asked)))).message, /is reclaimed already$/u);
+  assert.equal(at.ran.length, 2);
+  await Effect.runPromise(node.freezes.thaw(asked));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(node.asked.slice(2), ["Resume pause in k8s.io", "Resume bayma in k8s.io"]);
+  assert.deepEqual(at.ran.slice(2), [`systemctl set-property --runtime ${unit} MemorySwapMax=0`, "systemctl set-property --runtime cri-containerd-pause.scope MemorySwapMax=0"]);
+  assert.deepEqual([at.read(`${at.slice}/memory.swap.max`), at.read(`${at.scope}/memory.swap.max`)], ["0", "0"]);
+  assert.deepEqual([...(await openedUnits(node.dir))], []);
+});
+
+test("a reclaim is refused, nothing opened and its record as it was, where the agent reclaims none, has not frozen the pod, zswap is off, another swap is on, the loop is not by direct I/O, or a cgroup it would open writes back; and where systemd does not open one, both are closed again", async () => {
+  const refusals: [string, (at: ReturnType<typeof reclaimNode>) => void, RegExp][] = [
+    ["zswap off", (at) => at.write("sys/module/zswap/parameters/enabled", "N\n"), /zswap is not on$/u],
+    ["another swap", (at) => at.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n/swap.img\tfile\t4194300\t0\t-3\n"), /another swap is on, \/swap\.img/u],
+    ["buffered", (at) => at.write("sys/block/loop7/loop/dio", "0\n"), /loop7, under alasio's swap, does not do direct I\/O$/u],
+    ["writeback", (at) => at.write("sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "1\n"), /the zswap writeback of kubepods\.slice\/.* is not off/u],
+  ];
+  for (const [what, make, said] of refusals) {
+    const at = reclaimNode();
+    make(at);
+    const node = await freezingNode({ reclaims: at.reclaims });
+    await Effect.runPromise(node.freezes.freeze(asked));
+    assert.match((await Effect.runPromise(Effect.flip(node.freezes.reclaim(asked)))).message, said, what);
+    assert.deepEqual(at.ran, [], what);
+    assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), false, what);
+  }
+  const off = reclaimNode();
+  const node = await freezingNode({ reclaims: { ...off.reclaims, enabled: false } });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  assert.match((await Effect.runPromise(Effect.flip(node.freezes.reclaim(asked)))).message, /this node agent reclaims none/u);
+  const unfrozen = reclaimNode();
+  assert.match((await Effect.runPromise(Effect.flip((await freezingNode({ reclaims: unfrozen.reclaims })).freezes.reclaim(asked)))).message, /this node agent has not frozen it$/u);
+  // systemd refusing: closed again, refused, its record as it was.
+  const refusing = reclaimNode({ refuses: true });
+  const refused = await freezingNode({ reclaims: refusing.reclaims });
+  await Effect.runPromise(refused.freezes.freeze(asked));
+  assert.match((await Effect.runPromise(Effect.flip(refused.freezes.reclaim(asked)))).message, /could not be opened to swap/u);
+  assert.equal(await reclaimedOf(refused.dir, NAMESPACE, POD), false);
+  assert.deepEqual([...(await openedUnits(refused.dir))], []);
+});
+
+test("a reclaim the kernel takes less of than asked is partial; one thawed as it runs ends at once, its cgroups closed by the thaw", async () => {
+  const short = reclaimNode();
+  // memory.reclaim refuses the write, as the kernel does where it cannot take the chunk.
+  rmSync(join(short.root, short.slice, "memory.reclaim"));
+  mkdirSync(join(short.root, short.slice, "memory.reclaim"));
+  const node = await freezingNode({ reclaims: short.reclaims });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  assert.equal((await Effect.runPromise(node.freezes.reclaim(asked))).outcome, "partial");
+  assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
+
+  const long = reclaimNode({ bytes: 4 * 1024 ** 3 });
+  const thawing = await freezingNode({ reclaims: { ...long.reclaims, chunkBytes: 4096 } });
+  await Effect.runPromise(thawing.freezes.freeze(asked));
+  const reclaiming = Effect.runPromise(thawing.freezes.reclaim(asked));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await Effect.runPromise(thawing.freezes.thaw(asked));
+  assert.equal((await reclaiming).outcome, "thawed");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual([long.read(`${long.slice}/memory.swap.max`), long.read(`${long.scope}/memory.swap.max`)], ["0", "0"]);
+});
+
+test("an agent started anew closes what an earlier one reclaimed and forgets it where it reclaims none; where it does, it closes one whose reclaim was cut short and marks it partial, leaving one reclaimed open", async () => {
+  const at = reclaimNode();
+  const node = await freezingNode({ reclaims: at.reclaims });
+  await Effect.runPromise(node.freezes.freeze(asked));
+  await Effect.runPromise(node.freezes.reclaim(asked));
+  at.ran.length = 0;
+  await Effect.runPromise(node.agent(undefined, false, at.reclaims).recover);
+  assert.deepEqual(at.ran, []);
+  // Cut short: its record reclaiming.
+  const file = join(node.dir, `${NAMESPACE}_${POD}.json`);
+  const recorded = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...recorded, reclaim: { ...recorded.reclaim, state: "reclaiming" } }));
+  await Effect.runPromise(node.agent(undefined, false, at.reclaims).recover);
+  assert.equal(at.ran.length, 2);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).reclaim.state, "partial");
+  at.ran.length = 0;
+  await Effect.runPromise(node.agent(undefined, false, { ...at.reclaims, enabled: false }).recover);
+  assert.equal(at.ran.length, 2);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).reclaim, undefined);
+  assert.deepEqual(await frozenOf(node.dir, NAMESPACE, POD), ["pause", "bayma"]);
 });

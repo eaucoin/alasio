@@ -3436,6 +3436,153 @@ if (inShard("tiers")) {
 }
 
 if (inShard("tiers")) {
+  // On the host target alone, whose node is the machine, as alasio's swap is set up there as root (cli/src/cluster/zswap.ts).
+  describe("frozen sessions reclaimed into zswap over alasio's swap, which is never written to", { skip: TARGET !== "host" && "alasio's swap is the host target's alone" }, () => {
+    /** The swaps the runner had on, turned off as alasio's swap refuses another, and on again after. */
+    let others: string[] = [];
+    /** Why the machine cannot run it, where it cannot: a kernel before hierarchical zswap writeback. */
+    let unable: string | null = null;
+    /** The session reclaimed, its REPL's id and what it holds. */
+    let session = "";
+    let filled: ReplFilled | null = null;
+    /** Sets the installation's sessions as `reclaim` says, freezing them, and applies it. */
+    const reclaiming = async (reclaim: boolean) => {
+      const { configFile } = paths();
+      const config = JSON.parse(readFileSync(configFile, "utf8"));
+      config.install.sessions = { ...config.install.sessions, freeze: true, reclaim };
+      writeFileSync(configFile, JSON.stringify(config));
+      await alasioOk("up", "--timeout", "20m");
+    };
+    /** What the machine says of alasio's swap: what /proc/swaps lists, the mapping's major:minor, and its loop's direct I/O. */
+    const swapState = async () => {
+      const said = await onNode("", [
+        "echo swaps; tail -n +2 /proc/swaps | awk '{ print $1 }'",
+        "echo mapped; dmsetup info -c --noheadings -o major,minor,name alasio-swap 2>/dev/null || true",
+        "echo zswap; cat /sys/module/zswap/parameters/enabled /sys/module/zswap/parameters/compressor",
+      ].join("; "));
+      return said;
+    };
+    /** The dm device of alasio's swap, dm-N, as sysfs names it; null where it is not mapped. */
+    const dmName = async () => (await onNode("", "for d in /sys/block/dm-*; do [ \"$(cat $d/dm/name 2>/dev/null)\" = alasio-swap ] && basename $d; done; true")).trim() || null;
+    /** What alasio's swap wrote, in sectors, and what the kernel swapped out to any device, in pages: both 0 where nothing reached a device. */
+    const written = async () => {
+      const dm = await dmName();
+      const sectors = dm === null ? 0 : Number((await onNode("", `cat /sys/block/${dm}/stat`)).trim().split(/\s+/u)[6]);
+      const pswpout = Number(/^pswpout (\d+)$/mu.exec(await onNode("", "cat /proc/vmstat"))?.[1] ?? -1);
+      return { sectors, pswpout };
+    };
+    /** Each cgroup under kubepods.slice that holds anything in zswap, by its path, and how much. */
+    const zswapped = async () =>
+      (await onNode("", "find /sys/fs/cgroup/kubepods.slice -name memory.stat | while read -r f; do z=$(awk '$1 == \"zswapped\" { print $2 }' $f); [ \"${z:-0}\" = 0 ] || echo \"$(dirname $f) $z\"; done; true"))
+        .trim().split("\n").filter(Boolean);
+
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      await tg.say("/service codex");
+      await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+      const [major = 0, minor = 0] = (await onNode("", "uname -r")).trim().split(/[.-]/u).map(Number);
+      if (major < 6 || (major === 6 && minor < 11)) unable = `the runner's kernel is ${major}.${minor}, before hierarchical zswap writeback (6.11)`;
+      // The runner's own swap, zram's, off: alasio's swap refuses another, which would write in the clear.
+      others = (await onNode("", "tail -n +2 /proc/swaps | awk '{ print $1 }'")).trim().split("\n").filter(Boolean);
+      if (unable === null && others.length > 0) await onNode("", `swapoff ${others.join(" ")}`);
+    });
+
+    after(async () => {
+      telegram?.close();
+      if (others.length > 0) await onNode("", `swapon ${others.join(" ")} || true`);
+    });
+
+    test("alasio up with reclaims on turns alasio's swap on: zswap with lz4, over the only swap on, encrypted under a key dmsetup's table does not show, by a loop of direct I/O; every slice's writeback off and the host's slices off swap, kept so through a daemon-reload; hibernation off; and up again changes and restarts nothing", { timeout: 40 * 60_000 }, async (t) => {
+      if (unable) return t.skip(unable);
+      await reclaiming(true);
+      const state = await swapState();
+      t.diagnostic(state.replaceAll("\n", "; "));
+      assert.equal((await onNode("", "systemctl is-active alasio-zswap")).trim(), "active");
+      const swaps = state.split("\n").slice(1, state.split("\n").indexOf("mapped"));
+      assert.equal(swaps.length, 1, state);
+      const dm = await dmName();
+      assert.ok(dm, "alasio-swap is not mapped");
+      assert.equal((await onNode("", `stat -L -c '%t:%T' ${swaps[0]}`)).trim(), (await onNode("", `printf '%x:%x' $(cat /sys/block/${dm}/dev | tr ':' ' ')`)).trim());
+      assert.ok(state.includes("alasio-swap"), state);
+      assert.match(state, /\nzswap\nY\nlz4$/u);
+      const loops = (await onNode("", `ls /sys/block/${dm}/slaves`)).trim().split("\n");
+      for (const loop of loops) assert.equal((await onNode("", `cat /sys/block/${loop}/loop/dio`)).trim(), "1", loop);
+      // The key in the kernel's table alone: dmsetup without --showkeys shows none.
+      assert.doesNotMatch(await onNode("", "dmsetup table alasio-swap"), /[0-9a-f]{128}/u);
+      const controls = async () =>
+        (await onNode("", "for c in kubepods.slice/memory.zswap.writeback system.slice/memory.zswap.writeback user.slice/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max init.scope/memory.swap.max; do echo \"$c $(cat /sys/fs/cgroup/$c 2>/dev/null || echo -)\"; done")).trim().split("\n");
+      for (const line of await controls()) assert.match(line, / (0|-)$/u, line);
+      for (const line of (await onNode("", "systemctl daemon-reload && sleep 1; echo; for c in kubepods.slice/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max; do echo \"$c $(cat /sys/fs/cgroup/$c)\"; done")).trim().split("\n")) {
+        assert.match(line, / 0$/u, line);
+      }
+      assert.equal((await onNode("", "systemctl is-enabled hibernate.target || true")).trim(), "masked");
+      // Up again: nothing changed, the service not restarted.
+      const since = (await onNode("", "systemctl show --property=ActiveEnterTimestampMonotonic --value alasio-zswap")).trim();
+      await alasioOk("up", "--timeout", "20m");
+      assert.equal((await onNode("", "systemctl show --property=ActiveEnterTimestampMonotonic --value alasio-zswap")).trim(), since);
+    });
+
+    test("a frozen session's sandbox reclaimed by its node's agent moves its memory into zswap alone: nothing written to the device nor swapped out, no other cgroup's memory in zswap, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn faults it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
+      if (unable) return t.skip(unable);
+      session = await newSession("none");
+      filled = await repl.fill(session, 256);
+      const key = sessionKey(session);
+      const pod = await sessionPod(session);
+      const [name, node, uid] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? "", (pod.metadata?.uid ?? "").replaceAll("-", "_")];
+      // runsc's processes of the sandbox, which hold its memory: no core of theirs can be written, their limit 0 or their root read-only.
+      for (const line of (await onNode("", "for p in $(pgrep -f runsc-sandbox); do echo \"$(awk '/Max core file size/ { print $5 }' /proc/$p/limits) $(findmnt -N $p -no OPTIONS / 2>/dev/null | cut -d, -f1)\"; done")).trim().split("\n").filter(Boolean)) {
+        t.diagnostic(`a runsc-sandbox's core limit and root: ${line}`);
+        assert.match(line, /^(0 \S+|\S+ ro)$/u, `a runsc-sandbox could dump a core into its root: ${line}`);
+      }
+      await until(`${key} frozen`, async () => ((await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] === "T1" ? true : undefined), (RELEASE_AFTER_SECONDS + 300) * 1000);
+      const agent = (await nodeAgents()).get(node);
+      assert.ok(agent, `no node agent runs on ${node}`);
+      const reclaimed = await kube.execOk(NAMESPACE, agent, ["sh", "-c", `curl -sS -w '\\n%{http_code}' -X POST -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" -H 'content-type: application/json' --data '${JSON.stringify({ namespace: SESSIONS, pod: name })}' http://127.0.0.1:${NODE_AGENT_PORT}/reclaim`], { container: "node-agent" });
+      const [said = "", status = ""] = reclaimed.trimEnd().split("\n");
+      t.diagnostic(`its agent said ${said}`);
+      assert.equal(status, "200", said);
+      const outcome = JSON.parse(said) as { outcome: string; movedBytes: number; zswapBytes: number };
+      assert.ok(outcome.outcome === "reclaimed" || outcome.outcome === "partial", said);
+      assert.ok(outcome.movedBytes > 128 * 1024 ** 2, said);
+      const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
+      const only = (lines: readonly string[]) => assert.ok(lines.every((line) => line.startsWith(slice)), `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")}`);
+      only(await zswapped());
+      assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
+      // Pressure: the host's own memory taken down to 512 MiB above kubelet's soft eviction threshold, held 15 s, off swap.
+      const available = Number(/^MemAvailable:\s+(\d+) kB$/mu.exec(await onNode("", "cat /proc/meminfo"))?.[1] ?? 0) * 1024;
+      const take = Math.max(0, available - (1536 + 512) * 1024 ** 2);
+      t.diagnostic(`taking ${take} bytes of the host's ${available} available, for 15 s`);
+      await onNode("", `systemd-run --scope --quiet -p MemorySwapMax=0 python3 -c "
+b = bytearray(${take})
+for i in range(0, len(b), 4096): b[i] = 1
+import time; time.sleep(15)
+"`);
+      only(await zswapped());
+      assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
+      // Its next turn: thawed, its pages back as it reads them, whole; its cgroups closed to swap again.
+      const summed = await repl.sum(session, filled.sessionId);
+      assert.equal(summed.sha256, filled.sha256);
+      assert.equal((await onNode("", `cat ${slice}/memory.swap.max`)).trim(), "0");
+      assert.equal((await onNode("", `ls ${frozenDir(NODE_AGENT_RUN_DIR)} 2>/dev/null | grep -c . || true`)).trim(), "0");
+      assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
+    });
+
+    test("alasio up with reclaims off removes alasio's swap whole, its pages back first: nothing on in /proc/swaps, no mapping, loop, file, service or drop-in, zswap off, hibernation as it was; and the session goes on", { timeout: 40 * 60_000 }, async (t) => {
+      if (unable) return t.skip(unable);
+      await reclaiming(false);
+      assert.equal((await onNode("", "tail -n +2 /proc/swaps")).trim(), "");
+      assert.equal(await dmName(), null);
+      assert.equal((await onNode("", "losetup -j /var/lib/alasio/swap 2>/dev/null; ls /var/lib/alasio/swap /etc/systemd/system/alasio-zswap.service /usr/local/libexec/alasio-zswap /etc/systemd/system/system.slice.d/alasio-zswap.conf /etc/systemd/system/kubepods.slice.d/alasio-zswap.conf /etc/systemd/sleep.conf.d/alasio-zswap.conf /etc/modules-load.d/alasio-zswap.conf 2>/dev/null; true")).trim(), "");
+      assert.equal((await onNode("", "cat /sys/module/zswap/parameters/enabled")).trim(), "N");
+      assert.notEqual((await onNode("", "systemctl is-enabled hibernate.target || true")).trim(), "masked");
+      if (filled) assert.equal((await repl.sum(session, filled.sessionId)).sha256, filled.sha256);
+    });
+  });
+}
+
+if (inShard("tiers")) {
   describe("sessions kept off swap, on a node that has swap", { skip: TARGET !== "host" && "the host target's node is the machine itself, its systemd and its swap" }, () => {
     before(async () => {
       telegram = await forward(TELEGRAM);

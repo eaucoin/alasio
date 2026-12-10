@@ -68,6 +68,10 @@ interface TaggedHoldings {
   readonly tag: string;
 }
 
+/** What an agent's reclaim of a frozen sandbox came to (../node-agent/freeze.ts ReclaimOutcome). */
+const Reclaimed = Schema.Struct({ outcome: Schema.Literals(["reclaimed", "partial", "thawed"]), requestedBytes: Schema.Number, movedBytes: Schema.Number, zswapBytes: Schema.Number });
+export type Reclaimed = typeof Reclaimed.Type;
+
 /** A snapshot prepared on a node: what it is, and where its image is there. */
 const Prepared = Schema.Struct({ manifest: Manifest, imagePath: Schema.String, source: Schema.Literals(["cache", "bucket"]) });
 export type Prepared = typeof Prepared.Type;
@@ -245,6 +249,11 @@ export interface NodeAgents {
   readonly freeze: (node: string, namespace: string, pod: string, lease?: { readonly name: string; readonly version: string }) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /** Thaws it; one not frozen is left so. */
   readonly thaw: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /**
+   * Reclaims the sandbox the agent of `node` froze of the pod `pod` of `namespace` into zswap (../node-agent/freeze.ts
+   * reclaim): what it came to. Refused (409) where it is not frozen by it, reclaimed already, or the node is not one to reclaim to.
+   */
+  readonly reclaim: (node: string, namespace: string, pod: string) => Effect.Effect<Reclaimed, NodeAgentError | KubeApiError>;
   /** The pods of `node` a workspace is attached into, each by whether what is attached is reachable still. */
   readonly attachments: (node: string) => Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean }[], NodeAgentError | KubeApiError>;
   /** The snapshot the workspace was last released into, as any agent reads its record of it; null where none is recorded. */
@@ -547,6 +556,7 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     freeze: (node, namespace, pod, lease) =>
       send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod, ...(lease ? { lease } : {}) }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
     thaw: (node, namespace, pod) => send(node, `thaw ${namespace}/${pod}`, { method: "POST", path: "/thaw", body: { namespace, pod }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),
+    reclaim: (node, namespace, pod) => ask(node, `reclaim ${namespace}/${pod}`, { method: "POST", path: "/reclaim", body: { namespace, pod }, timeout: LONG_CALL }, Reclaimed),
     sync: (node, request) =>
       send(node, `have ${request.namespace}/${request.pod}'s sandbox write its files through`, { method: "POST", path: "/sync", body: request, timeout: SYNC_CALL }).pipe(Effect.asVoid),
     released: (workspace) =>

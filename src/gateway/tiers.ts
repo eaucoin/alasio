@@ -33,9 +33,20 @@
  *   turns' hints (./gaps.ts), seeded with a sample of idle gaps, are logged with each decision:
  *   kept for the decision log, from which a learned policy may later be fitted; no hold depends on them.
  *
+ * - Reclaim, where the gateway reclaims frozen sessions (sessions.reclaim): a frozen session's memory
+ *   moved into zswap on its node, compressed in RAM (../node-agent/freeze.ts reclaim), so it holds
+ *   its compressed size rather than its whole, at the price of its next turn's faulting its pages
+ *   back (ZSWAP_FAULT_BYTES_PER_MS) beside its thaw. The same rule, a rung down: a frozen session is
+ *   reclaimed once its idle time passes that price over the rent reclaiming saves (reclaimOf), at
+ *   EXPECTED_RATIO until its reclaim says what its pages take; and, reclaimed, is held until its
+ *   idle time passes its own break-even, priced at what it holds compressed and its next turn's wait
+ *   once released less a reclaimed thaw's, never sooner than were it not reclaimed (holdOf of both,
+ *   the longer), within the floor and the cap. Its Lease stays T1, its reclaim marked beside it
+ *   (../binder/bindings.ts RECLAIMED_ANNOTATION).
+ *
  * Each decision is logged with what it was made of, and counted by its tier and what it did
- * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `release`, `budget` (released as
- * its node is over its budget) and `room` (released for a pod's room).
+ * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `reclaim`, `release`, `budget`
+ * (released as its node is over its budget) and `room` (released for a pod's room).
  */
 import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
 import { meter } from "../telemetry/index.ts";
@@ -44,11 +55,11 @@ import { seeded } from "./gaps.ts";
 /** The count of the tier policy's decisions, as the module says. */
 export const TIER_DECISIONS = "alasio.gateway.tier_decisions";
 const decisions = meter.createCounter(TIER_DECISIONS, {
-  description: "The tier policy's decisions, by the tier of the session decided of (T0, T1) and what it did: freeze or release of T0; hold, release, budget or room of T1",
+  description: "The tier policy's decisions, by the tier of the session decided of (T0, T1) and what it did: freeze or release of T0; hold, reclaim, release, budget or room of T1",
 });
 
 /** A decision of the policy, as TIER_DECISIONS counts it. */
-export type TierDecision = { readonly tier: "T0"; readonly decision: "freeze" | "release" } | { readonly tier: "T1"; readonly decision: "hold" | "release" | "budget" | "room" };
+export type TierDecision = { readonly tier: "T0"; readonly decision: "freeze" | "release" } | { readonly tier: "T1"; readonly decision: "hold" | "reclaim" | "release" | "budget" | "room" };
 
 /** Counts `decision`. */
 export const counted = ({ tier, decision }: TierDecision): void => decisions.add(1, { "alasio.gateway.tier": tier, "alasio.gateway.tier.decision": decision });
@@ -154,6 +165,29 @@ export const holdOf = ({ bytes, floorMs, releasedWaitMs, pressure, wastedShare, 
   const buy = WAIT_WORTH * Math.max(0, releasedWaitMs - T1_THAW_MS) + (wastedShare ?? 0) * Math.max(1, bytes) * (promoteHoldMs / 1000);
   const breakEvenMs = (buy / rent) * 1000;
   return { holdMs: Math.max(floorMs, breakEvenMs), breakEvenMs, rent, buy };
+};
+
+/** How fast a reclaimed session's pages come back from zswap as its thawed sandbox touches them: 0.58 GB/s, as measured on the box's kernel (E8). */
+export const ZSWAP_FAULT_BYTES_PER_MS = 0.58e9 / 1000;
+/** What a sandbox's memory takes compressed in zswap, its pages' size over it, taken as so before its reclaim says: lz4's, conservatively. */
+export const EXPECTED_RATIO = 2;
+
+/** When a frozen session, of `bytes` on a node whose rent `pressure` raises, is reclaimed, as the module says, and what its next turn's faulting back adds to its wait, in ms. */
+export const reclaimOf = ({ bytes, pressure, ratio = EXPECTED_RATIO }: { readonly bytes: number; readonly pressure: number; readonly ratio?: number }): { readonly reclaimAfterMs: number; readonly faultMs: number } => {
+  const faultMs = Math.max(1, bytes) / ZSWAP_FAULT_BYTES_PER_MS;
+  const saved = Math.max(1, bytes - bytes / Math.max(1, ratio)) * pressure;
+  return { reclaimAfterMs: ((WAIT_WORTH * faultMs) / saved) * 1000, faultMs };
+};
+
+/**
+ * The hold of a reclaimed session, as the module says: what holdOf says of it priced at `zswapBytes`, what it holds
+ * compressed, its next turn's wait once released less a reclaimed thaw's (faulting `movedBytes` back), and never shorter than
+ * `unreclaimed`, its hold were it not reclaimed.
+ */
+export const reclaimedHoldOf = (inputs: HoldInputs, { movedBytes, zswapBytes }: { readonly movedBytes: number; readonly zswapBytes: number }, unreclaimed: Hold): Hold => {
+  const faultMs = movedBytes / ZSWAP_FAULT_BYTES_PER_MS;
+  const reclaimed = holdOf({ ...inputs, bytes: Math.max(1, zswapBytes + Math.max(0, inputs.bytes - movedBytes)), releasedWaitMs: Math.max(T1_THAW_MS, inputs.releasedWaitMs - faultMs) });
+  return reclaimed.holdMs >= unreclaimed.holdMs ? reclaimed : unreclaimed;
 };
 
 /** A session's place in the inputs the gateway keeps of it: its namespace and its workspace. */

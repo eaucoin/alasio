@@ -4215,8 +4215,9 @@ describe("the sandbox service", () => {
       room: { namespace: "alasio", platformClass: "alasio-platform", floorClass: "alasio-floor", lease: "alasio-sandbox-gateway-room" },
       // No chat's session promoted, as by default.
       promote: false,
-      // No idle session frozen, as by default, nor a cap on how long one is.
+      // No idle session frozen, as by default, nor reclaimed, nor a cap on how long one is.
       freeze: false,
+      reclaim: false,
       frozenHoldMaxSeconds: 3_600,
       promotePriorityClass: null,
       otherPodsReserveBytes: 256 * 1024 ** 2,

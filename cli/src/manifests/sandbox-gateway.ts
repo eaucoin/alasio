@@ -370,6 +370,7 @@ function gatewayConfig(config: InstallConfig, carried: Carried): GatewayConfig {
     room: { namespace: NAMESPACE, platformClass: priorityClassName("platform"), floorClass: priorityClassName("floor"), lease: ROOM_LEASE },
     promote: config.sessions.promote,
     freeze: config.sessions.freeze,
+    reclaim: config.sessions.reclaim,
     frozenHoldMaxSeconds: config.sessions.frozenHoldMax === null ? null : durationSeconds(config.sessions.frozenHoldMax),
     // A promote's restore's pod's class, one below a turn's, where chats' sessions are promoted.
     promotePriorityClass: config.sessions.promote ? priorityClassName("promote") : null,
