@@ -1987,7 +1987,10 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           runsc.layers(release, staged).pipe(step("alasio.node_agent.checkpoint.layers", request)),
         ]).pipe(Effect.map(([inspected, digests]) => ({ image: inspected, layers: digests })))
         : summaryOf(release, summaryFile).pipe(step("alasio.node_agent.checkpoint.summary", request));
-      const { image, layers: digests } = yield* described;
+      const { image, layers: digests, ...summarized } = yield* described;
+      // What its summary says of its save, its pause split into its phases among it, on the checkpoint's span, before the
+      // summary is removed: a release that writes none says it of runsc's logs alone.
+      if ("said" in summarized) yield* Effect.annotateCurrentSpan(summarized.said);
       if (image.version !== runscVersion(release)) {
         return yield* new SnapshotCorrupt({ environment, workspace, reason: `its image says runsc ${image.version} saved it, not ${runscVersion(release)}` });
       }

@@ -233,10 +233,37 @@ const CheckpointSummary = Schema.Struct({
   }),
 });
 
-/** The image a checkpoint wrote and the images it holds pages of besides its own, its layers, as its summary says them. */
+/** The image a checkpoint wrote and the images it holds pages of besides its own, its layers, as its summary says them; and what it says of the save, as span attributes (summaryAttributes). */
 export interface SummarizedImage {
   readonly image: InspectedImage;
   readonly layers: readonly string[];
+  readonly said: Readonly<Record<string, number | string | boolean>>;
+}
+
+/** The parts of a checkpoint's summary that say how its save went, each said on its span. */
+export const SUMMARY_PARTS = ["save", "cow", "precopy", "pages"] as const;
+
+/**
+ * What the checkpoint summary `summary` (as runsc writes it, parsed) says of its save, its copy-on-write, its pre-copy and its
+ * pages, as span attributes, `alasio.snapshot.summary.<part>.<key>`, a nested map's keys one level down
+ * (`...save.prepare_save_ms.tmpfs`, `...cow.release.aborted`): each number, boolean and string it says; none of what it
+ * says null, nor of its lists. Of every key, as runsc's summary may say more than alasio knows of, every key of which it
+ * keeps the meaning, so a pause's split is on the span whatever phases the release reports. Pure, for tests.
+ */
+export function summaryAttributes(summary: unknown): Readonly<Record<string, number | string | boolean>> {
+  const said: Record<string, number | string | boolean> = {};
+  const put = (name: string, value: unknown, depth: number) => {
+    if (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && value !== "")) said[name] = value;
+    else if (depth < 2 && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, each] of Object.entries(value)) put(`${name}.${key}`, each, depth + 1);
+    }
+  };
+  const parts = summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : {};
+  for (const part of SUMMARY_PARTS) {
+    const value = parts[part];
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) put(`alasio.snapshot.summary.${part}`, value, 0);
+  }
+  return said;
 }
 
 /**
@@ -246,9 +273,12 @@ export interface SummarizedImage {
  */
 export const summaryOf = (release: string, path: string): Effect.Effect<SummarizedImage, RunscError> =>
   Effect.tryPromise({
-    try: async () => Schema.decodeUnknownSync(CheckpointSummary)(JSON.parse(await readFile(path, "utf8"))),
+    try: async () => {
+      const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+      return { ...Schema.decodeUnknownSync(CheckpointSummary)(parsed), said: summaryAttributes(parsed) };
+    },
     catch: (cause) => new RunscError({ release, command: "checkpoint --summary-file", reason: `its summary is not one: ${cause instanceof Error ? cause.message : String(cause)}` }),
-  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files } }) => ({
+  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files }, said }) => ({
     image: {
       digest,
       version,
@@ -256,6 +286,7 @@ export const summaryOf = (release: string, path: string): Effect.Effect<Summariz
       pageBytes: memory_files.reduce((sum, { layer_bytes }) => sum + layer_bytes.reduce((each, bytes) => each + bytes, 0), 0),
     },
     layers,
+    said,
   })));
 
 /**

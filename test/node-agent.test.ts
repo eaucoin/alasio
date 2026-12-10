@@ -72,7 +72,7 @@ import { COMMAND_TIMEOUT_MS } from "../src/node-agent/juicefs.ts";
 import { type HostCommands, type HostRun, makeHostCommands, NODE_PATH } from "../src/node-agent/host.ts";
 import { egressGap, listedEgressGap, type PodAddress } from "../src/node-agent/kube-router.ts";
 import type { NodeMemory } from "../src/node-agent/memory.ts";
-import { type CheckpointOptions, FAIL_LOAD_TIMEOUT_MS, KILL_TIMEOUT_MS, makeRunsc, type ReleaseNotInstalled, type Runsc, RunscError, runscFlags, SandboxGone } from "../src/node-agent/runsc.ts";
+import { type CheckpointOptions, FAIL_LOAD_TIMEOUT_MS, KILL_TIMEOUT_MS, makeRunsc, type ReleaseNotInstalled, type Runsc, RunscError, runscFlags, SandboxGone, summaryAttributes } from "../src/node-agent/runsc.ts";
 import { makeS3Bucket, type S3Options, sigV4Authorization } from "../src/node-agent/s3.ts";
 import { makeStoreProxy, type StoreProxy } from "../src/node-agent/store-proxy.ts";
 import { makeStoreUrls, SIGNED_BEFORE_MS } from "../src/node-agent/store-urls.ts";
@@ -1291,6 +1291,12 @@ test("a checkpoint under a release that writes its summary reads its image's des
       assert.ok(summary?.startsWith(join(there.cacheDir, "main", "fs-abc", "layers", ".")) && summary.endsWith(".summary.json"), checkpointed?.join(" "));
       assert.deepEqual(calls.filter((args) => args.includes("image")).map((args) => args.slice(2, 4).join(" ")), ["image verify"]);
       assert.deepEqual(delta.cpuFeatures, ["sse", "avx", "avx512f"]);
+      // What its summary says of its save, its pause split into its phases, on its span, but what it says null.
+      const said = endedSpan("alasio.node_agent.checkpoint").attributes;
+      assert.deepEqual(
+        ["save.pause_ms", "save.prepare_save_ms.tmpfs", "save.prepare_save_ms.unsavable_mappings", "save.network_pause_ms", "save.kernel_ms", "save.memory_files_ms", "save.overall_ms", "save.kernel_objects", "pages.written_bytes", "save.split_fs_ms", "save.gc_ms"].map((key) => said[`alasio.snapshot.summary.${key}`]),
+        [1.5, 0.2, 0.1, 0.3, 0.7, 0.4, 1.4, 1200, 4096, undefined, undefined],
+      );
       assert.deepEqual(delta.layers.slice(1), base.layers);
       assert.equal(existsSync(summary ?? ""), false);
       // One under a release before the first that writes one is described by runsc as before.
@@ -1298,6 +1304,7 @@ test("a checkpoint under a release that writes its summary reads its image's des
       const asked = before.releases.calls(RELEASE).length;
       yield* before.agent.checkpoint(request("fs-other"));
       const described = before.releases.calls(RELEASE).slice(asked);
+      assert.equal(endedSpan("alasio.node_agent.checkpoint").attributes["alasio.snapshot.summary.save.pause_ms"], undefined);
       assert.ok(!described.find((args) => args.includes("checkpoint"))?.some((arg) => arg.startsWith("--summary-file=")));
       assert.deepEqual(described.filter((args) => args.includes("inspect") || args.includes("layers")).map((args) => args.slice(2, 4).join(" ")), ["image inspect", "image layers"]);
       // Its summary not written: the checkpoint fails, what it staged gone, its snapshot forgotten as a failed release's is.
@@ -1305,7 +1312,7 @@ test("a checkpoint under a release that writes its summary reads its image's des
       there.releases.runs(CONTAINER, RELEASE, SESSIONS, POD);
       assert.match(failure(yield* Effect.exit(there.agent.checkpoint(request("fs-abc")))), /checkpoint --summary-file of 20260921\.0-eaucoin\.8 failed: its summary is not one: .*ENOENT/u);
       assert.equal(cachesAny(there, "fs-abc"), false);
-    })
+    }).pipe(Effect.provide(TracingLayer))
   ));
 
 test("a checkpoint under a release that asks bayma's hook over its socket asks it there, in the hook's state directory, its save bound as the hook bounds its own, and runs no hook; its resume tells why the sandbox stopped, where it was told; under a release before, the hook runs, and its resume tells nothing", () =>
@@ -7142,3 +7149,29 @@ test("alasio attaches and detaches a workspace through the node's agent, and rea
       assert.equal(another._tag === "NodeAgentError" && another.status, 400);
     })
   ));
+
+test("what a checkpoint's summary says of its save, its copy-on-write, its pre-copy and its pages is said as span attributes, a nested map's keys one level down, every number, boolean and string but what it says null, empty or of its lists, whatever keys runsc adds", () => {
+  assert.deepEqual(summaryAttributes({
+    schema: 1,
+    image: { digest: "d", layers: ["a"] },
+    save: { pause_ms: 2.5, prepare_save_ms: { tmpfs: 0.5, "9p": 1 }, split_fs_ms: null, a_new_phase_ms: 0.25 },
+    cow: { fallback: "", freeze_ms: 0.75, staging_peak_bytes: 8388608, release: { aborted: true, resumed_after_abort_ms: 3 } },
+    precopy: { rounds: 2, stop: "converged", converged: true },
+    pages: { written_bytes: 4096, extents: [1, 2] },
+  }), {
+    "alasio.snapshot.summary.save.pause_ms": 2.5,
+    "alasio.snapshot.summary.save.prepare_save_ms.tmpfs": 0.5,
+    "alasio.snapshot.summary.save.prepare_save_ms.9p": 1,
+    "alasio.snapshot.summary.save.a_new_phase_ms": 0.25,
+    "alasio.snapshot.summary.cow.freeze_ms": 0.75,
+    "alasio.snapshot.summary.cow.staging_peak_bytes": 8388608,
+    "alasio.snapshot.summary.cow.release.aborted": true,
+    "alasio.snapshot.summary.cow.release.resumed_after_abort_ms": 3,
+    "alasio.snapshot.summary.precopy.rounds": 2,
+    "alasio.snapshot.summary.precopy.stop": "converged",
+    "alasio.snapshot.summary.precopy.converged": true,
+    "alasio.snapshot.summary.pages.written_bytes": 4096,
+  });
+  assert.deepEqual(summaryAttributes(null), {});
+  assert.deepEqual(summaryAttributes({ save: null, cow: [1] }), {});
+});

@@ -125,9 +125,11 @@ const checkpoint = () => {
     writeFileSync(summary, JSON.stringify({
       schema: 1,
       image: { digest: digestOf(meta), version: read("saved-by", "release-" + basename(here)), cpu_features: read("summary-cpu-features", read("image-cpu-features", "sse,avx")), layers, memory_files: [{ layer_bytes: [4096] }], files: [] },
-      save: { pause_ms: 1.5 },
+      // As the fork's release says a save's phases (pkg/sentry/state/summary): its pause and what it took, by part.
+      save: { pause_ms: 1.5, prepare_save_ms: { unsavable_mappings: 0.1, tmpfs: 0.2 }, cpuid_ms: 0.01, network_pause_ms: 0.3, kernel_ms: 0.7, split_fs_ms: null, memory_files_ms: 0.4, overall_ms: 1.4, gc_ms: null, gc_world_stopped_ms: null, kernel_objects: 1200, kernel_bytes: 65536 },
       precopy: null,
-      pages: null,
+      pages: { written_bytes: 4096, precopied_bytes: 0, base_bytes: 0, unchanged_by_hash_bytes: 0, zero_bytes: 0, extents: 1 },
+      cow: null,
     }));
   }
 };
