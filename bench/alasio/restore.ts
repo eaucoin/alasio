@@ -11,7 +11,7 @@ import { join } from "node:path";
 import type { V1Lease, V1Pod } from "@kubernetes/client-node";
 
 import { BINDING_LABEL, keyHash, leaseName } from "../../src/binder/names.ts";
-import { STANDBY_ANNOTATION, STANDBY_LABEL } from "../../src/kube/sandbox-shape.ts";
+import { BAYMA_CONTAINER, STANDBY_ANNOTATION, STANDBY_LABEL } from "../../src/kube/sandbox-shape.ts";
 import type { Manifest } from "../../src/node-agent/agent.ts";
 import { memoryByTier, type NodeMemory, type SandboxTier } from "../../src/node-agent/memory.ts";
 import { gvisorDirectory, RUNSC_ROOT, SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
@@ -260,8 +260,13 @@ export async function restoreBefore(workspace: string, sessionId: string, fixtur
   const restored = await boundPodOf(workspace);
   if (!restored) throw new Error(`no pod is bound to ${workspace} after its restore before the saves`);
   const lines = await bootLog(restored.node, await sandboxIdOf(restored.node, restored.name));
+  // What bayma's server said of the restore that bears on what it touched: a toolbelt install started again, as one the
+  // save caught is, and V8's collections where its Node runs with --trace-gc; kept beside the results.
+  const said = (await kube.logs(SESSIONS, restored.name, BAYMA_CONTAINER, { timestamps: true }).catch(() => "")).split("\n")
+    .filter((line) => /toolbelt|Scavenge|Mark-Compact|Mark-Sweep|Minor Mark/iu.test(line));
+  writeFileSync(join(BENCH_DIR, "logs", `bayma-${fixture}-${workspace}.txt`), `${said.join("\n")}\n`);
   return {
-    release_ms: released.ms, first_exec_ms: firstMs,
+    release_ms: released.ms, first_exec_ms: firstMs, toolbelt_again: said.some((line) => line.includes("installing the toolbelt again")),
     working_set: lines.filter((line) => /Working set: |working set holds|recording the working set|working sets|save request|Sandbox save started|Synced the sandbox|save\/restore/u.test(line)),
     w: { cut: WORKING_SET_CUT, firstExecMs: firstMs, logged: workingSetLogged(lines), checkpoint },
   };

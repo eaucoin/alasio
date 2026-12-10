@@ -155,7 +155,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       hold({
         fixture, sizeMib, run, phase: "working-set", ok: logged !== null, failure: logged === null ? "runsc logged no working set of the restore" : null,
         metrics: { working_set_bytes: logged?.bytes ?? null, working_set_window_ms: logged?.windowMs ?? null, first_exec_ms: firstExecMs },
-        details: { cut, extents: logged?.extents ?? null, checkpoint, t0_wall_ms: restoredAt },
+        details: { cut, extents: logged?.extents ?? null, checkpoint, toolbelt_again: restoredBefore["toolbelt_again"], t0_wall_ms: restoredAt },
       }, restoredAt, restoredAt + firstExecMs);
       if (cut === "paused") return;
     }
