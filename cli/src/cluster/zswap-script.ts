@@ -102,7 +102,10 @@ check() {
     command -v "$tool" >/dev/null || refuse "$tool is not installed"
   done
   modprobe -a loop dm_crypt lz4 2>/dev/null || refuse "the kernel cannot load loop, dm_crypt and lz4"
-  grep -qw zsmalloc "$ZSWAP/zpool" 2>/dev/null || [ -e "$R/sys/module/zsmalloc" ] || refuse "the kernel has no zsmalloc"
+  # zsmalloc, where the kernel's zswap still takes another pool (its zpool parameter); one without the parameter has no other.
+  if [ -e "$ZSWAP/zpool" ] && [ "$(cat "$ZSWAP/zpool")" != zsmalloc ]; then
+    modprobe zsmalloc 2>/dev/null || refuse "the kernel has no zsmalloc, which zswap is to keep its pool in"
+  fi
   device=$(mapped)
   other=$(swaps | grep -vx "\${device:-none}" || true)
   [ -z "$other" ] || refuse "another swap is active (/proc/swaps), which sessions' memory could be written to in the clear: turn it off first"
@@ -133,7 +136,10 @@ start() {
   systemd=$(systemctl --version | sed -n '1s/^systemd \\([0-9]*\\).*/\\1/p')
   # zswap: lz4 in zsmalloc, at most ${ZSWAP_MAX_POOL_PERCENT} % of memory, its shrinker off (it would write back), then on.
   echo lz4 > "$ZSWAP/compressor"
-  echo zsmalloc > "$ZSWAP/zpool" 2>/dev/null || true
+  if [ -e "$ZSWAP/zpool" ]; then
+    echo zsmalloc > "$ZSWAP/zpool"
+    [ "$(cat "$ZSWAP/zpool")" = zsmalloc ] || refuse "zswap did not take zsmalloc as its pool"
+  fi
   echo ${ZSWAP_MAX_POOL_PERCENT} > "$ZSWAP/max_pool_percent"
   [ ! -e "$ZSWAP/shrinker_enabled" ] || echo N > "$ZSWAP/shrinker_enabled"
   echo Y > "$ZSWAP/enabled"

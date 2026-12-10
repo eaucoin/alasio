@@ -3482,6 +3482,7 @@ if (inShard("tiers")) {
       await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
       await tg.say("/service codex");
       await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+      console.error(`# the runner's kernel and zswap: ${(await onNode("", "uname -r; grep -H . /sys/module/zswap/parameters/* 2>/dev/null; systemctl --version | head -n 1")).trim().replaceAll("\n", "; ")}`);
       const [major = 0, minor = 0] = (await onNode("", "uname -r")).trim().split(/[.-]/u).map(Number);
       if (major < 6 || (major === 6 && minor < 11)) unable = `the runner's kernel is ${major}.${minor}, before hierarchical zswap writeback (6.11)`;
       // The runner's own swap, zram's, off: alasio's swap refuses another, which would write in the clear.
