@@ -54,6 +54,21 @@ if (!["as-shipped", "kept-cache", "whole", "restored", "trace", "cold-save", "tu
 export const LIVE_SAVES = VARIANT === "whole" || VARIANT === "cold-save" ? 0 : CHAIN ? Number(CHAIN[1]) - 1 : 1;
 /** The load a mixed variant's restores run beside, or null. */
 export const MIXED_LOAD = (MIXED?.[1] ?? null) as "release" | "saves" | "fill" | "all" | null;
+/**
+ * How `restored`'s restore before the saves ends runsc's recording of its working set (BENCH_WORKING_SET):
+ * at its window's end (`window`, runsc's --working-set-window, 3 s); by its node agent's live save as soon as
+ * its first exec answers (`saved`), which counts what the save's wait for the image's pages and its hook in
+ * the sandbox touch too; or by a pause as soon as that exec answers, then runsc's own checkpoint of the paused
+ * sandbox with no hook (`paused`), so that what it recorded is W, the bytes the restore touched to that
+ * answer, as the bounds take it; that checkpoint is the sandbox's last save, of which the agent's next live save
+ * would be no delta, so a `paused` run ends with its working set.
+ */
+export const WORKING_SET_CUT = (() => {
+  const said = process.env["BENCH_WORKING_SET"] ?? "window";
+  if (said !== "window" && said !== "saved" && said !== "paused") throw new Error(`BENCH_WORKING_SET is ${said}: window, saved or paused`);
+  if (said !== "window" && VARIANT !== "restored") throw new Error(`BENCH_WORKING_SET=${said} is the restored variant's`);
+  return said;
+})();
 /** Whether the node's page cache is dropped before the warm restore: kept by `kept-cache` alone. */
 export const PAGE_CACHE = VARIANT === "kept-cache" ? "kept" : "dropped";
 

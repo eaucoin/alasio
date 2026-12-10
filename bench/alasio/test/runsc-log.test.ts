@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { goDurationMs, restoreLogged, saveLogged } from "../runsc-log.ts";
+import { goDurationMs, restoreLogged, resumeLines, saveLogged, workingSetLogged } from "../runsc-log.ts";
 
 /** That `actual` is `expected`, within what the floating point sums of the logs' times lose. */
 function near(actual: number | null | undefined, expected: number): void {
@@ -74,4 +74,28 @@ test("what a restored sandbox touched before its pages were read, and waited for
   const logged = restoreLogged(lines);
   assert.equal(logged.loadedBytes, 90_435_584 + 1_011_326_976);
   assert.equal(logged.awaitedBytes, 15_323_136);
+});
+
+test("a restore's working set is its first logged line's bytes and the time it was recorded over, a checkpoint's end of it or its window's", () => {
+  const cut = [
+    "I1209 23:40:01.100000       1 workingset.go:145] MemoryFile(0xc000123456): recording the working set in units of 65536 bytes for 3s",
+    "I1209 23:40:01.950000       1 workingset.go:230] Working set: 41943040 bytes in 12 extents touched in 852ms; the restored image's set held 40894464 of them and 1048576 bytes not touched",
+    // A later save's recording, of the session restored: not the restore's.
+    "I1209 23:40:09.000000       1 workingset.go:232] Working set: 99999744 bytes in 30 extents touched in 3s",
+  ];
+  assert.deepEqual(workingSetLogged(cut), { bytes: 41_943_040, extents: 12, windowMs: 852 });
+  assert.deepEqual(workingSetLogged(["I1209 23:40:04.100000       1 workingset.go:232] Working set: 75497472 bytes in 7 extents touched in 3s"]), { bytes: 75_497_472, extents: 7, windowMs: 3000 });
+  assert.deepEqual(workingSetLogged(["I1209 23:40:04.100000       1 workingset.go:232] Working set: 65536 bytes in 1 extents touched in 1.234s"]), { bytes: 65_536, extents: 1, windowMs: 1234 });
+  assert.equal(workingSetLogged(["I1209 23:40:01.100000 recording the working set in units of 65536 bytes for 3s"]), null);
+});
+
+test("a restore's resume is told by its working set's recording and each request to bayma's socket, the rest of its boot log left out", () => {
+  const kept = [
+    "I1210 01:02:03.100000       1 restore.go:454] Starting to restore 2 containers",
+    "I1210 01:02:03.300000       1 restore.go:856] Restore successful",
+    "I1210 01:02:04.000100       1 workingset.go:145] MemoryFile(0xc000123456): recording the working set in units of 65536 bytes for 3s",
+    "I1210 01:02:04.052000       1 save_restore_request.go:230] The restore request to the save/restore socket /run/bayma/hook.sock was answered in 47.25ms",
+  ];
+  const lines = [kept[0] ?? "", "I1210 01:02:03.200000       1 kernel.go:1409] Kernel load took [23.4ms].", ...kept.slice(1), "D1210 01:02:04.060000       1 urpc.go:389] urpc: RPC call for method containerManager.Resume succeeded."];
+  assert.deepEqual(resumeLines(lines), kept);
 });

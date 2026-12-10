@@ -3,9 +3,11 @@
  * every trace that holds one of the run's workspaces' spans, the node agents' (which continue the
  * gateway's traces, and link the work they start for later) and bayma's among them; and what the
  * benchmark reads of them: when a save was durable in the store, the resume's own steps, whether a
- * compaction ran as a restore began, and a turn's wait in the gateway. The reading is pure, for
+ * compaction ran as a restore began, a turn's wait, and what of it the gateway held its session's
+ * requests for. The reading is pure, for
  * ./test/spans.test.ts.
  */
+import { answeredByFront } from "../../src/binder/server.ts";
 import { lakeQuery } from "../../test/e2e/harness.ts";
 
 /** A span, as the benchmark reads it: its times in nanoseconds of the wall clock, as every process on the runner shares it. */
@@ -222,4 +224,109 @@ export function turnWait(spans: readonly Span[], key: string, exec: { readonly t
     .flatMap((span) => span.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs))
     .reduce<bigint | null>((earliest, at) => (earliest === null || at < earliest ? at : earliest), null);
   return first && forwarded !== null ? { firstNs: first.startNs, forwardedNs: forwarded, waitMs: ms(forwarded - first.startNs) } : null;
+}
+
+/** A request of a session's at the gateway's front on a turn's path, as sessionWait reads it. */
+export interface SessionRequest {
+  readonly method: string;
+  readonly path: string;
+  /** From the window's start, in ms. */
+  readonly atMs: number;
+  /** How long the gateway held it for the session, clipped to the window. */
+  readonly heldMs: number;
+  /** Its answer's status, as the gateway's HTTP server span says it; null where that span is not traced. */
+  readonly status: number | null;
+  /** Answered 400 or over, so its caller asks again: held until it does, or to the window's end. */
+  readonly refused: boolean;
+  /** One the front passes on whose passing is not traced: held whole, and said, as its run is then read with care. */
+  readonly unforwarded: boolean;
+}
+
+/**
+ * What a turn waited on its session inside the gateway, the bar's added latency's own reading: of
+ * the session's requests at the front (alasio.front.request of its key `key`), from the turn's first
+ * at or after `fromMs` to the last forward of its first exec's request (the front's under the
+ * harness's span `exec`, of the turn's trace), the time the gateway held each before handing it to
+ * the session's bayma: to its last alasio.front.forwarded event, a re-route's pass after a pod not
+ * reached among them; whole, for one the front answers itself (a bind, a hint), or one it passes on
+ * with no forward traced (`unforwarded`); and, for one refused, 400 or over as the gateway's server
+ * span of it says, until its caller asks the same again, or the window's end where it does not. The
+ * holds' union, so that two at once count once. What the harness does between requests, its model's
+ * T_llm among it, and what bayma takes to answer, the same whatever the session's tier, are not of it.
+ *
+ * Besides, `pathMs`: the union of the requests' whole spans, bayma's answers in them, which says
+ * what a session's tier changes after the front has handed a request on. Null where the turn's first
+ * request or its exec's forward is not traced.
+ */
+export function sessionWait(spans: readonly Span[], key: string, exec: { readonly traceId: string; readonly spanId: string }, fromMs: number): {
+  readonly firstNs: bigint;
+  readonly forwardedNs: bigint;
+  readonly waitMs: number;
+  readonly pathMs: number;
+  readonly requests: readonly SessionRequest[];
+} | null {
+  const forwardedNs = spans.filter((span) => span.name === "alasio.front.request" && under(spans, span, exec))
+    .flatMap((span) => span.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs))
+    .reduce<bigint | null>((latest, at) => (latest === null || at > latest ? at : latest), null);
+  const fromNs = msToNs(fromMs);
+  const fronts = spans.filter((span) => span.name === "alasio.front.request" && span.attributes["alasio.sandbox.key"] === key && span.startNs >= fromNs)
+    .toSorted((a, b) => (a.startNs < b.startNs ? -1 : a.startNs > b.startNs ? 1 : 0));
+  const firstNs = fronts[0]?.startNs;
+  if (forwardedNs === null || firstNs === undefined) return null;
+  const onPath = fronts.filter(({ startNs }) => startNs < forwardedNs);
+  const clip = (ns: bigint): bigint => (ns > forwardedNs ? forwardedNs : ns);
+  const statusOf = (span: Span): number | null => {
+    const said = spans.find((each) => each.traceId === span.traceId && each.spanId === span.parentSpanId)?.attributes["http.response.status_code"];
+    return said === undefined ? null : Number(said);
+  };
+  const held: (readonly [bigint, bigint])[] = [];
+  const whole: (readonly [bigint, bigint])[] = [];
+  const requests = onPath.map((span): SessionRequest => {
+    const method = span.attributes["http.request.method"] ?? "";
+    const path = span.attributes["url.path"] ?? "";
+    const status = statusOf(span);
+    const refused = status !== null && status >= 400;
+    const forwards = span.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs);
+    const unforwarded = forwards.length === 0 && !answeredByFront(path);
+    // Asked again: the same request of the session's, after this one's answer.
+    const again = refused ? onPath.find((each) => each.startNs >= span.endNs && each.attributes["url.path"] === path && each.attributes["http.request.method"] === method) : undefined;
+    const until = refused ? (again?.startNs ?? forwardedNs) : forwards.length === 0 ? span.endNs : forwards.reduce((latest, at) => (at > latest ? at : latest));
+    held.push([span.startNs, clip(until)]);
+    whole.push([span.startNs, clip(span.endNs)]);
+    return { method, path, atMs: ms(span.startNs - firstNs), heldMs: ms(clip(until) - span.startNs), status, refused, unforwarded };
+  });
+  return { firstNs, forwardedNs, waitMs: ms(unionNs(held)), pathMs: ms(unionNs(whole)), requests };
+}
+
+/**
+ * The round trips from the gateway to the session's bayma on a turn's path, the bounds' rpc term: of each of the session's
+ * requests the front passed on and saw answered before `forwardedNs` (the exec's own forward, as sessionWait says it), whose
+ * trace holds bayma's span of it (its MCP method's, of the service bayma) within its answer, from its last forward to its end
+ * less bayma's span; in ms, in the order of the requests. A request bayma answers with no span of its own, a notification's,
+ * says none.
+ */
+export function rpcTrips(spans: readonly Span[], key: string, firstNs: bigint, forwardedNs: bigint): number[] {
+  return spans
+    .filter((span) => span.name === "alasio.front.request" && span.attributes["alasio.sandbox.key"] === key && span.startNs >= firstNs && span.endNs <= forwardedNs)
+    .toSorted((a, b) => (a.startNs < b.startNs ? -1 : a.startNs > b.startNs ? 1 : 0))
+    .flatMap((front) => {
+      const forwards = front.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs);
+      if (forwards.length === 0) return [];
+      const passed = forwards.reduce((latest, at) => (at > latest ? at : latest));
+      const served = spans.filter((span) => span.service === "bayma" && span.traceId === front.traceId && span.startNs >= passed && span.endNs <= front.endNs)
+        .reduce<bigint | null>((longest, span) => (longest === null || span.endNs - span.startNs > longest ? span.endNs - span.startNs : longest), null);
+      return served === null ? [] : [ms(front.endNs - passed - served)];
+    });
+}
+
+/** The length of the union of `intervals`, each from its start to its end. */
+function unionNs(intervals: readonly (readonly [bigint, bigint])[]): bigint {
+  let total = 0n;
+  let reached: bigint | null = null;
+  for (const [start, end] of intervals.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const from = reached === null || start > reached ? start : reached;
+    if (end > from) total += end - from;
+    if (reached === null || end > reached) reached = end;
+  }
+  return total;
 }

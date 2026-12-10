@@ -8,6 +8,9 @@
  * A run of a case, but in the `turn-replay` variant (./turns.ts):
  * 1. exec-running: the probe's MCP session, control and first exec on the session as it runs,
  *    never stopped, which the first execs after a restore are reported net of;
+ *    (in the `restored` variant, the session then released and restored by its first exec, with the
+ *    node's page cache kept, and the working set runsc recorded of it written as phase `working-set`:
+ *    W, where the job ends the recording at that exec's answer, BENCH_WORKING_SET=paused or saved);
  * 2. save-live: the node agent's live checkpoint, asked of the agent as the gateway's keepLive asks
  *    it; its unavailability the largest gap the fixture's ticker saw;
  * 3. save-stop: the gateway's release (POST /release), as alasio's own;
@@ -22,8 +25,10 @@
  *    soon as every page of it is resident, before its node has fetched the restored image whole,
  *    again while it is deferred or its restore reads the bucket still.
  *
- * The emulated store profiles put toxiproxy in each node agent's network namespace, the only client
- * of the snapshots bucket (bench/common/store/shape.ts). The sandboxes' boot logs (runsc's, which
+ * The emulated store profiles put toxiproxy between the snapshots bucket and each of its clients on
+ * a node (bench/common/store/shape.ts): the node agent, in its network namespace, and what reads the
+ * bucket from the node's own, the restores' checkpoint gofers reading it directly. A run that reached
+ * the bucket otherwise, or whose connections toxiproxy did not all accept, fails (./shaping.ts). The sandboxes' boot logs (runsc's, which
  * the benchmark asks of each kept release) give the pause, the pre-copy rounds and the restore's
  * splits; alasio's spans, read from its lake once a run is over, give the product's steps.
  *
@@ -46,12 +51,13 @@ import {
   standbyArm, standbyFor,
 } from "./alasio.ts";
 import { mixedLoad } from "./mixed.ts";
-import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, storeBytes, storeVersion, vacuum } from "./node.ts";
-import { emit, emitSpans, type Phase, type Result, store } from "./results.ts";
+import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, restoreReadPath, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, shaping, storeBytes, storeVersion, unshapeNodes, vacuum } from "./node.ts";
+import { emit, emitSpans, type Phase, type Result, shapingExpected, store } from "./results.ts";
 import { type Client, probeExecMs, type Probed, restore, restoreBefore, restoreOutcome, restoreSpanMetrics } from "./restore.ts";
 import { saveLogged } from "./runsc-log.ts";
+import { shapingBroken, tornDown } from "./shaping.ts";
 import { awaitSpans, hasSpan, liveDurableMs, releaseDurableMs } from "./spans.ts";
-import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT } from "./settings.ts";
+import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 import { storeMeasures } from "./store.ts";
 import { replayTurns } from "./turns.ts";
 
@@ -102,8 +108,12 @@ interface Held {
  * alasio's spans of it are read from the lake, which fill what the spans say of each.
  */
 async function runOnce(fixture: string, sizeMib: number, run: number, runId: string): Promise<void> {
-  const phases: readonly Phase[] = ["exec-running", "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
+  // A working set cut by runsc's own checkpoint leaves the sandbox's last save another than its agent's, which its next live save
+  // is a delta of: such a run ends with its working set (WORKING_SET_CUT).
+  const phases: readonly Phase[] = WORKING_SET_CUT === "paused" ? ["exec-running", "working-set"] : ["exec-running", ...(VARIANT === "restored" ? ["working-set" as const] : []), "save-live", "save-stop", "restore-warm", "restore-cold", ...(VARIANT === "cold-save" ? ["save-after-cold" as const] : [])];
   const runStarted = Date.now();
+  // How the store was reached, counted before the run, so that a run whose reads the profile did not shape fails.
+  const shapedBefore = await shaping();
   const k3s = await k3sReady();
   // k3s ended and was started again since the run before, which that run may have passed through: what its journal says of it.
   if (k3s.restarts > k3sRestarts) await sayK3sRestarted(`${fixture}-${sizeMib}-before-run-${run}`);
@@ -137,7 +147,18 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       metrics: { exec_running_ms: running.first_exec_ms, verify_ms: running.verify_ms, probe_exec_ms: probeExecMs(running), workload_rss_bytes: running.workload_rss_bytes },
       correctness: running.correctness, details: { t0_wall_ms: running.t0_wall_ms },
     }, running.t0_wall_ms, running.t0_wall_ms + running.first_exec_ms);
+    const restoredAt = Date.now();
     const restoredBefore = VARIANT === "restored" ? await restoreBefore(workspace, sessionId, fixture) : null;
+    if (restoredBefore !== null) {
+      // W, as runsc recorded it, ended at the first exec's answer, or by its window (WORKING_SET_CUT).
+      const { cut, firstExecMs, logged, checkpoint } = restoredBefore.w;
+      hold({
+        fixture, sizeMib, run, phase: "working-set", ok: logged !== null, failure: logged === null ? "runsc logged no working set of the restore" : null,
+        metrics: { working_set_bytes: logged?.bytes ?? null, working_set_window_ms: logged?.windowMs ?? null, first_exec_ms: firstExecMs },
+        details: { cut, extents: logged?.extents ?? null, checkpoint, toolbelt_again: restoredBefore["toolbelt_again"], t0_wall_ms: restoredAt },
+      }, restoredAt, restoredAt + firstExecMs);
+      if (cut === "paused") return;
+    }
 
     phase = "save-live";
     const { node: on, request } = await checkpointRequest(workspace);
@@ -251,6 +272,13 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
       if (!saved.result.ok) throw new Error(saved.result.failure ?? "the live checkpoint after the cold restore failed");
     }
     letGo(coldHeld, await endUnsaved(workspace, cold.pod));
+    phase = "shaping";
+    const shapedAfter = await shaping();
+    console.error(`# ${fixture} ${sizeMib} MiB run ${run}, the store's connections, before and after: ${JSON.stringify({ before: shapedBefore, after: shapedAfter })}`);
+    const unshaped = shapingBroken(PROFILE, shapedBefore, shapedAfter, shapingExpected());
+    if (unshaped !== null) {
+      for (const each of held) each.result = { ...each.result, ok: false, failure: unshaped };
+    }
     phase = "done";
   } catch (error) {
     if (error instanceof Uncalibrated) throw error;
@@ -358,16 +386,17 @@ before(async () => {
     const [node = ""] = (await nodeAgents()).keys();
     store.probed = await probeStore(node);
     store.version = await storeVersion();
-    console.error(`# the store, SeaweedFS ${store.version}, through ${PROFILE}: ${JSON.stringify(store.probed)}`);
+    store.readPath = await restoreReadPath();
+    console.error(`# the store, SeaweedFS ${store.version}, through ${PROFILE}, its restores read ${store.readPath === "presigned" ? "by URLs" : "through the node agents' proxy"}: ${JSON.stringify(store.probed)}`);
   } catch (error) {
     await dumpClusterState();
     throw error;
   }
 }, { timeout: 150 * 60_000 });
 
-after(async () => {
-  await tearDown();
-}, { timeout: 30 * 60_000 });
+// What shaped and counted the store beside alasio taken off after it, whatever came of its teardown, as a host reused would
+// keep it otherwise.
+after(() => tornDown(tearDown, unshapeNodes), { timeout: 30 * 60_000 });
 
 test(`alasio's sessions saved and restored, ${RUNS} runs of ${CASES.length} cases, through ${PROFILE}, ${VARIANT}`, { timeout: 330 * 60_000 }, async () => {
   if (MODE === "store") return await storeMeasures();
