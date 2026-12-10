@@ -3582,7 +3582,8 @@ import time; time.sleep(15)
   });
 }
 
-if (inShard("tiers")) {
+// In the sessions shard, as the tiers shard's host turns alasio's own swap on and off, which this would meet.
+if (inShard("sessions")) {
   describe("sessions kept off swap, on a node that has swap", { skip: TARGET !== "host" && "the host target's node is the machine itself, its systemd and its swap" }, () => {
     before(async () => {
       telegram = await forward(TELEGRAM);
