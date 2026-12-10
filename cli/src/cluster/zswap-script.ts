@@ -16,8 +16,14 @@ export const SWAP_FILE = "/var/lib/alasio/swap";
 export const SWAP_BYTES = 2 * 1024 ** 3;
 /** What must be free on the device's filesystem beside it as it is made. */
 export const SWAP_FREE_MARGIN_BYTES = 10 * 1024 ** 3;
-/** The first kernel whose memory.zswap.writeback holds of a cgroup's descendants too (torvalds/linux e399257349098bf7, "mm/memcontrol: respect zswap.writeback setting from parent cg too", first in v6.11). */
-export const HIERARCHICAL_WRITEBACK_KERNEL = [6, 11] as const;
+/**
+ * The change that has memory.zswap.writeback hold of a cgroup's descendants (torvalds/linux e399257349098bf7, "mm/memcontrol:
+ * respect zswap.writeback setting from parent cg too", first in v6.11 and sent to the stable kernels): before it, a cgroup took
+ * its parent's value as it was made and the kernel read its own alone; since, one is made at 1 and the kernel reads every
+ * cgroup above it too. So a cgroup made under one at 0 reads 1 on a kernel that has it, whatever its version says, as a
+ * vendor's may have it backported, and 0 on one that has not: what the script proves, a throwaway cgroup made and removed.
+ */
+export const HIERARCHICAL_WRITEBACK_CHANGE = "e399257349098bf7";
 /** The first systemd that knows MemoryZSwapWriteback=. */
 export const SYSTEMD_ZSWAP_WRITEBACK = 256;
 /** zswap's pool, at most this share of the machine's memory. */
@@ -67,17 +73,29 @@ on() {
   [ -n "$device" ] && [[ $'\n'"$listed"$'\n' == *$'\n'"$device"$'\n'* ]]
 }
 
+# Whether the kernel's zswap writeback holds of a cgroup's descendants, as a throwaway cgroup made under \$1, at 0, reads 1 as
+# the kernel makes it (${HIERARCHICAL_WRITEBACK_CHANGE}); refused otherwise. The throwaway removed whatever it read.
+hierarchical() {
+  local proof="$1/alasio-zswap-proof" got
+  [ ! -d "$proof" ] || rmdir "$proof"
+  mkdir "$proof"
+  got=$(cat "$proof/memory.zswap.writeback" 2>/dev/null || echo none)
+  rmdir "$proof"
+  [ "$got" = 1 ] || refuse "a cgroup made under $(basename "$1"), whose zswap writeback is 0, reads $got, not 1: the kernel keeps writeback of each cgroup alone, not of the cgroups above it (torvalds/linux ${HIERARCHICAL_WRITEBACK_CHANGE}), so a pod's cgroup could write back"
+}
+
 check() {
-  local kernel major minor device other systemd free at
-  kernel=$(uname -r)
-  major=\${kernel%%.*}
-  minor=\${kernel#*.}
-  minor=\${minor%%[!0-9]*}
-  if [ "$major" -lt ${HIERARCHICAL_WRITEBACK_KERNEL[0]} ] || { [ "$major" -eq ${HIERARCHICAL_WRITEBACK_KERNEL[0]} ] && [ "$minor" -lt ${HIERARCHICAL_WRITEBACK_KERNEL[1]} ]; }; then
-    refuse "the kernel is $kernel, whose memory.zswap.writeback does not hold of a cgroup's descendants: ${HIERARCHICAL_WRITEBACK_KERNEL.join(".")} or later is needed"
-  fi
+  local device other systemd free at proof said
   [ -e "$ZSWAP/enabled" ] || refuse "the kernel has no zswap (CONFIG_ZSWAP)"
   [ -e "$CGROUPS/system.slice/memory.zswap.writeback" ] || refuse "the kernel's cgroups have no memory.zswap.writeback"
+  # Its writeback of the hierarchy, proven under a throwaway cgroup of its own at 0, made and removed.
+  proof="$CGROUPS/alasio-zswap-check"
+  [ ! -d "$proof" ] || { rmdir "$proof/alasio-zswap-proof" 2>/dev/null || true; rmdir "$proof"; }
+  mkdir "$proof"
+  echo 0 > "$proof/memory.zswap.writeback"
+  grep -qw memory "$proof/cgroup.subtree_control" 2>/dev/null || echo +memory > "$proof/cgroup.subtree_control"
+  said=$(hierarchical "$proof") || { rmdir "$proof"; refuse "$said"; }
+  rmdir "$proof"
   systemd=$(systemctl --version | sed -n '1s/^systemd \\([0-9]*\\).*/\\1/p')
   [ -n "$systemd" ] || refuse "systemctl says no version of systemd"
   for tool in dmsetup losetup mkswap swapon swapoff fallocate; do
@@ -133,6 +151,9 @@ start() {
     init.scope/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max init.scope/memory.swap.max; do
     [ ! -e "$CGROUPS/$control" ] || zeroed "$CGROUPS/$control" || refuse "$control is not 0"
   done
+  # And of the pods' slice itself: a cgroup made under it, as kubelet makes each pod's, reads 1, the slice's 0 holding of it.
+  grep -qw memory "$CGROUPS/kubepods.slice/cgroup.subtree_control" 2>/dev/null || echo +memory > "$CGROUPS/kubepods.slice/cgroup.subtree_control"
+  hierarchical "$CGROUPS/kubepods.slice"
   # The device: the file, a loop over it by direct I/O (no page cache to allocate as a page goes out), and a plain crypt
   # mapping over the loop under a key of 64 random bytes made now and kept nowhere but the kernel's table: given to
   # dmsetup on its standard input by printf, a builtin, never in a command's arguments nor in a file.
