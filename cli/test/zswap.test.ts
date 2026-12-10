@@ -73,7 +73,7 @@ esac`,
     esac; done ;;
   start) [ "$2" != kubepods.slice ] || { [ -e ${fake}/systemd-old ] || echo 0 > "${root}/sys/fs/cgroup/kubepods.slice/memory.zswap.writeback"; } ;;
 esac`,
-    modprobe: `[ ! -e ${fake}/no-modules ]`,
+    modprobe: `[ ! -e ${fake}/no-modules ] && { [ "$1" != zsmalloc ] || [ ! -e ${fake}/no-zsmalloc ]; }`,
     dmsetup: `case "$1" in
   info) [ -e ${fake}/mapped ] && echo " 253:0" || exit 1 ;;
   create) cat > ${fake}/table; touch ${fake}/mapped ;;
@@ -123,6 +123,10 @@ test("the script's check refuses, saying why and changing nothing, a kernel whos
     ["no zswap", (at) => rmSync(join(at.root, "sys/module/zswap/parameters/enabled")), /^the kernel has no zswap/u],
     ["no writeback", (at) => rmSync(join(at.root, "sys/fs/cgroup/system.slice/memory.zswap.writeback")), /^the kernel's cgroups have no memory\.zswap\.writeback$/u],
     ["no modules", (at) => at.set("no-modules"), /^the kernel cannot load loop, dm_crypt and lz4$/u],
+    ["no zsmalloc", (at) => {
+      at.write("/sys/module/zswap/parameters/zpool", "zbud\n");
+      at.set("no-zsmalloc");
+    }, /^the kernel has no zsmalloc, which zswap is to keep its pool in$/u],
     ["a swap file", (at) => at.write("/proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/swap.img\tfile\t4194300\t0\t-2\n"), /^another swap is active/u],
     ["crashkernel", (at) => at.write("/proc/cmdline", "BOOT_IMAGE=/vmlinuz crashkernel=256M ro\n"), /^a crash kernel is set/u],
     ["kdump", (at) => at.write("/sys/kernel/kexec_crash_loaded", "1\n"), /^a crash kernel is set/u],
@@ -332,4 +336,16 @@ test("the script's start proves the pods' slice's writeback holds of the cgroups
   assert.equal(refused.code, 1);
   assert.match(refused.stdout, /^a cgroup made under kubepods\.slice, whose zswap writeback is 0, reads 0, not 1/u);
   assert.ok(!old.ran().some((line) => /^(losetup --find|dmsetup create|swapon)/u.test(line)), old.ran().join("\n"));
+});
+
+test("a kernel whose zswap takes another pool by default has zsmalloc loaded, as a module or built in, and set; one whose zswap has no pool parameter keeps it in zsmalloc alone", (t) => {
+  const other = scriptMachine(t);
+  other.write("/sys/module/zswap/parameters/zpool", "zbud\n");
+  assert.equal(other.run("start").code, 0);
+  assert.ok(other.ran().includes("modprobe zsmalloc"), other.ran().join("\n"));
+  assert.equal(other.read("/sys/module/zswap/parameters/zpool"), "zsmalloc");
+  const none = scriptMachine(t);
+  rmSync(join(none.root, "sys/module/zswap/parameters/zpool"));
+  assert.equal(none.run("start").code, 0, none.run("start").stdout);
+  assert.ok(!none.ran().includes("modprobe zsmalloc"));
 });
