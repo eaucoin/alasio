@@ -107,7 +107,10 @@ jobs:
         run: |
           [ -n "$IMAGES" ] || { echo "::error::a bayma bundle goes over kept images only"; exit 1; }
           for setting in $SETTINGS; do
-            case "$setting" in BENCH_BAYMA_REF=*) echo "ref=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;; esac
+            case "$setting" in
+              BENCH_BAYMA_REF=*) echo "ref=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;;
+              BENCH_BAYMA_NODE_OPTIONS=*) echo "node-options=${setting#*=}" | tee --append "$GITHUB_OUTPUT" ;;
+            esac
           done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,14 +136,17 @@ jobs:
         name: Put it over the agent image's, and push that
         env:
           IMAGES: ${{ inputs.images }}
+          NODE_OPTIONS_OF_BAYMA: ${{ steps.ref.outputs.node-options }}
         run: |
           user=$(docker buildx imagetools inspect "$IMAGES/alasio-agent:e2e" --format '{{json .Image}}' | jq -r '.config.User // ""')
-          tag=bayma-$(git -C bayma rev-parse --short=12 HEAD)
+          tag=bayma-$(git -C bayma rev-parse --short=12 HEAD)${NODE_OPTIONS_OF_BAYMA:+-$(printf '%s' "$NODE_OPTIONS_OF_BAYMA" | tr -c 'a-z0-9' '-')}
           context="$RUNNER_TEMP/agent"
           mkdir -p "$context"
           cp -r bayma/dist/bayma "$context/bayma"
           printf '%s\n' 'ARG AGENT_IMAGE' 'FROM ${AGENT_IMAGE}' 'ARG IMAGE_USER' 'USER 0' 'RUN rm -f /opt/bayma/*.js' \
             'COPY bayma/ /opt/bayma/' 'USER ${IMAGE_USER}' >"$context/Dockerfile"
+          # Node's options for bayma's server, where the settings give some (BENCH_BAYMA_NODE_OPTIONS), as --trace-gc.
+          [ -z "$NODE_OPTIONS_OF_BAYMA" ] || printf 'ENV NODE_OPTIONS=%s\n' "$NODE_OPTIONS_OF_BAYMA" >>"$context/Dockerfile"
           tooling/push-estargz.sh "$IMAGES/alasio-agent:$tag" "$context" \
             --build-arg "AGENT_IMAGE=$IMAGES/alasio-agent:e2e" --build-arg "IMAGE_USER=${user:-0}"
           echo "tag=$tag" | tee --append "$GITHUB_OUTPUT"
