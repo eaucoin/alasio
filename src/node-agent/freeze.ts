@@ -43,6 +43,7 @@
  *
  * Each freeze and thaw is counted (FREEZES), by what it did and whether its events came.
  */
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 
@@ -111,6 +112,45 @@ const reclaimedBytes = meter.createHistogram("alasio.node_agent.reclaim.bytes", 
 const reclaimRatio = meter.createHistogram("alasio.node_agent.reclaim.ratio", {
   description: "What a reclaim moved into zswap of a frozen sandbox, its pages' size over what they take compressed",
 });
+
+const reclaimedSandboxes = meter.createObservableGauge("alasio.node_agent.sandboxes.reclaimed", {
+  description: "The node's frozen sandboxes reclaimed into zswap, as the agent recorded them, by state: reclaimed, partial (the kernel took less than they held), reclaiming",
+  unit: "{sandbox}",
+});
+const reclaimedMemory = meter.createObservableGauge("alasio.node_agent.sandboxes.reclaimed.memory", {
+  description: "What zswap holds of the node's reclaimed sandboxes, as their reclaims said it, by part: their pages' size (moved), and what those take compressed (zswap)",
+  unit: "By",
+});
+
+/** The gauges of the node's reclaimed sandboxes, read from what the agent recorded under `dir` as metrics are exported. */
+export const observeReclaims = (dir: string): void => {
+  const recorded = () =>
+    (() => {
+      try {
+        return readdirSync(dir).filter((name) => name.endsWith(".json"));
+      } catch {
+        return [];
+      }
+    })().flatMap((file) => {
+      const read = decodeFrozen((() => {
+        try {
+          return readFileSync(join(dir, file), "utf8");
+        } catch {
+          return "";
+        }
+      })());
+      return read._tag === "Some" && read.value.reclaim ? [read.value.reclaim] : [];
+    });
+  reclaimedSandboxes.addCallback((result) => {
+    const all = recorded();
+    for (const state of ["reclaimed", "partial", "reclaiming"] as const) result.observe(all.filter((each) => each.state === state).length, { "alasio.node_agent.reclaim.state": state });
+  });
+  reclaimedMemory.addCallback((result) => {
+    const all = recorded();
+    result.observe(all.reduce((sum, { movedBytes }) => sum + (movedBytes ?? 0), 0), { "alasio.memory.part": "moved" });
+    result.observe(all.reduce((sum, { zswapBytes }) => sum + (zswapBytes ?? 0), 0), { "alasio.memory.part": "zswap" });
+  });
+};
 
 /** The pod's sandbox is not one to reclaim now: why. Nothing of it was opened. */
 export class NotReclaimable extends Schema.TaggedError<NotReclaimable>()("NotReclaimable", { namespace: Schema.String, pod: Schema.String, reason: Schema.String }) {

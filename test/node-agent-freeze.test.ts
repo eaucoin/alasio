@@ -5,7 +5,7 @@
  * The stand-in reads and writes containerd's messages by a protobuf reader and writer of the test's
  * own, never the agent's, so a field the agent numbers wrongly is not read back as it wrote it.
  */
-import { added } from "./support/metrics.ts";
+import { added, collected } from "./support/metrics.ts";
 import { endedSpan } from "./support/spans.ts";
 
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerW
 import { Effect, Exit, Fiber, Scope } from "effect";
 
 import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "../src/node-agent/containerd.ts";
-import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, openedUnits, RECLAIMS, reclaimedOf, RESUME_TRIES } from "../src/node-agent/freeze.ts";
+import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, observeReclaims, openedUnits, RECLAIMS, reclaimedOf, RESUME_TRIES } from "../src/node-agent/freeze.ts";
 import type { HostCommands } from "../src/node-agent/host.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
@@ -551,6 +551,11 @@ test("a frozen sandbox reclaimed: the node checked first, its record written, it
   assert.equal(at.read(`${at.slice}/memory.reclaim`), String(1024 ** 2));
   assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
   assert.deepEqual([...(await openedUnits(node.dir))], [unit, "cri-containerd-pause.scope"]);
+  // Its gauges, as metrics are read: one sandbox reclaimed, its pages' size and compressed.
+  observeReclaims(node.dir);
+  const points = async (name: string) => Object.fromEntries((await collected(name)).filter(({ value }) => value > 0).map(({ attributes, value }) => [attributes, value]));
+  assert.deepEqual(await points("alasio.node_agent.sandboxes.reclaimed"), { "alasio.node_agent.reclaim.state=reclaimed": 1 });
+  assert.deepEqual(await points("alasio.node_agent.sandboxes.reclaimed.memory"), { "alasio.memory.part=moved": 4 * 1024 ** 2, "alasio.memory.part=zswap": 1024 ** 2 });
   // Reclaimed already: refused, nothing opened again.
   assert.match((await Effect.runPromise(Effect.flip(node.freezes.reclaim(asked)))).message, /is reclaimed already$/u);
   assert.equal(at.ran.length, 2);

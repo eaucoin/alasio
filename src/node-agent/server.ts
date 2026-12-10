@@ -214,7 +214,7 @@ import {
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
-import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, openedUnits, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
+import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, observeReclaims, openedUnits, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
@@ -909,6 +909,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // What an earlier agent reclaimed closed or marked as this one's reclaims say, once; then what it recorded of its freezes
   // looked at as the module says, every SWEEP_MS.
   if (freezes) yield* freezes.recover;
+  if (freezes) observeReclaims(frozenDir(runDir));
   if (freezes) yield* Effect.forkScoped(Effect.repeat(freezes.sweep, Schedule.spaced(FREEZES_SWEEP_MS)));
   // What the node's memory holds, its sandboxes' and the budget of what is held ahead, as gauges and as its API answers it.
   const memory = { runsc, nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT, ...(freezing ? { frozenDir: frozenDir(runDir), leases } : {}) };

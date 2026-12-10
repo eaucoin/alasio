@@ -289,3 +289,22 @@ test("sessions.reclaim is refused but where idle sessions are frozen, on a machi
     assert.equal(of({ freeze: true, reclaim: true }, target), "install.sessions.reclaim must be false unless alasio installs k3s on this machine (the host target), whose swap it sets up as root");
   }
 });
+
+test("at each boot the service runs before k3s, its modules loaded and the disks mounted first, under a key of its own each time, nothing kept of it: no crypttab, fstab or resume entry, and no stop that would pull the pages back", (t) => {
+  const [unit = ""] = [...zswapFiles(257)].filter(([path]) => path.endsWith("alasio-zswap.service")).map(([, content]) => content);
+  for (const line of ["After=local-fs.target systemd-modules-load.service", "Before=k3s.service", "WantedBy=multi-user.target", "TimeoutStopSec=10", `ExecStart=${ZSWAP_SCRIPT} start`]) assert.ok(unit.split("\n").includes(line), line);
+  assert.ok(!/^ExecStop/mu.test(unit), unit);
+  for (const path of ZSWAP_PATHS) assert.ok(!/^\/etc\/(crypttab|fstab)|resume/u.test(path), path);
+  for (const [, content] of zswapFiles(257)) assert.doesNotMatch(content, /resume=|crypttab/u);
+  // Two boots: a mapping made anew each, under keys that differ.
+  const at = scriptMachine(t);
+  assert.equal(at.run("start").code, 0);
+  const first = at.table();
+  // The machine boots again: no mapping, no loop, no swap on.
+  rmSync(join(at.root, "fake", "mapped"));
+  rmSync(join(at.root, "fake", "looped"));
+  at.write("/proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n");
+  assert.equal(at.run("start").code, 0);
+  const key = (table: string) => table.split(" ")[4];
+  assert.notEqual(key(at.table()), key(first));
+});
