@@ -466,6 +466,25 @@ test("a bound gVisor pod idle for its wait is saved whole by its node's agent fi
   }
 });
 
+test("the front's connections kept to a bound pod are let go before its release's save is asked, as bayma ends its idle ones as it is saved", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const beforeSave = (namespace: string, pod: string) => void recorded.asked.push(`let go ${namespace}/${pod}`);
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, beforeSave }, recorded.agents);
+    const key = sessionKey("fs-abc123");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    assert.deepEqual(await Effect.runPromise(sessions.sweep), [key]);
+    await letGo(env.none, key);
+    assert.deepEqual(recorded.asked.slice(0, 2), [`let go ${env.namespace}/${bound.pod}`, `checkpoint node-a ${bound.pod}`]);
+  } finally {
+    stand.close();
+  }
+});
+
 /** Has `sessions` look at their bound pods, as the gateway does every few seconds, and waits for the pod `pod` to be saved live as it idles, by `recorded`'s agent of `node`. */
 const savedIdle = async (sessions: { readonly live: Effect.Effect<void, unknown> }, recorded: { readonly asked: string[] }, pod: string, node = "node-a"): Promise<void> => {
   await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
