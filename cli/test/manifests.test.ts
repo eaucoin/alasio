@@ -2834,6 +2834,8 @@ describe("node agents", () => {
       ALASIO_STORE_FROM_NODES_POLICY: "alasio/alasio-seaweedfs-from-nodes",
       // The first release that syncs the sandbox itself after the hook's save.
       ALASIO_GVISOR_SAVES_SYNC_SINCE: "20261102.0-eaucoin.12",
+      // alasio's namespaces of main, whose pods the agent keeps off swap.
+      ALASIO_SWAPLESS_NAMESPACES: "alasio,alasio-sessions",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",

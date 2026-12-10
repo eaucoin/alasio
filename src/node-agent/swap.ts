@@ -1,12 +1,17 @@
 /**
- * The node's pods kept off swap, as the node agent keeps them: each pod's cgroup and each of its
+ * alasio's pods kept off swap, as the node agent keeps them: each pod's cgroup and each of its
  * containers' (a gVisor sandbox's pod sandbox scope among them, which its session's memory is
  * charged to), their memory.swap.max at 0, and their memory.zswap.writeback at 0 where the kernel
  * has one, so that what a pod holds is never written to a swap device the node may have, nor
- * compressed into zswap's pool on its way there. Every pod's, sessions', harnesses' and folders'
- * alike, and the platform's with them: none of them needs swap, which a node of alasio's runs
- * with none of unless an operator adds it, and the kernel would otherwise let any of them swap
- * where the node has some (swap.max is `max` as systemd and kubelet make a pod's cgroup).
+ * compressed into zswap's pool on its way there. The pods of alasio's namespaces alone, as the
+ * installation names them (its own, the platform's and main's harnesses'; its sessions'; its
+ * folders'), and every branch environment's (BRANCH_PREFIX): its sessions', harnesses' and
+ * folders', and its platform's, which hold its secrets, none of which needs swap, and which the
+ * kernel would otherwise let swap where the node has some (swap.max is `max` as systemd and
+ * kubelet make a pod's cgroup). Another workload's pods, on a node alasio shares, are its own
+ * to set, and left as they are. A pod's namespace is read from the directory kubelet keeps its
+ * logs in, `/var/log/pods/<namespace>_<pod>_<uid>`, by the uid its cgroup is named by: a pod whose
+ * directory is not there yet is looked at again as kubelet makes it.
  *
  * Through systemd, where kubelet's cgroup driver is systemd's (a pod's cgroup a slice, each of
  * its containers' a scope, each a transient unit): `systemctl set-property --runtime <unit>
@@ -19,10 +24,12 @@
  * (../../cli/src/cluster/docker.ts), no manager writes a pod's cgroup after kubelet made it, and
  * the files are written. Of each, the value read back after, as the kernel says it is in force.
  *
- * As it first sees a pod's cgroup, as kubelet makes it (a watch of the directories it makes them
- * in), and again at each sweep, every SWAP_SWEEP_MS, of every cgroup whose value is not 0: what
+ * As it first sees a pod's cgroup and its logs' directory, as kubelet makes them (a watch of the
+ * directories it makes them in: the cgroup first, then the logs' as it starts the pod's sandbox),
+ * and again at each sweep, every SWAP_SWEEP_MS, of every cgroup whose value is not 0: what
  * systemd or anything else changed back is changed again. The window before the first is the
- * watch's latency and one systemctl's run; a pod's containers' cgroups are first seen at the
+ * time from the pod's cgroup to its logs' directory, the watch's latency and one systemctl's run,
+ * before the pod's sandbox runs anything; a pod's containers' cgroups are first seen at the
  * sweep after, the pod's own limiting them meanwhile, as swap.max bounds a cgroup's descendants
  * too. Pages swapped out before (on a node whose swap was added under running pods) stay swapped
  * until they are touched: the limit keeps more from going there, it takes none back.
@@ -33,11 +40,18 @@ import { join } from "node:path";
 
 import { Effect, type Scope } from "effect";
 
+import { branchNamespace } from "../branch/names.ts";
 import { meter } from "../telemetry/index.ts";
 import type { HostCommands } from "./host.ts";
 
 /** How often every pod's cgroup is looked at again. */
 export const SWAP_SWEEP_MS = 10_000;
+
+/** What every branch environment's namespaces' names begin with, its own and its sessions' (../branch/names.ts). */
+export const BRANCH_PREFIX = branchNamespace("");
+
+/** Where kubelet keeps each pod's logs, a directory each, `<namespace>_<pod>_<uid>`, under the node's root. */
+export const POD_LOGS = join("var", "log", "pods");
 
 /** The first systemd that knows MemoryZSwapWriteback. */
 export const SYSTEMD_ZSWAP_WRITEBACK_SINCE = 256;
@@ -45,9 +59,10 @@ export const SYSTEMD_ZSWAP_WRITEBACK_SINCE = 256;
 /** Of a pod, its own cgroup, or one of its containers'. */
 export type CgroupKind = "pod" | "container";
 
-/** A cgroup of a pod's: where it is, as the agent sees it, its unit's name (its directory's), and what it is of the pod. */
+/** A cgroup of a pod's: where it is, as the agent sees it, its unit's name (its directory's), what it is of the pod, and the pod's uid. */
 export interface PodCgroup {
   readonly path: string;
+  readonly uid: string;
   readonly unit: string;
   readonly kind: CgroupKind;
 }
@@ -83,14 +98,29 @@ export async function podCgroups(cgroups: string, driver: CgroupDriver): Promise
   for (const parent of podParents(cgroups, driver)) {
     for (const name of (await subdirectories(parent)).filter(isPod)) {
       const path = join(parent, name);
-      found.push({ path, unit: name, kind: "pod" });
+      const uid = (driver === "systemd" ? /-pod([0-9a-f_]+)\.slice$/u : /^pod([0-9a-f-]+)$/u).exec(name)?.[1]?.replaceAll("_", "-") ?? "";
+      found.push({ path, uid, unit: name, kind: "pod" });
       for (const child of (await subdirectories(path)).filter((each) => driver === "cgroupfs" || each.endsWith(".scope"))) {
-        found.push({ path: join(path, child), unit: child, kind: "container" });
+        found.push({ path: join(path, child), uid, unit: child, kind: "container" });
       }
     }
   }
   return found;
 }
+
+/** The namespace of each pod on the node, by its uid, as the directories kubelet keeps their logs in under `nodeRoot` name them. */
+export async function podNamespaces(nodeRoot: string): Promise<ReadonlyMap<string, string>> {
+  const namespaces = new Map<string, string>();
+  // Neither a namespace's name nor a pod's has an underscore.
+  for (const name of await subdirectories(join(nodeRoot, POD_LOGS))) {
+    const [namespace, pod, uid] = name.split("_");
+    if (namespace && pod && uid) namespaces.set(uid, namespace);
+  }
+  return namespaces;
+}
+
+/** Whether `namespace` is alasio's, of `namespaces` the installation names, or a branch environment's. */
+export const alasios = (namespaces: readonly string[], namespace: string): boolean => namespaces.includes(namespace) || namespace.startsWith(BRANCH_PREFIX);
 
 /** A cgroup's file's text, trimmed; null where it is not there. */
 const valueOf = (path: string): Promise<string | null> => readFile(path, "utf8").then((read) => read.trim(), () => null);
@@ -118,20 +148,22 @@ const limits = meter.createCounter("alasio.node_agent.swap.limits", {
   unit: "{cgroup}",
 });
 
-/** The node's pods kept off swap; see makeSwapless. */
+/** alasio's pods kept off swap; see makeSwapless. */
 export interface Swapless {
-  /** Looks at every pod's cgroup once, limiting each that may swap, as the module says. */
+  /** Looks at every cgroup of alasio's pods once, limiting each that may swap, as the module says. */
   readonly sweep: Effect.Effect<void>;
 }
 
 /**
- * Keeps the pods off swap, as the module says, of the node whose filesystem is at `nodeRoot`, its
- * commands run by `host`; the sweep forked into the scope, every `sweepMs` and as a pod's cgroup
- * is made, unless `sweeping` is false, as the tests run its sweep themselves.
+ * Keeps alasio's pods off swap, those of `namespaces` and of branch environments, as the module
+ * says, of the node whose filesystem is at `nodeRoot`, its commands run by `host`; the sweep
+ * forked into the scope, every `sweepMs` and as a pod's cgroup or its logs' directory is made,
+ * unless `sweeping` is false, as the tests run its sweep themselves.
  */
-export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, sweepMs = SWAP_SWEEP_MS, sweeping = true }: {
+export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namespaces, sweepMs = SWAP_SWEEP_MS, sweeping = true }: {
   readonly nodeRoot: string;
   readonly host: HostCommands;
+  readonly namespaces: readonly string[];
   readonly sweepMs?: number;
   readonly sweeping?: boolean;
 }): Effect.fn.Return<Swapless, never, Scope.Scope> {
@@ -178,7 +210,8 @@ export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, sweepM
   const sweep: Effect.Effect<void> = Effect.gen(function*() {
     const driver = yield* Effect.promise(() => cgroupDriver(cgroups));
     if (driver === null) return;
-    const found = yield* Effect.promise(() => podCgroups(cgroups, driver));
+    const of = yield* Effect.promise(() => podNamespaces(nodeRoot));
+    const found = (yield* Effect.promise(() => podCgroups(cgroups, driver))).filter(({ uid }) => alasios(namespaces, of.get(uid) ?? ""));
     const failed = new Set<string>();
     let limited = 0;
     for (const cgroup of found) {
@@ -197,8 +230,9 @@ export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, sweepM
     /** Whether a cgroup was made as the sweep ran, which it then runs again for at once. */
     let made = false;
     const driver = yield* Effect.promise(() => cgroupDriver(cgroups));
-    // inotify of the directories kubelet makes the pods' cgroups in: a mkdir's event, as systemd or kubelet makes one.
-    const watchers = driver === null ? [] : podParents(cgroups, driver).flatMap((parent) => {
+    // inotify of the directories kubelet makes the pods' cgroups in, and their logs' directories, which say their namespaces: a
+    // mkdir's event, as systemd or kubelet makes one.
+    const watchers = (driver === null ? [] : [...podParents(cgroups, driver), join(nodeRoot, POD_LOGS)]).flatMap((parent) => {
       try {
         const watcher = watch(parent, () => {
           made = true;

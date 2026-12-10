@@ -429,6 +429,12 @@ export const savesSync = (release: string, since: string): boolean => releaseAtO
 export const SAVES_SYNC_SINCE_VARIABLE = "ALASIO_GVISOR_SAVES_SYNC_SINCE";
 
 /**
+ * The variable that gives the node agent alasio's namespaces, comma-separated, whose pods it keeps off swap (./swap.ts) beside
+ * every branch environment's: its own, its sessions' and its folders'.
+ */
+export const SWAPLESS_NAMESPACES_VARIABLE = "ALASIO_SWAPLESS_NAMESPACES";
+
+/**
  * The socket bayma's server serves its hook on, for the hook `hook` (bayma's `sandbox-hook`,
  * told `--state-dir`): sandbox-hook.sock in that state directory, as bayma's sandbox-hook finds it;
  * null for a hook told none. Pure, for tests.
