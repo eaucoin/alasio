@@ -218,6 +218,13 @@ export function installConfigOf(
 }
 
 /**
+ * Whether `config` reclaims frozen sessions (sessions.reclaim), as its install configuration says, which its loading checked
+ * (decodeOperatorConfig), so it is one.
+ */
+export const reclaims = (config: OperatorConfig): boolean =>
+  Result.match(installConfigOf(config.install, { claude: true, target: targetKind(config.target) }), { onFailure: () => false, onSuccess: (install) => install.sessions.reclaim });
+
+/**
  * The config `input` (parsed JSON) is, checked: a key alasio does not know is refused. What
  * is refused of a target is said of the one its key names, rather than of the first of
  * them all.

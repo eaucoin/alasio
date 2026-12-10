@@ -7,7 +7,7 @@ import { HostCluster } from "../cluster/host.ts";
 import type { UpOptions } from "../cluster/k3s.ts";
 import { inotifyStep, requireLocalMachine } from "../cluster/machine.ts";
 import { Root } from "../cluster/root.ts";
-import { loadConfig, type OperatorConfig } from "../config.ts";
+import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { baselineShortfalls } from "../cpu-baseline.ts";
 import { checkInstallation, install, type Installed } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
@@ -34,6 +34,14 @@ export const ensureCluster = <E = never>(target: ResolvedTarget, options: UpOpti
     yield* Effect.flatMap(Root, (root) => root.run(raise ? [raise] : []));
     yield* Effect.provide(Effect.flatMap(DockerCluster, (cluster) => cluster.up(target.kubeconfig.path, options)), dockerCluster(target.cluster));
   });
+
+/**
+ * alasio's swap for frozen sessions on this machine, as `reclaim` says (../cluster/zswap.ts): once alasio is applied, its
+ * node agents rolled, so they reclaim nothing before it is on and have let go of what they opened before it goes. Only k3s
+ * on this machine has one; the configuration refuses reclaims of another target.
+ */
+export const ensureZswap = (target: ResolvedTarget, reclaim: boolean) =>
+  target._tag === "Host" ? Effect.provide(Effect.flatMap(HostCluster, (cluster) => cluster.zswap(reclaim)), HostCluster.layer(target.cluster)) : Effect.void;
 
 /** The cluster on this machine alasio made is stopped, so what an upgrade would refuse cannot be checked before it changes the machine. */
 export class ClusterStopped extends Schema.TaggedError<ClusterStopped>()("ClusterStopped", {
@@ -103,6 +111,7 @@ export const bringUp = Effect.fnUntraced(function*(config: OperatorConfig, timeo
   // The install's deadline, from when its waits start: what the API server is too busy for asked again until then at most.
   const busyUntil = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
   const installed = yield* Effect.provide(install(config, waitOptions(timeout)), kubeApi(target, { busyUntil }));
+  yield* ensureZswap(target, reclaims(config));
   yield* announce(target, installed);
 });
 

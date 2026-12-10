@@ -5,7 +5,7 @@ import { Command, Flag } from "effect/cli";
 
 import { refuseBranchesOfOtherReleases } from "../branches.ts";
 import { untilHarnessesReleased } from "../bound-harnesses.ts";
-import { loadConfig, type OperatorConfig } from "../config.ts";
+import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { letGoFirst } from "../folders.ts";
 import { checkInstallation, install, installationObjects, installConfig } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
@@ -15,7 +15,7 @@ import { RELEASE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
 import { describeTarget, kubeApi, resolveTarget } from "../target.ts";
 import { timeoutFlag, waitOptions } from "./common.ts";
-import { announce, ensureCluster, refuseFirst } from "./up.ts";
+import { announce, ensureCluster, ensureZswap, refuseFirst } from "./up.ts";
 
 const WORKLOADS = ["Deployment", "StatefulSet", "CronJob"] as const;
 
@@ -107,6 +107,7 @@ export const upgrade = Command.make("upgrade", {
       }),
       kubeApi(target, { busyUntil }),
     );
+    yield* ensureZswap(target, reclaims(config));
   })).pipe(
     Command.withShortDescription("Upgrade alasio to this version"),
     Command.withDescription(

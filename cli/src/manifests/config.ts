@@ -537,6 +537,12 @@ const Sessions = Schema.Struct({
    */
   freeze: defaulted(Schema.Boolean, false),
   /**
+   * Whether a frozen session held long enough is reclaimed: its sandbox's memory compressed into zswap, in RAM, over alasio's
+   * swap on its node, which is never written to (cli/src/cluster/zswap.ts, src/node-agent/reclaim.ts), and faulted back as its
+   * thaw touches it. On a machine alasio installs k3s on alone (the host target), where idle sessions are frozen.
+   */
+  reclaim: defaulted(Schema.Boolean, false),
+  /**
    * The longest a frozen session is held past its last request, where idle sessions are frozen, whatever the tier policy says
    * (src/gateway/tiers.ts), never less than `snapshots.releaseAfter`: an hour by default, as a frozen session holds its pod's
    * request, which nothing else may take, until a soak says how long holds may run; none, null, the policy alone deciding.
@@ -1097,6 +1103,12 @@ function completeness(config: typeof InstallStruct.Type): { readonly path: Reado
       path: ["log", "storage", "size"],
       issue: `must be at least ${memoryText(least)}: each of the telemetry topics' ${telemetryPartitions(config)} partitions keeps a segment of ${memoryText(LOG_SEGMENT_BYTES)} at least beside the one it writes, in three quarters of it`,
     };
+  }
+  if (config.sessions.reclaim && !config.sessions.freeze) {
+    return { path: ["sessions", "reclaim"], issue: "must be false unless sessions.freeze is true: only a frozen session is reclaimed" };
+  }
+  if (config.sessions.reclaim && webhook.exposure !== "hostAddress") {
+    return { path: ["sessions", "reclaim"], issue: "must be false unless alasio installs k3s on this machine (the host target), whose swap it sets up as root" };
   }
   if (config.autoscaling.headroom.scaling.min > 0 && !config.autoscaling.preemption) {
     return { path: ["autoscaling", "headroom", "scaling"], issue: "must be 0 when autoscaling.preemption is false, as no pod takes a placeholder's place then" };
