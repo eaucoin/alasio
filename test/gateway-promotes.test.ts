@@ -238,7 +238,7 @@ test("a promote of a released session restores it, bound by no caller, held to i
     assert.deepEqual(restores.released, []);
     assert.equal((await run(readLease(env.pool, key)))?.spec?.holderIdentity, bound.pod);
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound,alasio.gateway.promote.kind=session": 1 });
   assert.ok(inputs.wastedShareOf(env.namespace, "fs-promoted") < SEED_WASTED_SHARE);
 });
 
@@ -251,7 +251,7 @@ test("a promote of a chat with no hint does nothing: no Lease taken, nothing res
     assert.equal(await outcome(promotes, env, "2002"), "no-hint");
     assert.equal(await outcome(promotes, { ...env, name: "elsewhere" }, "2003"), "no-hint");
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=no-hint": 3 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=no-hint,alasio.gateway.promote.kind=session": 3 });
   assert.deepEqual(restores.made, []);
   assert.equal(await run(readLease(env.pool, sessionKey("fs-other"))), null);
 });
@@ -323,7 +323,7 @@ test("a promote runs one at a time of a session, and two restores at once of eve
     await leaseOnce(env.pool, sessionKey("fs-three"), (holder) => Boolean(holder), "the third promote bound nothing");
     await Effect.runPromise(Effect.forEach([first, second, third], Fiber.interrupt, { discard: true }));
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session": 2, "alasio.gateway.promote.outcome=refused-restores": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session,alasio.gateway.promote.kind=session": 2, "alasio.gateway.promote.outcome=refused-restores,alasio.gateway.promote.kind=session": 1 });
 });
 
 test("a promote is refused on a node within its margin of kubelet's threshold, whose status alasio status says is no pressure still, and on one whose kubelet says it is under memory pressure, whatever is available", { timeout: TEST_MS }, async () => {
@@ -440,7 +440,7 @@ test("a promote whose session a turn's request was stamped on before the promote
     await run(Effect.flatMap(KubeClient, (kube) => kube.patchPodStatus(env.namespace, lease?.spec?.holderIdentity ?? "", { status: { phase: "Running", podIP: "127.0.0.1", conditions: [{ type: "Ready", status: "True" }] } })));
     assert.equal(await Effect.runPromise(Fiber.join(promoted)), "bound");
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=bound,alasio.gateway.promote.kind=session": 1 });
   assert.deepEqual(restores.released, []);
   assert.ok((await run(readLease(env.pool, key)))?.spec?.holderIdentity);
 });
@@ -465,7 +465,7 @@ test("a promoted session no bind claims within its hold is released, saved as an
     assert.equal(await outcome(promotes, env, "6002"), "unrestorable");
     assert.equal(await run(readLease(env.pool, sessionKey("fs-fresh"))), null);
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=wasted": 1, "alasio.gateway.promote.outcome=unrestorable": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=wasted,alasio.gateway.promote.kind=session": 1, "alasio.gateway.promote.outcome=unrestorable,alasio.gateway.promote.kind=session": 1 });
 });
 
 test("a promote racing a release of its session is refused, never restoring it while its save runs; one of a session bound already is refused too", { timeout: TEST_MS }, async () => {
@@ -485,7 +485,7 @@ test("a promote racing a release of its session is refused, never restoring it w
     const counted = await added(PROMOTES, async () => {
       assert.equal(await outcome(promotes, env, "7001"), "refused-releasing");
     });
-    assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing": 1 });
+    assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing,alasio.gateway.promote.kind=session": 1 });
     assert.equal(restores.made.length, 1);
   } finally {
     // Its save let through, however the promote came out.
@@ -532,7 +532,7 @@ test("a promote that comes as a release of its session is through, its pod's end
     assert.equal(restores.made.length, 2);
     Effect.runSync(Deferred.succeed(again, undefined));
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-releasing,alasio.gateway.promote.kind=session": 1 });
 });
 
 test("a promote waiting for a release of its session to end holds none of the restores under way: with two waiting, another session's promote restores at once", { timeout: TEST_MS }, async () => {
@@ -574,7 +574,7 @@ test("a promote refused as its session's own promote runs, or holds it for its t
     await hinted(promotes, env, "7203", "fs-unsaved");
     assert.equal(await said("7203"), "unrestorable");
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session": 5, "alasio.gateway.promote.outcome=unrestorable": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=refused-session,alasio.gateway.promote.kind=session": 5, "alasio.gateway.promote.outcome=unrestorable,alasio.gateway.promote.kind=session": 1 });
   const refusals = (chat: string) => logged.filter((line) => line.startsWith(`the promote of chat ${chat} of ${env.name}: refused-session, `)).length;
   assert.deepEqual([refusals("7201"), refusals("7202")], [1, 1], logged.join("\n"));
   assert.ok(logged.some((line) => line === `the promote of chat 7203 of ${env.name}: unrestorable, ${sessionKey("fs-unsaved")} has no snapshot to restore`), logged.join("\n"));
@@ -592,7 +592,7 @@ test("a promote of a session bound and frozen thaws it, as a bind of it does, it
     assert.equal(await outcome(promotes, env, "8001"), "thawed");
     assert.equal(await outcome(promotes, env, "8001"), "refused-bound");
   });
-  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=thawed": 1, "alasio.gateway.promote.outcome=refused-bound": 1 });
+  assert.deepEqual(counted, { "alasio.gateway.promote.outcome=thawed,alasio.gateway.promote.kind=session": 1, "alasio.gateway.promote.outcome=refused-bound,alasio.gateway.promote.kind=session": 1 });
   assert.deepEqual([restores.thawed, restores.made.length], [[bound.pod, bound.pod], 1]);
   const after = await run(readLease(env.pool, key));
   assert.deepEqual([after?.spec?.holderIdentity, after?.metadata?.annotations?.[TIER_ANNOTATION]], [bound.pod, "T0"]);

@@ -17,7 +17,8 @@
  * - `hint`: tells the gateway that a chat's turn ran in it (PUT /hints/<environment>/<chat>), for
  *   the gateway to promote it ahead of the chat's next turn (../gateway/promotes.ts), with its
  *   conversation's idle gaps, binned (`{ gaps }`), for its tier policy's decision log (../gateway/tiers.ts), where it tells
- *   them; its body empty where it does not.
+ *   them; its body empty where it does not. A folder instance's turn tells it too (`folders.hint`),
+ *   with a caller's token of the instance's key, its body empty.
  * - `create`, `remove`, `quota`, `list`, `readFile`, `writeFile`, `fork`: the workspace itself,
  *   as the gateway answers them, through its node agents (POST and DELETE /workspace,
  *   GET /workspace/quota, GET /workspace/all, GET and PUT /workspace/files, POST /workspace/forks);
@@ -144,6 +145,8 @@ export interface GatewayWorkspaces {
     /** Its bind, once, as its pod is made and its bayma starts: refused, saying why, where it failed, or the gateway holds it; `retry` binds one held. */
     readonly bind: (scope: FolderScope, options?: { readonly retry?: boolean }) => Effect.Effect<void, GatewayError | FolderBindFailed>;
     readonly release: (scope: FolderScope) => Effect.Effect<void, GatewayError>;
+    /** Tells the gateway that the chat `chat`'s turn ran in it, for the promote of the chat's next message (../gateway/promotes.ts). */
+    readonly hint: (scope: FolderScope, chat: string) => Effect.Effect<void, GatewayError>;
     /** What a bind of it under way waits on, worded to follow "its folder's bayma" (whose image is being pulled); null where none is. */
     readonly starting: (scope: FolderScope) => Effect.Effect<string | null, GatewayError>;
   };
@@ -275,6 +278,12 @@ export function makeGatewayWorkspaces(options: GatewayWorkspacesOptions | GivenT
       release: ({ harness, threadKey }) => {
         const what = `release the folder instance of ${threadKey} under ${harness}`;
         return askAs(what, tokenFor(folderKey(harness, threadKey), {}), "POST", "/release", { timeoutMs: FOLDER_CALL_TIMEOUT_MS }).pipe(Effect.flatMap(expect(what, [204])), Effect.asVoid);
+      },
+      hint: ({ harness, threadKey }, chat) => {
+        const what = `tell that chat ${chat}'s turn ran in the folder instance of ${threadKey} under ${harness}`;
+        // Of its own environment, as its token names it: a harness pool's pod, given tokens alone, tells nothing.
+        if ("given" in options) return Effect.fail(new GatewayError({ call: what, reason: "a harness pool's pod tells no hint" }));
+        return askAs(what, tokenFor(folderKey(harness, threadKey), {}), "PUT", `/hints/${encodeURIComponent(options.environment)}/${encodeURIComponent(chat)}`).pipe(Effect.flatMap(expect(what, [204])), Effect.asVoid);
       },
       starting: ({ harness, threadKey }) => {
         const what = `say what the bind of the folder instance of ${threadKey} under ${harness} waits on`;

@@ -21,6 +21,7 @@ import { scramVerifier } from "../../neon/control/scram.ts";
 import { BINDING_LABEL, environmentKey, KEY_ANNOTATION, POOL_LABEL } from "../../src/binder/names.ts";
 import { verifyToken } from "../../src/binder/tokens.ts";
 import { forkToken } from "../../src/branch/names.ts";
+import { FOLDER_HINT_LABEL, folderHintLease, folderKey } from "../../src/gateway/names.ts";
 import { poolLoginKey } from "../../src/harness/names.ts";
 import { BOT_COMMANDS } from "../../src/telegram/bot-commands.ts";
 import type { TenantView } from "../src/branches.ts";
@@ -1599,6 +1600,18 @@ test("uninstall asks first, and keeps alasio's data unless --purge", async (t) =
   succeeded(await alasio(["uninstall", "--purge", "--yes"]));
   assert.equal(kube.get("/api/v1/namespaces/alasio"), undefined);
   assert.equal(kube.get("/api/v1/namespaces/alasio/secrets/alasio-telegram"), undefined);
+});
+
+test("uninstall deletes what the sandbox gateway recorded of its folder instances' chats in the folder namespace it keeps, and nothing else there", async (t) => {
+  const { alasio, config, configure, kube } = await installed(t);
+  const installedConfig = config() as { readonly install: object };
+  configure({ ...installedConfig, install: { ...installedConfig.install, host: { enabled: true } } });
+  const hint = folderHintLease(folderKey("claude", "telegram:42"));
+  kube.put("leases", { apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { name: hint, namespace: "alasio-host", labels: { [FOLDER_HINT_LABEL]: "true" } } });
+  kube.put("leases", { apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { name: "another", namespace: "alasio-host" } });
+  succeeded(await alasio(["uninstall", "--yes"]));
+  assert.equal(kube.get(`/apis/coordination.k8s.io/v1/namespaces/alasio-host/leases/${hint}`), undefined);
+  assert.ok(kube.get("/apis/coordination.k8s.io/v1/namespaces/alasio-host/leases/another"));
 });
 
 test("uninstall --purge removes the cluster here whole: its nodes, volumes, storage and kubeconfig, and the limits' file, but not the config", async (t) => {

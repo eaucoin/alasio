@@ -22,7 +22,7 @@
  * on in the turn's status, as the gateway answers it (`waiting`), asked again every
  * BIND_ASKED_EVERY_MS, until it ends; it degrades the turn only where it fails.
  */
-import { Context, Effect, Fiber, Layer, Option, Ref, Schema } from "effect";
+import { Context, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schema } from "effect";
 
 import { type ButtonDraft, keepPanel, sendPanel } from "../operator/panel.ts";
 import type { HeldTo } from "../binder/tokens.ts";
@@ -53,6 +53,11 @@ export interface FolderBaymaScope extends FolderScope {
   readonly chatId?: string | undefined;
   readonly waiting?: ((what: string | null) => Effect.Effect<void>) | undefined;
   readonly held?: HeldTo | undefined;
+  /**
+   * The bind of it begun ahead, as its turn's harness was reserved (HostBayma bindAhead), waited for before its turn binds it:
+   * one that failed is its turn's failure, said as it is, the instance not bound again for that turn.
+   */
+  readonly ahead?: Fiber.Fiber<Result.Result<void, GatewayError | FolderBindFailed>> | undefined;
 }
 
 /** How long a bind waits before the turn's status says what it waits on, and how often it is asked again after. */
@@ -95,6 +100,10 @@ export class HostBayma extends Context.Service<HostBayma, {
   readonly retry: (scope: HostBaymaScope) => Effect.Effect<string>;
   /** Lets the instance go, saved whole as it stops, so the next bind makes it anew: what to tell the operator. */
   readonly restart: (scope: HostBaymaScope) => Effect.Effect<string>;
+  /** Binds it ahead of its turn, as its turn's harness is reserved, so its pod's start overlaps the harness's bind: what its turn's ensure waits for (FolderBaymaScope ahead). */
+  readonly bindAhead: (scope: HostBaymaScope) => Effect.Effect<void, GatewayError | FolderBindFailed>;
+  /** Tells the gateway that the chat `chat`'s turn runs in it, for the promote of the chat's next message (../gateway/promotes.ts). */
+  readonly hint: (scope: HostBaymaScope, chat: string) => Effect.Effect<void, GatewayError>;
 }>()("alasio/mcp/HostBayma") {
   static readonly layer = (
     folders: GatewayWorkspaces["folders"],
@@ -156,7 +165,14 @@ export class HostBayma extends Context.Service<HostBayma, {
           ensure: (scope) =>
             Effect.gen(function*() {
               const key = folderKey(scope.harness, scope.threadKey);
-              const bound = yield* Effect.result(Effect.andThen(told(scope, folders.bind(scope)), server(scope)));
+              // Its bind begun ahead waited for first, as part of the bind its status says it waits on: where that failed, its failure
+              // is this one's, the instance not bound again for the turn, as each bind that fails counts towards its hold.
+              const binding = Effect.gen(function*() {
+                const ahead = scope.ahead ? yield* Fiber.await(scope.ahead) : null;
+                if (ahead && Exit.isSuccess(ahead) && Result.isFailure(ahead.value)) return yield* Effect.fail(ahead.value.failure);
+                return yield* folders.bind(scope);
+              });
+              const bound = yield* Effect.result(Effect.andThen(told(scope, binding), server(scope)));
               if (bound._tag === "Success") {
                 toldHeld.delete(key);
                 return { server: bound.success, notice: null };
@@ -177,6 +193,8 @@ export class HostBayma extends Context.Service<HostBayma, {
               Effect.as("Its bayma started: the next message works with its REPL tools."),
               Effect.catch((error) => Effect.succeed(`Its bayma did not start: ${error.message}`)),
             ),
+          bindAhead: (scope) => folders.bind(scope),
+          hint: (scope, chat) => folders.hint(scope, chat),
           restart: (scope) =>
             folders.release(scope).pipe(
               Effect.as("Its folder instance is stopped, its REPL sessions saved, and its failed binds forgotten: the next message starts it anew."),

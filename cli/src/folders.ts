@@ -11,10 +11,10 @@ import { Duration, Effect, Schema } from "effect";
 
 import { POOL_LABEL, RELEASE_HOLD_MS } from "../../src/binder/names.ts";
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
-import { FOLDER_GONE_MS, FOLDER_POOL, folderKey, RELEASE_VERSION_LABEL } from "../../src/gateway/names.ts";
+import { FOLDER_GONE_MS, FOLDER_HINT_LABEL, FOLDER_POOL, folderKey, RELEASE_VERSION_LABEL } from "../../src/gateway/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { callAs, type GatewayCall, GatewayUnreached } from "./gateway-calls.ts";
-import type { KubeApi, KubeApiError } from "./kube/api.ts";
+import { hasStatus, kind, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
 import { NAMESPACE } from "./manifests/common.ts";
 import { GATEWAY } from "./manifests/sandbox-gateway.ts";
 
@@ -167,3 +167,16 @@ export const restartFolder = (conversation: string): Effect.Effect<string[], Gat
         : status === 409
         ? `${harnessDisplayName(harness)}: its failed binds of ${conversation} are forgotten, but it is being started or stopped now, so it was not let go: ask again in a moment`
         : `${harnessDisplayName(harness)}: the sandbox gateway did not let it go (${status}): ${text}`));
+
+/**
+ * Deletes every folder instance's hint the sandbox gateway recorded in the folder namespace
+ * `namespace` (src/gateway/folder-hints.ts), which no workload of the installation's holds, as
+ * alasio is removed and keeps its namespaces: how many there were.
+ */
+export const forgetFolderHints = (namespace: string): Effect.Effect<number, KubeApiError, KubeApi> =>
+  Effect.gen(function*() {
+    const kube = yield* KubeApi;
+    const hints = yield* kube.list(kind("Lease"), { namespace, labelSelector: `${FOLDER_HINT_LABEL}=true` });
+    yield* Effect.forEach(hints, (lease) => kube.remove(refOf(lease)).pipe(Effect.catchIf(hasStatus(404), () => Effect.void)), { concurrency: 8, discard: true });
+    return hints.length;
+  });

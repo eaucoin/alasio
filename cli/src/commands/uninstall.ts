@@ -8,7 +8,10 @@ import { forgetInotifyStep } from "../cluster/machine.ts";
 import { Root } from "../cluster/root.ts";
 import { loadConfig } from "../config.ts";
 import { branchNamespaces } from "../branches.ts";
+import { forgetFolderHints } from "../folders.ts";
+import { installConfig } from "../install.ts";
 import { removeInstallation } from "../kube/apply.ts";
+import { foldersRun } from "../manifests/folders.ts";
 import { describeTarget, dockerCluster, resolveTarget } from "../target.ts";
 import { onCluster, timeoutFlag, waitOptions } from "./common.ts";
 
@@ -73,7 +76,12 @@ export const uninstall = Command.make(
           // A branch environment runs on alasio's storage, which goes with it.
           const branches = yield* branchNamespaces;
           if (branches.length > 0) return yield* new BranchesRemain({ branches });
-          return yield* removeInstallation({ purge }, waitOptions(timeout));
+          const removed = yield* removeInstallation({ purge }, waitOptions(timeout));
+          // What the sandbox gateway recorded of its folder instances' chats, which no object of the installation's holds, in the
+          // folder namespace it keeps.
+          const settings = yield* installConfig(config);
+          if (foldersRun(settings)) yield* forgetFolderHints(settings.host.namespace);
+          return removed;
         })
       );
       yield* Console.log(

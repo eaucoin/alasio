@@ -172,6 +172,20 @@ export function folderOfKey(key: string): { readonly harness: string; readonly c
   return at > 0 && HARNESS.test(harness) && conversation.length > 0 && conversation.length <= 512 ? { harness, conversation } : null;
 }
 
+/** The conversation of the Telegram chat `chat`, as alasio names it (../persistence/conversation-repository.ts), which its folder instances' keys carry. */
+export const chatConversation = (chat: string): string => `telegram:${chat}`;
+
+/** The keys of the folder instances the Telegram chat `chat` may have, one of each harness's. */
+export const folderKeysOfChat = (chat: string): readonly string[] => HARNESS_NAMES.map((harness) => folderKey(harness, chatConversation(chat)));
+
+/**
+ * The label, "true", of a folder instance's hint's Lease (./folder-hints.ts), in the folder
+ * namespace, and the name of the one of `key`: what keeps which folder instance a chat's last turn
+ * ran in across the gateway's restarts.
+ */
+export const FOLDER_HINT_LABEL = "alasio.dev/folder-hint";
+export const folderHintLease = (key: string): string => `folder-hint-${keyHash(key)}`;
+
 /**
  * Where the folder instance of `conversation` under `harness` keeps its state, under
  * `stateRoot`: bayma leases its state directory to a single server, and a Codex thread keeps

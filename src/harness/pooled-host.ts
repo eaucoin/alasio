@@ -19,14 +19,15 @@
  * (TurnStart.bayma): a session's, a branch's inherited session forked first, and, where sessions
  * are bound ahead, bound as the reservation binds the harness, beside it, so its restore and the
  * pool's pod overlap; a folder
- * instance's, bound, what a long
+ * instance's, bound, as the reservation binds the harness, beside it, so its pod's start overlaps
+ * the harness's bind, what a long
  * bind of it waits on said in the turn's status, its chat told of a bind that failed. Its
  * bearer stops at no time, but is held to the binding of the conversation's harness the bind
  * ahead answers with, good for as long as that is held (../binder/server.ts): the pod's
  * harness, and the work it leaves going on, reach bayma for as long as the pod is bound, with no
  * turn of alasio's to renew it, and alasio asleep. Where sessions are promoted, each Telegram
- * chat's turn in a session tells the gateway which session it runs in (hinted), for the gateway
- * to restore it ahead of the chat's next turn (../gateway/promotes.ts).
+ * chat's turn tells the gateway which session, or folder instance, it runs in (hinted), for the
+ * gateway to restore or make it ahead of the chat's next turn (../gateway/promotes.ts).
  *
  * Each Codex turn is given a token for its environment's relay of its Codex login
  * (../codex/relay.ts), good for CODEX_LOGIN_TTL_MS, renewed every `renewMs` for as long as the
@@ -49,6 +50,7 @@ import { BusyPods } from "../kube/busy.ts";
 import { HostBayma } from "../mcp/bayma.ts";
 import { Store } from "../persistence/store.ts";
 import { BIND_WAIT_MS, TOKEN_TTL_MS } from "../sandbox/gateway-client.ts";
+import type { FolderBindFailed, GatewayError } from "../sandbox/gateway-client.ts";
 import { SessionSandboxes } from "../sandbox/index.ts";
 import { parseWorkspace } from "../workspace/kind.ts";
 import { type ConversationHarness, HarnessHost, type TurnBayma, type TurnCodex, type TurnRequest } from "./host.ts";
@@ -137,6 +139,8 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
       const reserved = new Map<string, HeldTo>();
       /** The bind of each reserved conversation's session its reservation began, beside its harness's (sessionBound), which its turn waits for. */
       const sessionBinds = new Map<string, Fiber.Fiber<unknown>>();
+      /** The bind of each reserved conversation's folder instance its reservation began, beside its harness's (folderBound), which its turn's bayma waits for. */
+      const folderBinds = new Map<string, Fiber.Fiber<Result.Result<void, GatewayError | FolderBindFailed>>>();
       /** A conversation bound nowhere: nothing runs in it, since ever, and a hold of the store's keeps it as it would anywhere. */
       const unbound = (conversationId: string) =>
         Effect.map(store.isConversationHeld(conversationId), (held) => ({ busy: held, running: false, cliInitiated: false, held, idleSince: 0 }));
@@ -180,11 +184,11 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
        * and its workspace; or, where it has no harness in a workspace, so that nothing is bound
        * for it, what `none` says.
        */
-      const onHost = <A, E, R>(conversationId: string, call: (host: RemoteHost, token: Effect.Effect<string>, workingDirectory: string) => Effect.Effect<A, E, R>, none: Effect.Effect<A, E, R>) =>
+      const onHost = <A, E, R>(conversationId: string, call: (host: RemoteHost, token: Effect.Effect<string>, workingDirectory: string, harness: HarnessName) => Effect.Effect<A, E, R>, none: Effect.Effect<A, E, R>) =>
         Effect.flatMap(store.getMount(conversationId), ({ harness, workingDirectory }) => {
           if (!harness || !workingDirectory) return none;
           const token = tokenOf(conversationId, harness, workingDirectory);
-          return call(hostBy(token), token, workingDirectory);
+          return call(hostBy(token), token, workingDirectory, harness);
         });
 
       /** What a long bind of the turn `start`'s waits on, said in its status message, as a harness says what its turn waits on (TurnPersistence.setWaiting). */
@@ -258,8 +262,19 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
       };
 
       /**
-       * Tells the gateway, in the background, which session the turn `start` runs in, where it is a Telegram chat's turn in a
-       * session, so the gateway promotes that session as the chat's next message comes (../gateway/promotes.ts): only a
+       * The bind of the folder instance of `conversationId` under `harness`, where `workingDirectory` is a folder and the
+       * deployment has folder instances, begun as a reservation begins its harness's bind, as a turn needs both: so its pod's
+       * start, after a release, overlaps the harness's bind, not one after the other. A fiber of the reservation's scope, which
+       * its turn's bayma waits for (FolderBaymaScope ahead); what fails of it is its turn's to say. None otherwise.
+       */
+      const folderBound = (conversationId: string, harness: HarnessName, workingDirectory: string) =>
+        !hostBayma || parseWorkspace(workingDirectory)?.kind !== "folder"
+          ? Effect.succeed(null)
+          : Effect.forkScoped(Effect.result(hostBayma.bindAhead({ harness, threadKey: conversationId })));
+
+      /**
+       * Tells the gateway, in the background, which session, or folder instance, the turn `start` runs in, where it is a Telegram
+       * chat's turn, so the gateway promotes it as the chat's next message comes (../gateway/promotes.ts): only a
        * Telegram conversation has a chat the webhook intake names; and, where sessions are frozen (`hintGaps`), its
        * conversation's latest GAPS_TOLD idle gaps, binned, which its tier policy logs with its decisions (../gateway/tiers.ts),
        * kept for the decision log, from which a learned policy may later be fitted; no hold depends on them. Where none are, no
@@ -267,7 +282,16 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
        */
       const hinted = (start: TurnRequest): Effect.Effect<void> => {
         const workspace = parseWorkspace(start.workingDirectory);
-        if (!hintSessions || !sandboxes || workspace?.kind !== "sessionfs" || !start.conversationId.startsWith(TELEGRAM_CONVERSATION)) return Effect.void;
+        if (!hintSessions || !start.conversationId.startsWith(TELEGRAM_CONVERSATION)) return Effect.void;
+        // A folder instance's turn, where the deployment has folder instances: its key alone, with no gaps, as no folder instance is
+        // frozen, nor its idle gaps logged.
+        if (workspace?.kind === "folder") {
+          if (!hostBayma) return Effect.void;
+          return Effect.asVoid(Effect.forkDetach(hostBayma.hint({ harness: start.harness, threadKey: start.conversationId }, start.chatId).pipe(
+            Effect.catch((error) => Effect.logWarning(`could not tell the gateway thread=${start.conversationId}'s turn ran in its folder instance: ${error.message}`)),
+          )));
+        }
+        if (!sandboxes || workspace?.kind !== "sessionfs") return Effect.void;
         const gaps = hintGaps ? Effect.map(store.conversationGaps(start.conversationId, GAPS_TOLD), gapCounts) : Effect.succeed(null);
         const told = Effect.flatMap(gaps, (counts) => sandboxes.hint(workspace.volumeId, start.chatId, counts));
         return Effect.asVoid(Effect.forkDetach(told.pipe(
@@ -290,7 +314,8 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
             );
           }
           if (!hostBayma) return { endpoint: null, notice: "This deployment offers no folder workspaces' bayma, so this turn runs without bayma's REPL tools." };
-          const outcome = yield* hostBayma.ensure({ harness: start.harness, threadKey: start.conversationId, workingDirectory: start.workingDirectory, chatId: start.chatId, waiting: waitingOf(start), held });
+          const ahead = folderBinds.get(start.conversationId);
+          const outcome = yield* hostBayma.ensure({ harness: start.harness, threadKey: start.conversationId, workingDirectory: start.workingDirectory, chatId: start.chatId, waiting: waitingOf(start), held, ...(ahead ? { ahead } : {}) });
           return outcome.server ? { endpoint: { url: outcome.server.url, headers: outcome.server.headers }, notice: null } : { endpoint: null, notice: outcome.notice };
         });
 
@@ -335,20 +360,23 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
         // held to: by a reservation the host made alone, and let go of by that one alone, so a
         // reservation refused, as another holds the conversation, leaves the other's as it is.
         reserve: (conversationId, waiting = () => Effect.void) =>
-          onHost(conversationId, (_host, token, workingDirectory) =>
+          onHost(conversationId, (_host, token, workingDirectory, harness) =>
             Effect.gen(function*() {
               const binding = yield* sessionBound(workingDirectory);
+              const folder = yield* folderBound(conversationId, harness, workingDirectory);
               const [made, held] = yield* onBinding(conversationId, yield* boundAhead(conversationId, token, waiting), (_held, bound) => hostBy(token, bound).reserve(conversationId));
               if (made) {
                 yield* Effect.acquireRelease(
                   Effect.sync(() => {
                     reserved.set(conversationId, held);
                     if (binding) sessionBinds.set(conversationId, binding);
+                    if (folder) folderBinds.set(conversationId, folder);
                   }),
                   () =>
                     Effect.sync(() => {
                       if (reserved.get(conversationId) === held) reserved.delete(conversationId);
                       if (binding && sessionBinds.get(conversationId) === binding) sessionBinds.delete(conversationId);
+                      if (folder && folderBinds.get(conversationId) === folder) folderBinds.delete(conversationId);
                     }),
                 );
               }

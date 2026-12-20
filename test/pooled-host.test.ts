@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope } from "effect";
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Result, Scope } from "effect";
 
 import { NO_BIND_HEADER, PINNED_HEADER } from "../src/binder/names.ts";
 import { CodexAppServer } from "../src/codex/app-server/client.ts";
@@ -30,6 +30,7 @@ import { serveHost } from "../src/harness/serve.ts";
 import { HOST_PATHS } from "../src/harness/wire.ts";
 import { type FolderBaymaScope, HostBayma } from "../src/mcp/bayma.ts";
 import { Store } from "../src/persistence/store.ts";
+import { FolderBindFailed } from "../src/sandbox/gateway-client.ts";
 import { SessionSandboxes } from "../src/sandbox/index.ts";
 import { sessionFsWorkspace } from "../src/workspace/kind.ts";
 import { heldPort } from "./support/ports.ts";
@@ -189,6 +190,8 @@ test("alasio reaches each conversation's pooled host through the front, a token 
       // A folder's bind that waits a while, saying on what, then is bound: what the turn's status read meanwhile.
       const waitedOn: (string | null)[] = [];
       const folders = {
+        bindAhead: () => Effect.void,
+        hint: () => Effect.void,
         ensure: (scope: FolderBaymaScope) =>
           Effect.gen(function*() {
             yield* scope.waiting?.("whose image is being pulled") ?? Effect.void;
@@ -421,6 +424,80 @@ test("a Telegram chat's turn in a session tells the gateway which session it ran
   const plain = await sessionTurn("51", false);
   assert.deepEqual(plain.steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
   assert.equal(plain.gapsRead(), 0);
+});
+
+/**
+ * A folder conversation's turn, reserved then started, its harness's pool slow to bind it (a BIND_RETRY), of the chat `chatId`,
+ * on a host telling the gateway which folder instance each chat's turn ran in or not (`hintSessions`), the folder instance's
+ * bind ahead failing where `aheadFails` says: what the folder instance was asked, in order, and when; when the reservation was
+ * asked and made; and the turn's bayma.
+ */
+async function folderTurn(chatId: string, { hintSessions = false, aheadFails = false }: { readonly hintSessions?: boolean; readonly aheadFails?: boolean } = {}) {
+  const store = await testStore({ schema: newSchema() });
+  const conversationId = await run(store.upsertConversation({ chatId, user: { id: Number(chatId) } }));
+  await run(store.setActiveHarness(conversationId, CODEX_HARNESS));
+  await run(store.setWorkingDirectory(conversationId, "/work"));
+  const started: TurnStart[] = [];
+  const scope = Effect.runSync(Scope.make());
+  try {
+    const { port } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started)).pipe(Scope.provide(scope)));
+    const stand = await front(port, { refusals: [{ error: `harness:${conversationId} could not be bound now`, reason: "it waited for its pod to serve" }] });
+    try {
+      const steps: (readonly [string, number])[] = [];
+      const step = (what: string) => Effect.sync(() => void steps.push([what, Date.now()]));
+      const folders = {
+        bindAhead: (scope: { readonly harness: string; readonly threadKey: string }) =>
+          Effect.andThen(step(`bind ahead ${scope.harness} ${scope.threadKey}`), Effect.sleep(300)).pipe(
+            Effect.andThen(aheadFails ? Effect.andThen(step("ahead failed"), Effect.fail(new FolderBindFailed({ reason: "its pod is pending", held: false }))) : step("bound ahead")),
+          ),
+        // As HostBayma's ensure does: the bind begun ahead waited for first.
+        ensure: (scope: FolderBaymaScope) =>
+          Effect.gen(function*() {
+            const ahead = scope.ahead ? yield* Fiber.await(scope.ahead) : null;
+            yield* step(`ensure, ahead ${ahead === null ? "none" : Exit.isSuccess(ahead) && Result.isSuccess(ahead.value) ? "bound" : "failed"}`);
+            return { server: { type: "http", url: "http://gateway/mcp", headers: { Authorization: "Bearer folder" } }, notice: null } as const;
+          }),
+        hint: (scope: { readonly harness: string; readonly threadKey: string }, chat: string) => step(`hint ${scope.harness} ${scope.threadKey} of ${chat}`),
+      } as unknown as HostBayma["Service"];
+      const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, hintSessions }).pipe(
+        Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(HostBayma, folders))),
+      )).pipe(Scope.provide(scope))), HarnessHost);
+      const epoch = await run(store.claimTurn({ conversationId, chatId, messageId: "1", sessionId: null, harness: CODEX_HARNESS, prompt: "go" }));
+      const asked = Date.now();
+      let reservedAt = 0;
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        assert.equal(yield* host.reserve(conversationId), true);
+        reservedAt = Date.now();
+        return yield* host.startTurn({ conversationId, chatId, messageId: "1", harness: CODEX_HARNESS, workingDirectory: "/work", prompt: "go", fileIds: [], resumeSession: null, modelChoice: null, epoch, jobId: null, attachedTurn: null });
+      })));
+      return { conversationId, steps, asked, reservedAt, bayma: started.at(-1)?.bayma };
+    } finally {
+      stand.close();
+    }
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+}
+
+test("a folder conversation's instance is bound as its harness is reserved, beside its harness's bind, and its turn's bayma waits for that bind, of which one that failed is its own failure", async () => {
+  const { conversationId, steps, asked, reservedAt, bayma } = await folderTurn("53");
+  assert.deepEqual(steps.map(([step]) => step), [`bind ahead codex ${conversationId}`, "bound ahead", "ensure, ahead bound"]);
+  // Its bind began as the reservation did, and was through long before the harness's bind was.
+  const [[, bindAt = 0] = [], [, boundAt = 0] = []] = steps;
+  assert.ok(bindAt - asked < 500, `the folder instance's bind began ${bindAt - asked} ms after the reservation`);
+  assert.ok(boundAt < reservedAt - 1_000, `the folder instance was bound ${reservedAt - boundAt} ms before the harness`);
+  assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer folder" } }, notice: null });
+  // Its bind ahead failing: its turn's bayma is given that failure to say, as HostBayma's ensure says it.
+  const failed = await folderTurn("54", { aheadFails: true });
+  assert.deepEqual(failed.steps.map(([step]) => step), [`bind ahead codex ${failed.conversationId}`, "ahead failed", "ensure, ahead failed"]);
+});
+
+test("a Telegram chat's turn in a folder tells the gateway which folder instance it ran in, for its promotes, where chats are promoted, and nothing where they are not", async () => {
+  const promoted = await folderTurn("55", { hintSessions: true });
+  const hinted = `hint codex ${promoted.conversationId} of 55`;
+  await eventually("the turn's hint", () => promoted.steps.find(([step]) => step === hinted), { seen: () => promoted.steps.map(([step]) => step) });
+  const plain = await folderTurn("56");
+  assert.ok(!plain.steps.some(([step]) => step.startsWith("hint ")), plain.steps.map(([step]) => step).join("\n"));
 });
 
 test("a session conversation's session is bound only as its turn starts where sessions are not bound ahead, as by default", async () => {

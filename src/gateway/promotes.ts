@@ -51,11 +51,28 @@
  *   binds, and harness pods waiting for room, are not counted, and a turn's pod may still wait
  *   behind a promote's restore that took the last room before it came.
  *
- * Each promote is counted by how it came out (PROMOTES): `bound`, its session claimed by a bind
+ * - A folder chat's (./folders.ts). As a turn of main's chat runs in a folder instance, alasio
+ *   tells the gateway so too (`PUT /hints/<environment>/<chat>`, with a caller's token of the
+ *   instance's key), which the gateway keeps beside the sessions' hints, and records where its
+ *   restarts do not forget it (./folder-hints.ts): a chat with no hint in memory, as after the
+ *   gateway started again, is promoted by what was recorded, so no folder chat's message finds
+ *   none. A session's hint of a chat forgets its folder instances. The promote of a folder
+ *   instance bound already stamps it active, so its idle release does not come between the message
+ *   and its turn (`kept`, counted, said nowhere, as every message of a chat in a folder counts
+ *   one); of one released, binds it as its turn would, with no harness's binding, by the same
+ *   limits, its pod of its template's class, and holds it for its turn as a restored session is,
+ *   releasing it again where none claims it; of one being released, or whose binds failed one
+ *   after another, so its caller alone binds it again, is refused. A promote never freezes, nor
+ *   thaws, a folder instance, which is never frozen.
+ *
+ * Each promote is counted by how it came out (PROMOTES), of a session or a folder instance
+ * (`alasio.gateway.promote.kind`): `bound`, its session claimed by a bind
  * within its hold; `wasted`, released unclaimed; `no-hint`; `refused-<why>`, refused by a limit
  * or as its session is bound already, or being bound or released (`session`, `restores`,
- * `pressure`, `room`, `waiting`, `bound`, `releasing`); `unrestorable`, its session having no snapshot to restore;
- * `thawed`, its session frozen and thawed for it; `failed`, its bind or thaw failing; and `gone`,
+ * `pressure`, `room`, `waiting`, `bound`, `releasing`), or as its folder instance's binds failed
+ * one after another (`held`); `unrestorable`, its session having no snapshot to restore;
+ * `thawed`, its session frozen and thawed for it; `kept`, its folder instance bound already and
+ * stamped active; `failed`, its bind or thaw failing; and `gone`,
  * its binding released by another before its hold ended.
  */
 import { timingSafeEqual } from "node:crypto";
@@ -75,7 +92,10 @@ import { sessionKey, volumeIdOfKey } from "../sandbox/names.ts";
 import { meter } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
 import type { Environments } from "./environments.ts";
+import type { FolderHints } from "./folder-hints.ts";
+import type { Folders } from "./folders.ts";
 import { GAP_BIN_COUNT, isGapCounts } from "./gaps.ts";
+import { chatConversation, folderOfKey } from "./names.ts";
 import { OTHER_PODS_REQUEST_BYTES, requestRoomOn } from "./node-memory.ts";
 import type { NetMode, Sessions } from "./sessions.ts";
 import type { TierInputs } from "./tiers.ts";
@@ -83,7 +103,7 @@ import type { TierInputs } from "./tiers.ts";
 /** The count of promotes, by how each came out, as the module says. */
 export const PROMOTES = "alasio.gateway.promotes";
 const promotes = meter.createCounter(PROMOTES, {
-  description: "Promotes of chats' sessions ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why> (session, restores, pressure, room, waiting, bound, releasing), unrestorable, thawed, failed or gone",
+  description: "Promotes of chats' sessions and folder instances ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why> (session, restores, pressure, room, waiting, bound, releasing, held), unrestorable, thawed, kept, failed or gone",
 });
 
 /** How many chats' hints the gateway keeps at most: far more chats than a node's sessions, each a few dozen bytes. */
@@ -128,17 +148,18 @@ export type PromoteOutcome =
   | "bound"
   | "wasted"
   | "no-hint"
-  | `refused-${"session" | "restores" | "pressure" | "room" | "waiting" | "bound" | "releasing"}`
+  | `refused-${"session" | "restores" | "pressure" | "room" | "waiting" | "bound" | "releasing" | "held"}`
   | "unrestorable"
   | "thawed"
+  | "kept"
   | "failed"
   | "gone";
 
-/** A chat's hint: the session its last turn ran in, by its volume, and that session's internet. */
-interface Hint {
-  readonly volumeId: string;
-  readonly mode: NetMode;
-}
+/** What a promote is of: a session or a folder instance (alasio.gateway.promote.kind). */
+type Kind = "session" | "folder";
+
+/** A chat's hint: the session its last turn ran in, by its volume, and that session's internet; or the folder instance it ran in, by its key. */
+type Hint = { readonly kind: "session"; readonly volumeId: string; readonly mode: NetMode } | { readonly kind: "folder"; readonly key: string };
 
 /** What the webhook intake asks a promote of. */
 const PromoteAsked = Schema.Struct({ environment: Schema.String, chat: Schema.String });
@@ -166,6 +187,12 @@ export interface PromotesOptions {
   readonly releaseWaitMs?: number;
   /** What the tier policy reads of each session, which its conversation's gaps and its promotes' outcomes are told (./tiers.ts): none told unless given. */
   readonly inputs?: TierInputs | undefined;
+  /** The folder instances, main's alone, promoted as their chats' messages come, and their hints, where there are folder instances; none promoted unless given. */
+  readonly folders?: {
+    readonly main: string;
+    readonly instances: Pick<Folders, "pool" | "place" | "releaseUnclaimed" | "requestBytes">;
+    readonly hints: FolderHints;
+  } | undefined;
 }
 
 /** The gateway's promotes; see makePromotes. */
@@ -180,7 +207,7 @@ export interface Promotes {
 
 /** The gateway's promotes, as the module says, what they run in the background running while the scope lasts. */
 export const makePromotes = Effect.fnUntraced(function*(
-  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, releaseWaitMs = PROMOTE_RELEASE_WAIT_MS, inputs, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES }: PromotesOptions,
+  { environments, sessions, binder, agents, token, requestBytes, holdMs = PROMOTE_HOLD_MS, releaseWaitMs = PROMOTE_RELEASE_WAIT_MS, inputs, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES, folders }: PromotesOptions,
 ): Effect.fn.Return<Promotes, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
@@ -193,11 +220,14 @@ export const makePromotes = Effect.fnUntraced(function*(
    * once in the log per promote, as every message of a chat in its hold is refused so, and counted each time.
    */
   const refusedWhile = new Map<string, Set<string>>();
+  /** The folder instances whose promotes were refused as their binds failed one after another, while they are held: each said once in the log. */
+  const refusedHeld = new Set<string>();
   /** How many promotes' restores run now. */
   let restoring = 0;
   const roomIn = roomNamespaces ?? Effect.map(environments.current, (current) => current.map(({ namespace }) => namespace));
 
-  const counted = (outcome: PromoteOutcome): Effect.Effect<PromoteOutcome> => Effect.sync(() => (promotes.add(1, { "alasio.gateway.promote.outcome": outcome }), outcome));
+  const counted = (outcome: PromoteOutcome, kind: Kind = "session"): Effect.Effect<PromoteOutcome> =>
+    Effect.sync(() => (promotes.add(1, { "alasio.gateway.promote.outcome": outcome, "alasio.gateway.promote.kind": kind }), outcome));
 
   /**
    * Whether `node` may take a promote's restore whose pod requests `wanted` bytes: `pressure`, under memory pressure or within
@@ -224,8 +254,8 @@ export const makePromotes = Effect.fnUntraced(function*(
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask whether ${node} has room for a promote: ${error.message}`), { room: "full" as const, why: `${node} could not be asked` })),
     );
   /** `outcome` of the promote of chat `chat` of `environment`, a refusal or a session with nothing to restore, counted, and logged with `why`. */
-  const refusedFor = (environment: string, chat: string, outcome: PromoteOutcome, why: string): Effect.Effect<PromoteOutcome> =>
-    Effect.andThen(Effect.logInfo(`the promote of chat ${chat} of ${environment}: ${outcome}, ${why}`), counted(outcome));
+  const refusedFor = (environment: string, chat: string, outcome: PromoteOutcome, why: string, kind: Kind = "session"): Effect.Effect<PromoteOutcome> =>
+    Effect.andThen(Effect.logInfo(`the promote of chat ${chat} of ${environment}: ${outcome}, ${why}`), counted(outcome, kind));
 
   /** `outcome` of the promote of `key` of `pool` counted, and told the tier policy, which charges its session's release a wasted promote as often as its promotes are wasted. */
   const charged = (pool: Pool, key: string, outcome: "bound" | "wasted"): Effect.Effect<PromoteOutcome> =>
@@ -252,10 +282,139 @@ export const makePromotes = Effect.fnUntraced(function*(
       Effect.catch((error) => Effect.andThen(Effect.logWarning(`releasing ${key}, promoted and claimed by no bind, failed: ${error.message}`), charged(pool, key, "wasted"))),
     );
 
+  /**
+   * Holds the binding of the folder instance `key` to `pod` for its turn's bind, for holdMs, then, where no bind claimed it, its
+   * Lease stamped active by none since the promote's own bind stamped it at `heldAt`, releases it, never where a turn's exec runs
+   * in it (./folders.ts releaseUnclaimed).
+   */
+  const holdFolder = (of: NonNullable<typeof folders>, key: string, pod: string, heldAt: number): Effect.Effect<PromoteOutcome> =>
+    Effect.gen(function*() {
+      const { pool } = of.instances;
+      yield* Effect.sleep(holdMs);
+      const lease = yield* readLease(pool, key);
+      if (lease?.spec?.holderIdentity !== pod || lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* counted("gone", "folder");
+      if (activeAt(lease) !== heldAt) return yield* counted("bound", "folder");
+      const done = yield* of.instances.releaseUnclaimed(key, pod, heldAt);
+      if (done === "kept") return yield* counted("bound", "folder");
+      if (done === "unbound" || done === "busy") return yield* counted("gone", "folder");
+      yield* Effect.logInfo(`released ${key}, promoted ${holdMs / 1000} s ago, which no bind claimed`);
+      return yield* counted("wasted", "folder");
+    }).pipe(
+      Effect.provideService(KubeClient, kube),
+      Effect.catch((error) => Effect.andThen(Effect.logWarning(`releasing ${key}, promoted and claimed by no bind, failed: ${error.message}`), counted("wasted", "folder"))),
+    );
+
+  /**
+   * The folder instance main's chat `chat`'s last turn ran in, as recorded where the gateway's restarts do not forget it
+   * (./folder-hints.ts), kept in memory then as its hint; none where there are no folder instances, `environment` is not
+   * main, or none is recorded, as of a chat in a session.
+   */
+  const recalled = (environment: string, chat: string): Effect.Effect<Hint | undefined> =>
+    Effect.gen(function*() {
+      if (!folders || environment !== folders.main) return undefined;
+      const key = yield* folders.hints.recalled(chat).pipe(
+        Effect.catch((error) => Effect.as(Effect.logWarning(`reading which folder instance chat ${chat}'s last turn ran in failed: ${error.message}`), null)),
+      );
+      if (key === null) return undefined;
+      const hint: Hint = { kind: "folder", key };
+      // Unless a turn told one meanwhile.
+      if (!hints.has(`${environment}/${chat}`)) hints.set(`${environment}/${chat}`, hint);
+      return hint;
+    });
+
+  /**
+   * Promotes the folder instance `key`, main's chat `chat`'s, as the module says: stamped active where it is bound already;
+   * bound, with no harness's binding, and held for its turn, where it is released; refused where it is being bound by
+   * another or released, where its binds failed one after another, or by the limits a session's promote is held to.
+   */
+  const promotedFolder = (environment: string, chat: string, key: string, of: NonNullable<typeof folders>): Effect.Effect<PromoteOutcome> =>
+    Effect.gen(function*() {
+      const { pool } = of.instances;
+      const refused = (outcome: PromoteOutcome, why: string) => refusedFor(environment, chat, outcome, why, "folder");
+      const slot = `${environment}/${key}`;
+      if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) {
+        const said = refusedWhile.get(slot) ?? new Set<string>();
+        refusedWhile.set(slot, said);
+        if (said.has(chat)) return yield* counted("refused-session", "folder");
+        said.add(chat);
+        return yield* refused("refused-session", `${key} is being promoted already, or held for its turn; said once while it is`);
+      }
+      const read = readLease(pool, key).pipe(Effect.provideService(KubeClient, kube));
+      const lease = yield* read;
+      // Being released: its turn's own bind waits for the release, and makes it anew after, as a promote would.
+      if (lease?.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined) return yield* refused("refused-releasing", `${key} is being released`);
+      // Bound already: stamped active, so its idle release does not come between the message and its turn; said nowhere, as
+      // every message of a chat in a folder comes so.
+      if (lease?.spec?.holderIdentity) {
+        yield* touchLease(pool, key, yield* Clock.currentTimeMillis).pipe(Effect.provideService(KubeClient, kube));
+        return yield* counted("kept", "folder");
+      }
+      if (lease && !stale(lease, BINDING_TIMEOUT_MS, yield* Clock.currentTimeMillis)) return yield* refused("refused-bound", `${key} is being bound`);
+      if (restoring >= PROMOTE_RESTORES_AT_ONCE) return yield* refused("refused-restores", `${restoring} promotes' restores are under way`);
+      const placement = yield* of.instances.place(key, { environment });
+      // Its binds failed one after another: bound again only as its caller asks, said once while it is held.
+      const held = placement.held ? yield* placement.held : null;
+      if (held !== null) {
+        const said = refusedHeld.has(key);
+        refusedHeld.add(key);
+        return said ? yield* counted("refused-held", "folder") : yield* refused("refused-held", held);
+      }
+      refusedHeld.delete(key);
+      // Taken at once, before anything is asked, so promotes asked together are limited as they come.
+      promoting.set(slot, (promoting.get(slot) ?? 0) + 1);
+      restoring += 1;
+      let restoringNow = true;
+      return yield* Effect.gen(function*() {
+        const own = (yield* environments.named(environment))?.namespace;
+        const waiting = yield* Effect.forEach((yield* sessions.pools).filter(({ namespace }) => namespace === own), binder.waiting);
+        if (waiting.some((count) => count > 0)) return yield* refused("refused-waiting", `a bind of a pool of ${environment}'s sessions waits for a pod`);
+        // A node under no memory pressure with room for its pod's request, those of the other promotes' restores under way, and a
+        // sandbox's request to spare beside, for a turn's own bind; its pod placed by the scheduler, of its template.
+        const { nodes } = yield* agents.releaseNodes;
+        const spare = requestBytes("none");
+        const rooms = yield* Effect.forEach(nodes, (node) => roomOn(node, of.instances.requestBytes, restoring, spare), { concurrency: "unbounded" });
+        if (!rooms.some(({ room }) => room === "room")) {
+          const outcome = rooms.length > 0 && rooms.every(({ room }) => room === "pressure") ? "refused-pressure" : "refused-room";
+          return yield* refused(outcome, rooms.length === 0 ? "no node has an agent to say its room" : rooms.map(({ why }) => why).join("; "));
+        }
+        const bound = yield* binder.bind(pool, key, placement).pipe(Effect.exit);
+        if (bound._tag === "Failure") {
+          const why = Cause.squash(bound.cause);
+          yield* Effect.logInfo(`the promote of ${key} bound nothing: ${why instanceof Error ? why.message : String(why)}`);
+          return yield* counted("failed", "folder");
+        }
+        // Its binds' failures forgotten, as a bind that went through forgets them; one that failed is not counted, a head start alone.
+        yield* placement.settled?.(null) ?? Effect.void;
+        // Bound by another, a turn's bind that took the Lease between, its own bind joining it: left to it, held by none.
+        const heldAt = bound.value.heldAt;
+        if (heldAt === undefined) return yield* counted("refused-bound", "folder");
+        yield* Effect.logInfo(`promoted ${key}, of chat ${chat} of ${environment}, into ${bound.value.pod}`);
+        yield* markPromoted(pool, key, heldAt).pipe(
+          Effect.provideService(KubeClient, kube),
+          Effect.catch((error) => Effect.logWarning(`marking ${key}'s Lease held by its promote failed: ${error.message}`)),
+        );
+        restoring -= 1;
+        restoringNow = false;
+        return yield* holdFolder(of, key, bound.value.pod, heldAt);
+      }).pipe(
+        Effect.catch((error) => Effect.andThen(Effect.logWarning(`the promote of chat ${chat} of ${environment} failed: ${error.message}`), counted("failed", "folder"))),
+        Effect.ensuring(Effect.sync(() => {
+          if (restoringNow) restoring -= 1;
+          const left = (promoting.get(slot) ?? 1) - 1;
+          if (left > 0) promoting.set(slot, left);
+          else {
+            promoting.delete(slot);
+            refusedWhile.delete(slot);
+          }
+        })),
+      );
+    }).pipe(Effect.catch((error) => Effect.andThen(Effect.logWarning(`the promote of chat ${chat} of ${environment} failed: ${error.message}`), counted("failed", "folder"))));
+
   const promoted = (environment: string, chat: string): Effect.Effect<PromoteOutcome> =>
     Effect.gen(function*() {
-      const hint = hints.get(`${environment}/${chat}`);
+      const hint = hints.get(`${environment}/${chat}`) ?? (yield* recalled(environment, chat));
       if (!hint) return yield* refusedFor(environment, chat, "no-hint", "no turn of it was told of since this gateway started");
+      if (hint.kind === "folder") return folders ? yield* promotedFolder(environment, chat, hint.key, folders) : yield* refusedFor(environment, chat, "no-hint", "it has no folder instances", "folder");
       const slot = `${environment}/${hint.volumeId}`;
       if ((promoting.get(slot) ?? 0) >= PROMOTES_PER_SESSION) {
         const said = refusedWhile.get(slot) ?? new Set<string>();
@@ -378,19 +537,33 @@ export const makePromotes = Effect.fnUntraced(function*(
       const asked = /^\/hints\/([^/]+)\/([^/]+)$/u.exec(path);
       if (!asked || method !== "PUT") return refused(404, `there is no ${method} ${path}`);
       const [environment, chat] = [decoded(asked[1] ?? ""), decoded(asked[2] ?? "")];
-      // Its own environment's chat alone, as its token names it, of a session's key.
+      // Its own environment's chat alone, as its token names it, of a session's key, or of a folder instance's, main's alone.
       const named = claims.options?.["environment"] === environment ? yield* environments.named(environment) : null;
       if (named === null) return refused(403, `a hint is of its own environment's chats, not ${environment}'s`);
+      const folder = folderOfKey(claims.key);
+      if (folder && (!folders || environment !== folders.main)) return refused(403, `a hint of a folder instance is main's alone, where there are folder instances, not ${environment}'s`);
       const volumeId = volumeIdOfKey(claims.key);
       const mode = claims.options?.["mode"];
-      if (!volumeId || (mode !== "none" && mode !== "full")) return refused(400, "a hint is a session's, of its internet, as its token says it");
+      if (!folder && (!volumeId || (mode !== "none" && mode !== "full"))) return refused(400, "a hint is a session's, of its internet, as its token says it, or a folder instance's");
       if (!CHAT.test(chat)) return refused(400, "a hint is of a chat, by its id");
+      // A folder instance's of the chat's own conversation alone.
+      if (folder && folder.conversation !== chatConversation(chat)) return refused(400, `a hint of a folder instance is of its own chat's, not of ${folder.conversation}`);
       const gaps = gapsOf(body);
       if (gaps === undefined) return refused(400, `a hint's body is none, or { gaps }, a count for each of ${GAP_BIN_COUNT} bins of a gap`);
-      if (gaps !== null) inputs?.setGaps(named.namespace, volumeId, gaps);
       const slot = `${environment}/${chat}`;
+      const before = hints.get(slot);
+      const hint: Hint = folder ? { kind: "folder", key: claims.key } : { kind: "session", volumeId: volumeId ?? "", mode: mode === "full" ? "full" : "none" };
+      if (hint.kind === "session" && gaps !== null) inputs?.setGaps(named.namespace, hint.volumeId, gaps);
+      // Recorded where the gateway's restarts do not forget it, a folder instance's; a session's forgetting the chat's folder
+      // instances, as one of its turns ran in a folder before, or this gateway has not heard of it since it started. What fails
+      // of either is said, and the hint kept in memory all the same.
+      if (folders && environment === folders.main && (hint.kind === "folder" || before?.kind !== "session")) {
+        yield* (hint.kind === "folder" ? folders.hints.told(chat, hint.key) : folders.hints.forgetChat(chat)).pipe(
+          Effect.catch((error) => Effect.logWarning(`recording which folder instance chat ${chat}'s turn ran in failed: ${error.message}`)),
+        );
+      }
       hints.delete(slot);
-      hints.set(slot, { volumeId, mode });
+      hints.set(slot, hint);
       for (const [oldest] of hints) {
         if (hints.size <= HINTS_KEPT) break;
         hints.delete(oldest);
