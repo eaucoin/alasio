@@ -3587,14 +3587,21 @@ if (inShard("tiers")) {
       assert.ok(outcome.outcome === "reclaimed" || outcome.outcome === "partial", said);
       assert.ok(outcome.movedBytes > 128 * 1024 ** 2, said);
       const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
-      // memory.stat counts a cgroup's descendants: the pod's slice's ancestors say what it holds, and no more where it alone holds any.
-      const only = (lines: readonly string[]) => {
+      // memory.stat counts a cgroup's descendants: the pod's slice's ancestors say what it holds, and no more where it alone holds
+      // any. Each is read on its own, its counters flushed by the kernel in batches of each CPU's, and the slice's may fall
+      // meanwhile (a page the sandbox's gofer touches comes back): an ancestor's is held to the slice's, read just before and just
+      // after them all, give or take 4 MiB. Any other cgroup holding a page in zswap fails.
+      const sliceZswapped = async () => Number(/^zswapped (\d+)$/mu.exec(await onNode("", `cat ${slice}/memory.stat`))?.[1] ?? 0);
+      const SLACK = 4 * 1024 ** 2;
+      const only = async () => {
+        const before = await sliceZswapped();
+        const lines = await zswapped();
+        const after = await sliceZswapped();
         const held = new Map(lines.map((line) => [line.slice(0, line.lastIndexOf(" ")), Number(line.slice(line.lastIndexOf(" ") + 1))] as const));
-        const ofSlice = held.get(slice);
-        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && bytes === ofSlice)));
-        assert.deepEqual(others, [], `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")}`);
+        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && bytes >= after - SLACK && bytes <= before + SLACK)));
+        assert.deepEqual(others, [], `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")} (the slice's ${before}, then ${after})`);
       };
-      only(await zswapped());
+      await only();
       assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
       // Pressure: the host's own memory taken down to 512 MiB above kubelet's soft eviction threshold, held 15 s, off swap.
       const available = Number(/^MemAvailable:\s+(\d+) kB$/mu.exec(await onNode("", "cat /proc/meminfo"))?.[1] ?? 0) * 1024;
@@ -3605,7 +3612,7 @@ b = bytearray(${take})
 for i in range(0, len(b), 4096): b[i] = 1
 import time; time.sleep(15)
 "`);
-      only(await zswapped());
+      await only();
       assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
       // Its next turn: thawed, its pages back as it reads them, whole; its cgroups closed to swap again.
       const summed = await repl.sum(session, filled.sessionId);
