@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -53,7 +53,7 @@ interface Mount {
  * node has fusectl's mount; where `termed`, the script is sent TERM as it makes the node's mount
  * point, before its juicefs starts. `serveWaitSeconds` is how long its juicefs has to serve.
  */
-function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = false, unreadable = false, hung = false, slow = false, held = false, foreign = false, takes = false, fusectl = false, termed = false, serveWaitSeconds = 180, env: given = {} as Record<string, string> } = {}): Mount & { readonly takeOver: () => void; readonly aborted: () => string } {
+function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = false, unreadable = false, hung = false, slow = false, held = false, foreign = false, takes = false, fusectl = false, termed = false, oldLog = false, serveWaitSeconds = 180, env: given = {} as Record<string, string> } = {}): Mount & { readonly takeOver: () => void; readonly aborted: () => string } {
   const directory = mkdtempSync(join(tmpdir(), "alasio-workspace-mount-"));
   const root = join(directory, "workspaces");
   const mountinfo = join(directory, "mountinfo");
@@ -129,6 +129,13 @@ function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = f
   for (const file of [image, inNode, resolve]) chmodSync(file, 0o755);
   const paths: MountPaths = { run: join(directory, "run"), bin: join(directory, "bin"), state: join(directory, "state"), cache: join(directory, "cache"), juicefs: unreadable ? join(directory, "unread-juicefs") : image, mountinfo, inNode, resolve: `${resolve} hosts`, fuseConnections: fuse };
   mkdirSync(paths.run);
+  // A log of an earlier pod's, kept on the node past what it keeps.
+  if (oldLog) {
+    mkdirSync(join(paths.state, "logs"), { recursive: true });
+    writeFileSync(join(paths.state, "logs", "20261101T000000Z-gone.log"), "old\n");
+    const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    utimesSync(join(paths.state, "logs", "20261101T000000Z-gone.log"), old, old);
+  }
   const env = { ...process.env, META_URL: "redis://:a%40secret@alasio-valkey.alasio.svc.cluster.local:6379/1", BUCKET: "http://alasio-seaweedfs.alasio.svc.cluster.local:8333/workspaces", ...given };
   // A group of its own, so whatever it started is ended with it.
   const child = spawn("sh", ["-c", workspaceMountScript(root, 1024, paths, serveWaitSeconds)], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
@@ -181,6 +188,15 @@ test("a mount that serves runs its image's juicefs, copied to the node under its
   serving.child.kill("SIGTERM");
   assert.notEqual(await serving.ended, 0);
   assert.equal(existsSync(join(serving.paths.run, "handed-over")), false);
+});
+
+test("a mount's juicefs log is kept on the node too, in a file of its pod's that outlives it, and logs kept past their days are removed as a mount starts", async (t) => {
+  const kept = mount(t, "serves", { oldLog: true, env: { HOSTNAME: "alasio-workspace-mount-abcde" } });
+  await until(() => kept.out().includes("mounted"));
+  const logs = join(kept.paths.state, "logs");
+  await until(() => readdirSync(logs).some((name) => name.endsWith("-alasio-workspace-mount-abcde.log") && readFileSync(join(logs, name), "utf8").includes("mounted")));
+  assert.deepEqual(readdirSync(logs).filter((name) => name.includes("gone")), []);
+  assert.match(readdirSync(logs)[0] ?? "", /^\d{8}T\d{6}Z-alasio-workspace-mount-abcde\.log$/u);
 });
 
 test("a mount whose juicefs runs is not ready while the node's table holds the mount of the pod it replaces, before its juicefs says it serves the mount point itself, as that pod is deleted, its mount with it, once it is", async (t) => {

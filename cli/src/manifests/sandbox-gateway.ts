@@ -672,6 +672,9 @@ export interface MountPaths {
  */
 export const MOUNT_SERVE_WAIT_SECONDS = 180;
 
+/** How long the node keeps a workspace mount's pod's log of its juicefs, in days (workspaceMountScript). */
+export const MOUNT_LOGS_KEPT_DAYS = 14;
+
 export const MOUNT_PATHS: MountPaths = {
   run: MOUNT_RUN,
   bin: JUICEFS_BIN,
@@ -771,6 +774,11 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     `rm -f "$run/handed-over" "$run/expired"`,
     // Made, empty, before the mount starts or the log is followed, which would not find it yet.
     `: > "$run/juicefs.log"`,
+    // And kept on the node too, a file of this pod's, which outlives it, as what its juicefs said (a mount process its
+    // supervisor started again among it) is what tells after why a workspace's open files went bad: those older than
+    // MOUNT_LOGS_KEPT_DAYS removed.
+    `mkdir -p ${state}/logs && find ${state}/logs -name '*.log' -mtime +${MOUNT_LOGS_KEPT_DAYS} -delete 2>/dev/null || true`,
+    `node_log="${state}/logs/$(date -u +%Y%m%dT%H%M%SZ)-\${HOSTNAME:-mount}.log"`,
     // Named by its digest, read whole: a read that fails, as one of a layer lazily pulled may, stops
     // the mount, which kubelet starts again, rather than run a juicefs of no digest, which is none.
     `digest=$(sha256sum ${juicefs}) || { echo "could not read ${juicefs}, so the mount is not started" >&2; exit 1; }`,
@@ -803,6 +811,8 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     `echo "$pid" > "$run/juicefs.pid"`,
     `tail -n +1 -f "$run/juicefs.log" &`,
     "tailer=$!",
+    `tail -n +1 -f "$run/juicefs.log" >> "$node_log" &`,
+    "keeper=$!",
     // Ended where it serves nothing within its wait, its watcher's end awaited then (expired):
     // what each of its goroutines waits on said, into its log, as Go says it on QUIT, of it and
     // of each process it runs, while their main threads run still, as a KILLed process one of
@@ -828,7 +838,7 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     `while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done`,
     "sleep 1",
     `if [ -e "$run/expired" ]; then wait "$watcher"; fi`,
-    `kill "$tailer" "$watcher" 2>/dev/null`,
+    `kill "$tailer" "$keeper" "$watcher" 2>/dev/null`,
     `if grep -qF '${HANDED_OVER}' "$run/juicefs.log"; then`,
     `  touch "$run/handed-over"`,
     "  echo 'the mount is handed over to the pod that replaces this one, which is idle until it is deleted'",
