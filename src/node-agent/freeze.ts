@@ -54,7 +54,7 @@ import type { ContainerdError, ContainerdTasks } from "./containerd.ts";
 import type { HostCommands } from "./host.ts";
 import { podCgroup } from "./memory.ts";
 import { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
-import { blockDevice, RECLAIM_CHUNK_BYTES, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
+import { blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_SHORT_CHUNKS, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -324,6 +324,8 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
     readonly chunkBytes?: number;
     /** The major:minor of a block device of the node's, as ./reclaim.ts blockDevice reads it unless given. */
     readonly deviceOf?: (path: string) => Promise<string | null>;
+    /** Asks the kernel to take `bytes` of the cgroup whose memory.reclaim is at `path`: written there unless given. */
+    readonly reclaimOf?: (path: string, bytes: number) => Promise<void>;
   } | undefined;
 }): Freezes => {
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; holding: number }>();
@@ -637,7 +639,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
   const reclaim = ({ namespace, pod }: FreezeRequest): Effect.Effect<ReclaimOutcome, NotReclaimable> =>
     Effect.gen(function*() {
       if (!reclaims?.enabled) return yield* refuse(namespace, pod, "this node agent reclaims none (sessions.reclaim is off)");
-      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, deviceOf = blockDevice } = reclaims;
+      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, deviceOf = blockDevice, reclaimOf = (path, bytes) => writeFile(path, String(bytes)) } = reclaims;
       const key = `${namespace}/${pod}`;
       const cgroups = join(nodeRoot, "sys", "fs", "cgroup");
       // Read and opened under its lock, its record written before anything is opened.
@@ -673,10 +675,13 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         }
         return { units, requestedBytes, slice };
       }));
-      // What it holds asked of the kernel a chunk at a time, its lock let go between, as a thaw may come; stopped short where the
-      // kernel takes less than a chunk, as it does of pages zswap cannot hold (incompressible, or its pool full), or where it was thawed.
+      // What it holds asked of the kernel a chunk at a time, its lock let go between, as a thaw may come. A chunk the kernel takes
+      // less of (EAGAIN), as it does where the pages it looked at are ones zswap cannot hold (incompressible, or its pool full),
+      // leaves the rest to the next, which looks further; stopped where RECLAIM_SHORT_CHUNKS in a row came short, where the write
+      // failed otherwise, or where it was thawed. Never more asked than its memory as it was opened, in all.
       let asked = 0;
       let short: string | null = null;
+      let shortInARow = 0;
       let preempted = false;
       while (asked < opened.requestedBytes) {
         // A thaw waiting for its lock comes first: the reclaim ends here, the thaw closing what it opened.
@@ -687,17 +692,25 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         const went = yield* locked(key, Effect.gen(function*() {
           if ((yield* Effect.promise(() => recordedOf(dir, namespace, pod)))?.reclaim?.state !== "reclaiming") return "thawed";
           const chunk = Math.min(chunkBytes, opened.requestedBytes - asked);
-          return yield* Effect.promise(() => writeFile(join(cgroups, opened.slice, "memory.reclaim"), String(chunk)).then(() => "taken", (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))));
+          return yield* Effect.promise(() =>
+            reclaimOf(join(cgroups, opened.slice, "memory.reclaim"), chunk).then(
+              () => ({ taken: true }) as const,
+              (cause: unknown) => ({ taken: false, again: (cause as NodeJS.ErrnoException | null)?.code === "EAGAIN", said: cause instanceof Error ? cause.message : String(cause) }) as const,
+            )
+          );
         }));
         if (went === "thawed") {
           preempted = true;
           break;
         }
-        if (went !== "taken") {
-          short = went;
-          break;
-        }
         asked += chunkBytes;
+        if (went.taken) {
+          shortInARow = 0;
+          continue;
+        }
+        short = went.said;
+        shortInARow += 1;
+        if (!went.again || shortInARow >= RECLAIM_SHORT_CHUNKS) break;
       }
       // What it came to, recorded, under its lock: a pod thawed meanwhile, its record gone, came to nothing more.
       const outcome = yield* locked(key, Effect.gen(function*() {

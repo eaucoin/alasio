@@ -23,6 +23,7 @@ import { envelopeOf, makeContainerdTasks, PAUSED_TOPIC, RESUMED_TOPIC } from "..
 import { deletionBeganAt, evicting, FREEZES, type FreezesCluster, frozenOf, makeFreezes, observeReclaims, openedUnits, RECLAIMS, reclaimedOf, RESUME_TRIES } from "../src/node-agent/freeze.ts";
 import type { HostCommands } from "../src/node-agent/host.ts";
 import { RUNSC_ROOT } from "../src/node-agent/names.ts";
+import { RECLAIM_SHORT_CHUNKS } from "../src/node-agent/reclaim.ts";
 import { makeRunsc } from "../src/node-agent/runsc.ts";
 import { serveNodeAgent } from "../src/node-agent/server.ts";
 import type { NodeAgent } from "../src/node-agent/agent.ts";
@@ -598,7 +599,7 @@ test("a reclaim is refused, nothing opened and its record as it was, where the a
   assert.deepEqual([...(await openedUnits(refused.dir))], []);
 });
 
-test("a reclaim the kernel takes less of than asked is partial; one thawed as it runs ends at once, its cgroups closed by the thaw", async () => {
+test("a reclaim the kernel takes less of than asked is partial, a chunk it takes less of leaving the rest to the next until three in a row do; one thawed as it runs ends at once, its cgroups closed by the thaw", async () => {
   const short = reclaimNode();
   // memory.reclaim refuses the write, as the kernel does where it cannot take the chunk.
   rmSync(join(short.root, short.slice, "memory.reclaim"));
@@ -607,6 +608,22 @@ test("a reclaim the kernel takes less of than asked is partial; one thawed as it
   await Effect.runPromise(node.freezes.freeze(asked));
   assert.equal((await Effect.runPromise(node.freezes.reclaim(asked))).outcome, "partial");
   assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
+
+  // A chunk the kernel takes less of (EAGAIN) leaves the rest to the next: every chunk of its 4 MiB asked, partial; where
+  // RECLAIM_SHORT_CHUNKS in a row come short, no more is asked.
+  const again = () => Object.assign(new Error("EAGAIN: resource temporarily unavailable, write"), { code: "EAGAIN" });
+  for (const [what, shortOf, asks, outcome] of [["one short", [0, 2], 4, "partial"], ["all short", [0, 1, 2, 3], RECLAIM_SHORT_CHUNKS, "partial"], ["none short", [], 4, "reclaimed"]] as const) {
+    const at = reclaimNode();
+    const chunks: number[] = [];
+    const reclaimOf = async (_path: string, bytes: number) => {
+      chunks.push(bytes);
+      if ((shortOf as readonly number[]).includes(chunks.length - 1)) throw again();
+    };
+    const each = await freezingNode({ reclaims: { ...at.reclaims, reclaimOf } });
+    await Effect.runPromise(each.freezes.freeze(asked));
+    assert.equal((await Effect.runPromise(each.freezes.reclaim(asked))).outcome, outcome, what);
+    assert.deepEqual(chunks, Array.from({ length: asks }, () => 1024 ** 2), what);
+  }
 
   const long = reclaimNode({ bytes: 4 * 1024 ** 3 });
   const thawing = await freezingNode({ reclaims: { ...long.reclaims, chunkBytes: 4096 } });

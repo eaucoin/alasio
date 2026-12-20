@@ -15,6 +15,9 @@ export const SWAP_NAME = "alasio-swap";
 /** How much a reclaim asks the kernel to take of a sandbox at a time, its pod's lock let go between, so a thaw waits for one at most. */
 export const RECLAIM_CHUNK_BYTES = 64 * 1024 ** 2;
 
+/** How many chunks in a row the kernel may take less of (EAGAIN) before a reclaim stops, partial. */
+export const RECLAIM_SHORT_CHUNKS = 3;
+
 /** A file's text, trimmed, or null. */
 const text = (path: string): Promise<string | null> => readFile(path, "utf8").then((read) => read.trim(), () => null);
 
