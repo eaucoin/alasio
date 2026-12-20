@@ -167,7 +167,7 @@ export const holdOf = ({ bytes, floorMs, releasedWaitMs, pressure, wastedShare, 
   return { holdMs: Math.max(floorMs, breakEvenMs), breakEvenMs, rent, buy };
 };
 
-/** How fast a reclaimed session's pages come back from zswap as its thawed sandbox touches them: 0.58 GB/s, as measured on the box's kernel (E8). */
+/** How fast a reclaimed session's pages come back from zswap as its thawed sandbox touches them: 0.58 GB/s, as measured on a 6.12 kernel. */
 export const ZSWAP_FAULT_BYTES_PER_MS = 0.58e9 / 1000;
 /** What a sandbox's memory takes compressed in zswap, its pages' size over it, taken as so before its reclaim says: lz4's, conservatively. */
 export const EXPECTED_RATIO = 2;
