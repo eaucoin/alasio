@@ -3478,12 +3478,20 @@ if (inShard("tiers")) {
     };
     /** The dm device of alasio's swap, dm-N, as sysfs names it; null where it is not mapped. */
     const dmName = async () => (await onNode("", "for d in /sys/block/dm-*; do [ \"$(cat $d/dm/name 2>/dev/null)\" = alasio-swap ] && basename $d; done; true")).trim() || null;
-    /** What alasio's swap wrote, in sectors, and what the kernel swapped out to any device, in pages: both 0 where nothing reached a device. */
-    const written = async () => {
+    /** What alasio's swap has written since it was mapped, in sectors, and what the kernel has swapped out to any device since it booted, in pages. */
+    const counters = async () => {
       const dm = await dmName();
       const sectors = dm === null ? 0 : Number((await onNode("", `cat /sys/block/${dm}/stat`)).trim().split(/\s+/u)[6]);
       const pswpout = Number(/^pswpout (\d+)$/mu.exec(await onNode("", "cat /proc/vmstat"))?.[1] ?? -1);
       return { sectors, pswpout };
+    };
+    /** The counters as alasio's swap was turned on: mkswap's header page written, and whatever the runner swapped before. */
+    let turnedOn: { readonly sectors: number; readonly pswpout: number } | null = null;
+    /** What alasio's swap wrote, and what the kernel swapped out, since it was turned on: both 0 where nothing reached a device. */
+    const written = async () => {
+      const now = await counters();
+      turnedOn ??= now;
+      return { sectors: now.sectors - turnedOn.sectors, pswpout: now.pswpout - turnedOn.pswpout };
     };
     /** Each cgroup under kubepods.slice that holds anything in zswap, by its path, and how much. */
     const zswapped = async () =>
@@ -3519,6 +3527,9 @@ if (inShard("tiers")) {
       assert.equal(swaps.length, 1, state);
       const dm = await dmName();
       assert.ok(dm, "alasio-swap is not mapped");
+      // Of the device, mkswap's header page alone written yet, a page of 8 sectors: the counts every later step is held to.
+      turnedOn = await counters();
+      assert.ok(turnedOn.sectors <= 8, `alasio's swap was written ${turnedOn.sectors} sectors as it was turned on, more than mkswap's header page`);
       assert.equal((await onNode("", `stat -L -c '%t:%T' ${swaps[0]}`)).trim(), (await onNode("", `printf '%x:%x' $(cat /sys/block/${dm}/dev | tr ':' ' ')`)).trim());
       assert.ok(state.includes("alasio-swap"), state);
       assert.match(state, /\nzswap\nY\nlz4\n?$/u);
@@ -3544,6 +3555,7 @@ if (inShard("tiers")) {
 
     test("a frozen session's sandbox reclaimed by its node's agent moves its memory into zswap alone: nothing written to the device nor swapped out, no other cgroup's memory in zswap, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn faults it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
       if (unable) return t.skip(unable);
+      turnedOn ??= await counters();
       session = await newSession("none");
       // Pages that compress, as a session's mostly do: zswap refuses a page that does not, which stays in memory.
       filled = await repl.fill(session, 256, "compressible");
