@@ -2,8 +2,11 @@
  * alasio's pods kept off swap, as the node agent keeps them: each pod's cgroup and each of its
  * containers' (a gVisor sandbox's pod sandbox scope among them, which its session's memory is
  * charged to), their memory.swap.max at 0, and their memory.zswap.writeback at 0 where the kernel
- * has one, so that what a pod holds is never written to a swap device the node may have, nor
- * compressed into zswap's pool on its way there. The pods of alasio's namespaces alone, as the
+ * has one, so that what a pod holds is not written to a swap device the node may have, nor
+ * compressed into zswap's pool on its way there, from the agent's first sight of the pod on, for
+ * as long as the agent runs: the window before that first sight is said below, and a pod made
+ * while the node's agent is not running (as its DaemonSet rolls, or after it ended) has no limit
+ * until the agent runs again and sweeps. The pods of alasio's namespaces alone, as the
  * installation names them (its own, the platform's and main's harnesses'; its sessions'; its
  * folders'), and every branch environment's (BRANCH_PREFIX): its sessions', harnesses' and
  * folders', and its platform's, which hold its secrets, none of which needs swap, and which the
