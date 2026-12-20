@@ -1906,7 +1906,8 @@ const repl = {
   set: (volumeId: string, value: string) => inAlasio<ReplSet>("./session-repl.ts", "set", volumeId, value),
   hold: (volumeId: string, path: string) => inAlasio<ReplSet>("./session-repl.ts", "hold", volumeId, path),
   read: (volumeId: string, sessionId: string) => inAlasio<ReplSeen>("./session-repl.ts", "read", volumeId, sessionId),
-  fill: (volumeId: string, mebibytes: number) => inAlasio<ReplFilled>("./session-repl.ts", "fill", volumeId, String(mebibytes)),
+  fill: (volumeId: string, mebibytes: number, bytes: "random" | "compressible" = "random") =>
+    inAlasio<ReplFilled>("./session-repl.ts", "fill", volumeId, String(mebibytes), bytes),
   sum: (volumeId: string, sessionId: string) => inAlasio<ReplSummed>("./session-repl.ts", "sum", volumeId, sessionId),
 };
 
@@ -3507,7 +3508,7 @@ if (inShard("tiers")) {
       assert.ok(dm, "alasio-swap is not mapped");
       assert.equal((await onNode("", `stat -L -c '%t:%T' ${swaps[0]}`)).trim(), (await onNode("", `printf '%x:%x' $(cat /sys/block/${dm}/dev | tr ':' ' ')`)).trim());
       assert.ok(state.includes("alasio-swap"), state);
-      assert.match(state, /\nzswap\nY\nlz4$/u);
+      assert.match(state, /\nzswap\nY\nlz4\n?$/u);
       const loops = (await onNode("", `ls /sys/block/${dm}/slaves`)).trim().split("\n");
       for (const loop of loops) assert.equal((await onNode("", `cat /sys/block/${loop}/loop/dio`)).trim(), "1", loop);
       // The key in the kernel's table alone: dmsetup without --showkeys shows none.
@@ -3528,7 +3529,8 @@ if (inShard("tiers")) {
     test("a frozen session's sandbox reclaimed by its node's agent moves its memory into zswap alone: nothing written to the device nor swapped out, no other cgroup's memory in zswap, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn faults it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
       if (unable) return t.skip(unable);
       session = await newSession("none");
-      filled = await repl.fill(session, 256);
+      // Pages that compress, as a session's mostly do: zswap refuses a page that does not, which stays in memory.
+      filled = await repl.fill(session, 256, "compressible");
       const key = sessionKey(session);
       const pod = await sessionPod(session);
       const [name, node, uid] = [pod.metadata?.name ?? "", pod.spec?.nodeName ?? "", (pod.metadata?.uid ?? "").replaceAll("-", "_")];

@@ -11,8 +11,9 @@
  * - `read <volumeId> <sessionId>`: takes the session over, as a client that reconnected
  *   does, and reads both back in an exec; prints what it held, and what bayma told the
  *   exec of how the session came back.
- * - `fill <volumeId> <mebibytes>`: a new Bun session holding that many random bytes live,
- *   which no checkpoint of bayma's keeps; prints its id and their SHA-256.
+ * - `fill <volumeId> <mebibytes> [random|compressible]`: a new Bun session holding that many
+ *   bytes live, random or pages that compress (random by default), which no checkpoint of
+ *   bayma's keeps; prints its id and their SHA-256.
  * - `sum <volumeId> <sessionId>`: takes the session over and prints the SHA-256 of the bytes
  *   it holds live, null where it holds none, and bayma's notice to the exec.
  *
@@ -58,9 +59,11 @@ export interface ReplSeen {
   readonly notice: string | null;
 }
 
-const [verb, volumeId, argument] = process.argv.slice(2);
-if (!volumeId || !argument || !["set", "hold", "read", "fill", "sum"].includes(verb ?? "")) {
-  throw new Error("usage: session-repl.ts set <volumeId> <value> | hold <volumeId> <path> | read <volumeId> <sessionId> | fill <volumeId> <mebibytes> | sum <volumeId> <sessionId>");
+const [verb, volumeId, argument, bytes = "random"] = process.argv.slice(2);
+if (!volumeId || !argument || !["set", "hold", "read", "fill", "sum"].includes(verb ?? "") || !["random", "compressible"].includes(bytes)) {
+  throw new Error(
+    "usage: session-repl.ts set <volumeId> <value> | hold <volumeId> <path> | read <volumeId> <sessionId> | fill <volumeId> <mebibytes> [random|compressible] | sum <volumeId> <sessionId>",
+  );
 }
 
 /** The SHA-256 of the bytes the REPL holds live, as an exec prints it. */
@@ -118,8 +121,13 @@ try {
     console.log(JSON.stringify(held));
   } else if (verb === "fill") {
     const { session } = await call<BaymaSessionCreated>(client, "session.create", { runtime: "bun", title: "e2e", cwd: "/workspace" });
-    // Random, so that no page of it is one of zeros, which a save could skip.
-    const { stdout } = await exec(client, session.session_id, `globalThis.filled = require("node:crypto").randomFillSync(Buffer.allocUnsafe(${Number(argument)} * 1024 * 1024)); ${SUM}`);
+    // Random, so that no page of it is one of zeros, which a save could skip; where compressible, each page's first KiB random
+    // and repeated through the page, so that no page is one of zeros nor like another, and each compresses to about a quarter.
+    const fill =
+      bytes === "compressible"
+        ? `const b = Buffer.allocUnsafe(${Number(argument)} * 1024 * 1024); for (let o = 0; o < b.length; o += 4096) { require("node:crypto").randomFillSync(b, o, 1024); b.copyWithin(o + 1024, o, o + 1024); b.copyWithin(o + 2048, o, o + 2048); } globalThis.filled = b;`
+        : `globalThis.filled = require("node:crypto").randomFillSync(Buffer.allocUnsafe(${Number(argument)} * 1024 * 1024));`;
+    const { stdout } = await exec(client, session.session_id, `${fill} ${SUM}`);
     await release(client, session.session_id);
     const filled: ReplFilled = { sessionId: session.session_id, sha256: JSON.parse(stdout) };
     console.log(JSON.stringify(filled));
