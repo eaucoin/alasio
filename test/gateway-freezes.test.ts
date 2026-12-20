@@ -13,6 +13,7 @@ import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { Binder } from "../src/binder/binder.ts";
 import { activeAt, type BindingLease, FROZEN_BY_ANNOTATION, markPromoted, markTier, PROMOTED_ANNOTATION, readLease, RELEASING_ANNOTATION, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { type Freezes, makeFreezes } from "../src/binder/freezes.ts";
+import { makeUpstreams } from "../src/binder/upstreams.ts";
 import { freeLabels, keyHash, leaseName, NO_BIND_HEADER, type Pool } from "../src/binder/names.ts";
 import { LiveBindings } from "../src/binder/live.ts";
 import { serveBinder } from "../src/binder/server.ts";
@@ -270,6 +271,9 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
     patch: (...args: Parameters<typeof kube.patch>) =>
       Effect.suspend(() => (args[1] === "Lease" && leasePatches.held ? Effect.flatMap(Effect.promise(() => leasePatches.held as Promise<void>), () => kube.patch(...args)) : kube.patch(...args))),
   }))).pipe(Layer.provide(Layer.fresh(KubeClient.layer)));
+  // The front's connections kept to each pod (../src/binder/upstreams.ts), and when the gateway let them go.
+  const upstreams = makeUpstreams();
+  const dropped: { readonly pod: string; readonly asked: number }[] = [];
   const made = await Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
     const sessions = yield* makeSessions({
@@ -288,9 +292,14 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
       },
       mainNamespace: env.namespace,
       freeze,
+      // The front's connections kept to the pod let go before its pause, as the gateway lets them go: when, by what was asked of its agent then.
+      beforeSave: (namespace, pod) => {
+        dropped.push({ pod: `${namespace}/${pod}`, asked: asked.length });
+        upstreams.drop(namespace, pod);
+      },
     }, agentsOf(stand, asked, onFreeze ? () => onFreeze(request) : undefined, failures), binder).pipe(Scope.provide(scope));
     // The Leases' watch not caught up with the freeze: whatever route the front knew is held, as its watch would say.
-    const served = yield* serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: BINDING_KEY, podPort: stand.port, poolOf: (asked, options) => sessions.place(asked, options), routeHeld: live ? live.holds : () => Effect.succeed("held"), ...(live ? { boundOf: live.boundOf } : lagging ? { boundOf: () => Effect.succeed(lagged.said) } : {}), freezes, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope));
+    const served = yield* serveBinder({ port: 0, host: "127.0.0.1", callerKey: CALLER_KEY, bindingKey: BINDING_KEY, podPort: stand.port, poolOf: (asked, options) => sessions.place(asked, options), routeHeld: live ? live.holds : () => Effect.succeed("held"), ...(live ? { boundOf: live.boundOf } : lagging ? { boundOf: () => Effect.succeed(lagged.said) } : {}), freezes, upstreams, stopping: { callsMs: 1_000, lingerMs: 0 } }).pipe(Scope.provide(scope));
     return { sessions, port: served.port };
   }), Layer.provideMerge(Binder.layer({ waitMs: 5_000 }), observed)));
   port = made.port;
@@ -303,7 +312,7 @@ async function frontedSession({ settleMs = 50, onFreeze, failing = {}, watched =
   for (const deadline = Date.now() + 5_000; !asked.includes(`checkpoint node-a none-0 live`); await new Promise((resolve) => setTimeout(resolve, 20))) assert.ok(Date.now() < deadline, "it was not saved as it idled");
   await new Promise((resolve) => setTimeout(resolve, 50));
   asked.splice(0);
-  return { env, stand, asked, key, freezes, request, bind, holdLeasePatches, thawedAt, leases, token, sessions: made.sessions, live, reads };
+  return { env, stand, asked, key, freezes, request, bind, holdLeasePatches, thawedAt, leases, token, sessions: made.sessions, live, reads, dropped, upstreams };
 }
 
 /** How a request through the front was answered: its status, 0 where it was not within twice its bound, and how long it took. */
@@ -384,6 +393,21 @@ test("a request that comes once a session's pod is frozen, on the route the fron
   assert.equal(unbound.status, 409, unbound.error);
   assert.ok(unbound.tookMs < ANSWERED_WITHIN_MS, `the request that binds nothing took ${unbound.tookMs} ms`);
   assert.deepEqual([asked.length, stand.answered.length], [4, answeredBefore]);
+});
+
+test("the front's connections kept to a session's pod are let go before its pause, so none stays open across it, and its next request, after its thaw, is answered on a new one", { timeout: TEST_MS }, async () => {
+  const { asked, sessions, request, dropped, upstreams, env } = await frontedSession();
+  await Effect.runPromise(Fiber.join(sweeping(sessions)));
+  const paused = asked.findIndex((each) => each.startsWith("freeze "));
+  assert.ok(paused >= 0, asked.join("\n"));
+  // Let go just before its pause was asked, nothing else asked of its agent between; and before its idle save, as before any save.
+  assert.ok(dropped.some(({ pod, asked: at }) => pod === `${env.namespace}/none-0` && at === paused), JSON.stringify({ dropped, asked }));
+  const saved = asked.findIndex((each) => each.startsWith("checkpoint "));
+  assert.ok(saved < 0 || dropped.some(({ asked: at }) => at === saved), JSON.stringify({ dropped, asked }));
+  assert.equal(upstreams.size(), 0);
+  // Its next request thaws it, and is answered.
+  const answered = await request();
+  assert.equal(answered.status, 200, answered.error);
 });
 
 test("a bind through the front of a session running, its watches having heard of it, reads neither its Lease nor its pod, and is answered before its Lease's active stamp is written, which is written after", { timeout: TEST_MS }, async () => {

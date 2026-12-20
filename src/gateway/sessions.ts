@@ -223,6 +223,8 @@ export interface SessionsOptions {
   readonly standbyAfterMs?: number;
   /** How idle sessions are frozen rather than released, as the module says: none is unless given. */
   readonly freeze?: SessionsFreeze | undefined;
+  /** What lets go the connections the front keeps to a pod, before any save or freeze of it is asked (./snapshots.ts beforeSave): none unless given. */
+  readonly beforeSave?: ((namespace: string, pod: string) => void) | undefined;
   /**
    * The namespaces whose pods hold a node's room, which the gateway reads (./node-memory.ts): alasio's own, its harnesses' pools', and
    * each environment's sessions'. Its pools' alone unless given.
@@ -325,7 +327,7 @@ export interface Sessions {
 
 /** The gateway's sessions, as the module says, on the node agents, the binder, and the KubeClient, what they run in the background run while the scope lasts. */
 export const makeSessions = Effect.fnUntraced(function*(
-  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, statusPoll = STATUS_POLL, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs, freeze, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES, promotePriorityClass }: SessionsOptions,
+  { environments, pools: poolNames, releaseAfterMs, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, statusPoll = STATUS_POLL, telemetry, quotaBytes, snapshots: snapshotsConfig = null, mainNamespace = "", standbyAfterMs, freeze, roomNamespaces, otherPodsReserveBytes = OTHER_PODS_REQUEST_BYTES, promotePriorityClass, beforeSave }: SessionsOptions,
   agents: NodeAgents,
   binder: Binder["Service"],
 ): Effect.fn.Return<Sessions, never, KubeClient | Scope.Scope> {
@@ -338,6 +340,7 @@ export const makeSessions = Effect.fnUntraced(function*(
     ...(standbyAfterMs === undefined ? {} : { standbyAfterMs }),
     // Saved as they idle, where they are frozen, so a freeze waits for a save that holds them.
     idleSaveAfterMs: freeze ? freeze.idleSaveAfterMs ?? Math.max(0, releaseAfterMs - IDLE_SAVE_LEAD_MS) : undefined,
+    beforeSave,
   });
   const pools = Effect.map(environments.current, (current) => current.flatMap(({ namespace }) => (Object.values(poolNames) as string[]).map((name): Pool => ({ name, namespace }))));
   /** The namespaces whose pods hold a node's room, as the gateway reads them. */
@@ -510,6 +513,8 @@ export const makeSessions = Effect.fnUntraced(function*(
           if (settled && frozen(settled)) yield* read(markTier(settled, "T0"));
           return "running" as const;
         }
+        // The front's connections kept to it let go first, as none may stay open across its pause.
+        yield* Effect.sync(() => beforeSave?.(pool.namespace, name));
         // Of its Lease as it is now, frozen, alone: its agent refuses it where another replica's bind moved it meanwhile.
         const done = yield* Effect.result(agents.freeze(node, pool.namespace, name, { name: settled.metadata?.name ?? "", version: settled.metadata?.resourceVersion ?? "" }));
         if (done._tag === "Failure") {

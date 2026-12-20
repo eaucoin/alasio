@@ -35,6 +35,7 @@ import { makeFreezes } from "../binder/freezes.ts";
 import { environmentKey } from "../binder/names.ts";
 import { serveBinder } from "../binder/server.ts";
 import type { HeldTo } from "../binder/tokens.ts";
+import { makeUpstreams } from "../binder/upstreams.ts";
 import { Events } from "../events/events.ts";
 import { KubeClient } from "../kube/client.ts";
 import { makeLeader } from "../kube/leader.ts";
@@ -113,6 +114,9 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     const freezes = config.freeze ? makeFreezes() : undefined;
     // What the tier policy reads of each session, as alasio's hints and the promotes tell it (./tiers.ts), where sessions are frozen.
     const tierInputs = config.freeze ? makeTierInputs() : undefined;
+    // The connections the front keeps to each bound pod between the requests it passes there (../binder/upstreams.ts).
+    const upstreams = makeUpstreams();
+    yield* Effect.addFinalizer(() => Effect.sync(upstreams.close));
     const sessions = yield* makeSessions(
       {
         environments,
@@ -140,6 +144,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
         otherPodsReserveBytes: config.otherPodsReserveBytes,
         // A promote's restore's pod of a class one below a turn's.
         ...(config.promotePriorityClass ? { promotePriorityClass: config.promotePriorityClass } : {}),
+        // The front's connections kept to a pod let go before any save or freeze of it.
+        beforeSave: upstreams.drop,
       },
       agents,
       binder,
@@ -281,6 +287,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       routeHeld: live.holds,
       boundOf: live.boundOf,
       freezes,
+      upstreams,
       // A workspace's token held to its conversation's harness's binding, as alasio gives one.
       grants: (key: string, held: HeldTo) => heldToHarness(key, held.key),
       // What a harness's bound host tells, told its environment's alasio as the gateway's, the host holding no principal of the log.

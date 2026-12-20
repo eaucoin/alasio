@@ -484,10 +484,16 @@ export interface GatewaySnapshotsOptions {
   readonly standbyAfterMs?: number;
   /** How long a bound pod's bayma is idle before it is saved, as the module says: none is unless given. */
   readonly idleSaveAfterMs?: number | undefined;
+  /**
+   * What lets go the connections the front keeps to the pod `pod` of `namespace` (../binder/upstreams.ts), run before any
+   * save of it is asked, a release's, a drain's or a live one's, as bayma ends its idle connections as it is saved: none
+   * unless given.
+   */
+  readonly beforeSave?: ((namespace: string, pod: string) => void) | undefined;
 }
 
 /** The gateway's snapshots, as the module says, on its node agents and the KubeClient, what they run in the background run while the scope lasts. */
-export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapshots, mainNamespace, port, standbyAfterMs, idleSaveAfterMs }: GatewaySnapshotsOptions): Effect.fn.Return<GatewaySnapshots, never, KubeClient | Scope.Scope> {
+export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapshots, mainNamespace, port, standbyAfterMs, idleSaveAfterMs, beforeSave = () => {} }: GatewaySnapshotsOptions): Effect.fn.Return<GatewaySnapshots, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
   const scope = yield* Effect.scope;
   /** The standby pods main's restores claim, where its sessions are snapshotted (./standbys.ts). */
@@ -541,6 +547,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         yield* Effect.logWarning(`${pool.namespace}/${workspace} is not snapshotted: its pod runs no bayma under gVisor`);
         return { outcome: "kept" } as const;
       }
+      yield* Effect.sync(() => beforeSave(pool.namespace, name));
       const taken = yield* agents.checkpoint(node, { ...ref(pool, workspace), namespace: pool.namespace, pod: name, containerId, hook, podTemplate: { ...templateOfPod(pod) }, ...(ending ? { ending } : {}), ...(stateDir ? { stateDir } : {}) }).pipe(Effect.result);
       if (taken._tag === "Success") {
         const { snapshot, release, bytes, pauseMs, uploadMs } = taken.success;
@@ -1312,6 +1319,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       const node = pod.spec?.nodeName;
       if (!node || !containerId || pod.spec?.runtimeClassName === undefined || !hook || !stateDir) return null;
       const name = pod.metadata?.name ?? "";
+      yield* Effect.sync(() => beforeSave(pool.namespace, name));
       const taken = yield* agents.checkpoint(node, { ...ref(pool, workspace), namespace: pool.namespace, pod: name, containerId, hook, podTemplate: { ...templateOfPod(pod) }, live: { stateDir, yieldForMs } }).pipe(Effect.result);
       if (taken._tag === "Failure" && unsaveable(taken.failure)) {
         yield* counted("unsaveable");

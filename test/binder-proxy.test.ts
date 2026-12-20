@@ -51,7 +51,8 @@ test("a request reaches the pod as it was sent, with the binding's token for the
     assert.equal(request?.headers.authorization, "Bearer binding-token");
     assert.equal(request?.headers["proxy-authorization"], undefined);
     assert.equal(request?.headers["mcp-session-id"], "session");
-    assert.deepEqual(proxying.came, [{ reached: true, status: 201 }]);
+    // On a connection of its own, as no agent keeping one was given.
+    assert.deepEqual(proxying.came, [{ reached: true, status: 201, reused: false }]);
   } finally {
     proxying.close();
     pod.server.close();

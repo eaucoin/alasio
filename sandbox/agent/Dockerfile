@@ -4,7 +4,7 @@
 # workspace attached at /attach/ws once it is bound, by the node agent of its node
 # (src/node-agent/workspaces.ts): /workspace and /home/agent are links to the workspace's
 # own, and its bayma starts once its binding's token is beside it (start.sh).
-ARG BAYMA_IMAGE=ghcr.io/eaucoin/bayma:0.15.14@sha256:e8986318b5e61ec32df6b51135f680e42a5efcf67420c4afbc868008c183cdf3
+ARG BAYMA_IMAGE=ghcr.io/eaucoin/bayma:0.15.15@sha256:12d6de6c8401a4f0627440dc904c1e2c7ad753000085d3468ffa8b5d64329674
 FROM ${BAYMA_IMAGE}
 LABEL org.opencontainers.image.source=https://github.com/eaucoin/alasio \
       org.opencontainers.image.description="alasio's session sandboxes: bayma, run as the unprivileged agent"

@@ -7,7 +7,7 @@
  * (NOT_PASSED_HEADER), is no pod's to say of its answer. A caller that goes away ends the
  * request to the pod, and a pod that goes away ends the caller's.
  */
-import { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, request, type ServerResponse } from "node:http";
+import { type Agent, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, request, type ServerResponse } from "node:http";
 
 import { NOT_PASSED_HEADER } from "./names.ts";
 
@@ -21,11 +21,18 @@ export interface Route {
 /**
  * What a proxied request came to: answered by the pod (its status), or not reached (why), and
  * whether its connection to the pod was made first (`connected`), as one reused is, so the pod
- * may have had some of it, or none, so it had nothing of it; and the error's code.
+ * may have had some of it, or none, so it had nothing of it; and the error's code. Whether it
+ * went on a connection kept from a request before (`reused`); and, of one not reached, whether
+ * that connection was gone before any byte of it went out (`stale`), as one its server let go of
+ * as the front took it is, so its server had none of it, which may be passed again on a
+ * connection of its own: never once a byte of it went out, as its server may have run it.
  */
 export type Proxied =
-  | { readonly reached: true; readonly status: number }
-  | { readonly reached: false; readonly error: string; readonly connected: boolean; readonly code: string | undefined };
+  | { readonly reached: true; readonly status: number; readonly reused?: boolean }
+  | { readonly reached: false; readonly error: string; readonly connected: boolean; readonly code: string | undefined; readonly reused?: boolean; readonly stale?: boolean };
+
+/** The errors of a connection gone as a request was to go out on it: reset, or its write refused. */
+const ENDED = new Set(["ECONNRESET", "EPIPE"]);
 
 // Hop-by-hop headers (RFC 9110 7.6.1), each connection's own, and the caller's credentials.
 const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "authorization"]);
@@ -46,7 +53,7 @@ export const eventStream = (answer: IncomingMessage): boolean => /^text\/event-s
  * is answered: the caller decides what to answer (as binding the key anew), from what it came
  * to.
  */
-export function proxy(incoming: IncomingMessage, outgoing: ServerResponse, route: Route, body?: Uint8Array, headed?: (answer: IncomingMessage) => void): Promise<Proxied> {
+export function proxy(incoming: IncomingMessage, outgoing: ServerResponse, route: Route, body?: Uint8Array, headed?: (answer: IncomingMessage) => void, agent?: Agent | false): Promise<Proxied> {
   return new Promise((resolve) => {
     const upstream = request({
       host: route.address,
@@ -54,13 +61,24 @@ export function proxy(incoming: IncomingMessage, outgoing: ServerResponse, route
       method: incoming.method,
       path: incoming.url,
       headers: { ...endToEnd(incoming.headers), authorization: `Bearer ${route.token}`, "x-forwarded-for": incoming.socket.remoteAddress ?? "" },
+      ...(agent === undefined ? {} : { agent }),
     });
     let answered = false;
     // Whether its connection was made: at once, where it reuses one, as Node's agent keeps them.
     let connected = false;
+    // Whether it reuses a connection kept, and whether that connection's server ended it before any byte of an answer came.
+    let reused = false;
+    let unwritten: () => boolean = () => false;
     upstream.on("socket", (socket) => {
-      if (!socket.connecting) connected = true;
-      else socket.once("connect", () => void (connected = true));
+      // Each write sent at once, never held for an ACK (Nagle's algorithm), as a request's head and its small bodies would be.
+      socket.setNoDelay(true);
+      if (!socket.connecting) {
+        connected = true;
+        reused = true;
+        // Whether no byte of this request went out on it: as many written on it as when it was taken.
+        const written = socket.bytesWritten;
+        unwritten = () => socket.bytesWritten === written;
+      } else socket.once("connect", () => void (connected = true));
     });
     upstream.on("response", (response) => {
       answered = true;
@@ -70,17 +88,20 @@ export function proxy(incoming: IncomingMessage, outgoing: ServerResponse, route
       outgoing.flushHeaders();
       response.pipe(outgoing);
       response.on("error", () => outgoing.destroy());
-      response.on("end", () => resolve({ reached: true, status: response.statusCode ?? 502 }));
+      response.on("end", () => resolve({ reached: true, status: response.statusCode ?? 502, reused }));
       // The pod gone mid-answer: the caller's request ends with it.
       response.on("aborted", () => {
         outgoing.destroy();
-        resolve({ reached: true, status: response.statusCode ?? 502 });
+        resolve({ reached: true, status: response.statusCode ?? 502, reused });
       });
       headed?.(response);
     });
     upstream.on("error", (error) => {
       if (answered) outgoing.destroy();
-      else resolve({ reached: false, error: error.message, connected, code: (error as NodeJS.ErrnoException).code });
+      else {
+        const code = (error as NodeJS.ErrnoException).code;
+        resolve({ reached: false, error: error.message, connected, code, reused, stale: reused && unwritten() && ENDED.has(code ?? "") });
+      }
     });
     // The caller gone: so is its request to the pod.
     outgoing.on("close", () => {

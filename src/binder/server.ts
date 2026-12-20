@@ -111,6 +111,7 @@ import { type BindingLease, boundIn, counts, frozen, touchLease } from "./bindin
 import type { Freezes } from "./freezes.ts";
 import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, RELEASE_HOLD_MS, STOP_GRACE_SECONDS } from "./names.ts";
 import { eventStream, type Proxied, proxy, type Route } from "./proxy.ts";
+import type { Upstreams } from "./upstreams.ts";
 import type { Held } from "./live.ts";
 import { bindingToken, type HeldTo, mintToken, type TokenClaims, verifyToken } from "./tokens.ts";
 
@@ -295,6 +296,12 @@ export interface BinderServerOptions {
    */
   readonly freezes?: Freezes | undefined;
   /**
+   * The connections kept to each bound pod between the requests passed there (./upstreams.ts), each request's body read
+   * whole first where it may be, so one sent on a connection its server had let go of is passed again once on a new one;
+   * none kept, each request on a connection of its own, unless given.
+   */
+  readonly upstreams?: Upstreams | undefined;
+  /**
    * Whether a caller's token of `key` may be held to the binding `held` in place of a time it
    * stops (TokenClaims.held), as a harness bound elsewhere is given its workspace's; none may
    * where none is given, nor where the bindings are not watched (`routeHeld`).
@@ -347,7 +354,7 @@ async function bodyOf(incoming: IncomingMessage, limit: number): Promise<Uint8Ar
 }
 
 /** A route the front keeps of a binding: its pod's, and the binding's pool and Lease's uid. */
-type Routed = Route & { readonly pool: Pool; readonly binding: string };
+type Routed = Route & { readonly pool: Pool; readonly binding: string; readonly pod: string };
 
 /** Whether `incoming` has no body, or one of a stated length within `limit`: one the front may read whole, to pass again. */
 const replayable = (incoming: IncomingMessage, limit: number): boolean => {
@@ -362,7 +369,7 @@ const Flights = Schema.Struct({ flights: Schema.Number });
 const decodeFlights = Schema.decodeUnknownOption(Flights);
 
 /** Serves the front on `port` until the scope closes, as the module says. */
-export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, boundOf, freezes, grants, relay, relayed = () => Effect.void, promote, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
+export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, boundOf, freezes, upstreams, grants, relay, relayed = () => Effect.void, promote, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
   const binder = yield* Binder;
   const kube = yield* KubeClient;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -442,7 +449,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           Effect.tap(() => settled?.(null) ?? Effect.void),
         );
         if (!bound) return null;
-        const route = { address: bound.address, port: port ?? podPort, token: bindingToken(bindingKey, { key, binding: bound.binding, namespace: pool.namespace }), pool, binding: bound.binding };
+        const route = { address: bound.address, port: port ?? podPort, token: bindingToken(bindingKey, { key, binding: bound.binding, namespace: pool.namespace }), pool, binding: bound.binding, pod: bound.pod };
         routes.set(slot(pool, key), route);
         // Bound now, as a bind of it is through: idle from now at the earliest, and running, as a bind serves no binding frozen.
         if (!unbound) yield* Effect.andThen(active(key, pool, bound.binding, { bound: true, stamping: bound.marking === true }), freezes?.ran(pool, key) ?? Effect.void);
@@ -607,7 +614,14 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         incoming.resume();
         const released = yield* poolOf(key, claims.options ?? {}).pipe(
           // Its requests under way through any replica let end first; then its route forgotten, as its binding is released.
-          Effect.tap(({ pool }) => Effect.andThen(quiet(pool, key).pipe(withAlasioSpan("alasio.front.quiet", { attributes: keyAttributes(key) })), Effect.sync(() => routes.delete(slot(pool, key))))),
+          Effect.tap(({ pool }) =>
+            Effect.andThen(quiet(pool, key).pipe(withAlasioSpan("alasio.front.quiet", { attributes: keyAttributes(key) })), Effect.sync(() => {
+              const known = routes.get(slot(pool, key));
+              // Its connections kept let go with its route, as its pod is saved and ended.
+              if (known) upstreams?.drop(pool.namespace, known.pod);
+              routes.delete(slot(pool, key));
+            }))
+          ),
           // A bind's stamp under way in the background let land first.
           Effect.tap(({ pool }) => Effect.suspend(() => {
             const stamp = stamps.get(slot(pool, key));
@@ -663,8 +677,23 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       let { route } = routed.success;
       if (movedFrom(route)) return;
       // On a route it knew of, which may be of a binding released since, as its watch has yet to
-      // say, a request whose body it may read whole is read first, to pass it again.
-      const body = known && replayable(incoming, REPLAYED_BYTES) ? (yield* Effect.promise(() => bodyOf(incoming, REPLAYED_BYTES))) ?? undefined : undefined;
+      // say, or on a connection kept to its pod, which its server may have let go of, a request whose body it may read whole
+      // is read first, to pass it again.
+      const body = (known || upstreams) && replayable(incoming, REPLAYED_BYTES) ? (yield* Effect.promise(() => bodyOf(incoming, REPLAYED_BYTES))) ?? undefined : undefined;
+      /** The agent a request to `to` goes by: its pod's, where connections are kept and its body was read whole; a connection of its own otherwise. */
+      const agentTo = (to: Routed) => (!upstreams ? undefined : body === undefined ? false : upstreams.agentOf(to.pool.namespace, to.pod));
+      /**
+       * `pass`, the request passed on a connection kept, once more on a connection of its own where that one's server had
+       * let it go, which read none of it (./proxy.ts stale); its reuse said on the request's span.
+       */
+      const onUpstream = (to: Routed, pass: (agent: ReturnType<typeof agentTo>) => Promise<Proxied>) =>
+        Effect.gen(function*() {
+          const first = yield* Effect.promise(() => pass(agentTo(to)));
+          yield* Effect.annotateCurrentSpan({ "alasio.front.upstream.reused": first.reused === true });
+          if (first.reached || !first.stale || body === undefined) return first;
+          yield* Effect.annotateCurrentSpan({ "alasio.front.upstream.stale": true });
+          return yield* Effect.promise(() => pass(false));
+        });
       const passed = (to: Routed) =>
         Effect.gen(function*() {
           // One that binds nothing only reads what the binding has, as whether it is idle, and so keeps it no longer.
@@ -678,6 +707,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
             // whose head comes as it stops; another GET is a request under way, let end. The
             // request is through as the stream starts: it passes on beside the request's span,
             // which ends then rather than with the stream, open for as long as its caller listens.
+            const inSpan = Effect.runPromiseWith(yield* Effect.context<never>());
             return yield* Effect.callback<Proxied>((resume) => {
               let through = false;
               const done = (proxied: Proxied) => {
@@ -685,17 +715,17 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
                 through = true;
                 resume(Effect.succeed(proxied));
               };
-              void proxy(incoming, outgoing, to, body, (answer) => {
+              void inSpan(onUpstream(to, (agent) => proxy(incoming, outgoing, to, body, (answer) => {
                 if (!eventStream(answer)) return;
                 streams.add(outgoing);
                 if (stopping) outgoing.destroy();
                 done({ reached: true, status: answer.statusCode ?? 502 });
-              }).then(done);
+              }, agent))).then(done);
             });
           }
           const flight = slot(to.pool, key);
           flights.set(flight, (flights.get(flight) ?? 0) + 1);
-          return yield* Effect.promise(() => proxy(incoming, outgoing, to, body)).pipe(
+          return yield* onUpstream(to, (agent) => proxy(incoming, outgoing, to, body, undefined, agent)).pipe(
             Effect.ensuring(Effect.sync(() => void flights.set(flight, (flights.get(flight) ?? 1) - 1))),
           );
         });
@@ -773,7 +803,8 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
   let stopping = false;
   const answering = new Set<ServerResponse>();
   const streams = new Set<ServerResponse>();
-  const server = createServer((incoming, outgoing) => {
+  // Each write to a caller sent at once, never held for an ACK (Nagle's algorithm), as Node's servers do by default: said, not left to it.
+  const server = createServer({ noDelay: true }, (incoming, outgoing) => {
     // Stopping, it passes on no request, but tells its caller to ask again, as no pod was given
     // it, its connection closed, as one a keep-alive caller made before the stop brings it.
     if (stopping) {

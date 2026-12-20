@@ -16,6 +16,7 @@ import { LiveBindings } from "../src/binder/live.ts";
 import { environmentKey, freeLabels, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool } from "../src/binder/names.ts";
 import { type BinderServer, type BinderServerOptions, FIRST_TOLD_KEPT, HINT_BYTES, MAX_CALLER_TOKEN_MS, MAX_OPERATION_BYTES, type Operation, peerKeyOf, type Placement, PlacementRefused, serveBinder, TOLD_BYTES } from "../src/binder/server.ts";
 import { bindingToken, mintToken, type TokenClaims, verifyToken } from "../src/binder/tokens.ts";
+import { makeUpstreams } from "../src/binder/upstreams.ts";
 import { heldToHarness } from "../src/gateway/names.ts";
 import { KubeClient } from "../src/kube/client.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
@@ -103,6 +104,8 @@ async function front(
     client = undefined as ((kube: KubeClient["Service"]) => KubeClient["Service"]) | undefined,
     // What its watches say of a key's Lease and pod, where a test says, as a watch behind them would.
     boundOf = undefined as BinderServerOptions["boundOf"],
+    // The connections it keeps to the pods, where a test says.
+    upstreams = undefined as BinderServerOptions["upstreams"],
   } = {},
 ): Promise<BinderServer & { close: () => Promise<void> }> {
   const scope = await Effect.runPromise(Scope.make());
@@ -117,7 +120,7 @@ async function front(
     : null;
   const routeHeld = holds ?? live?.holds;
   const served = await Effect.runPromise(
-    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(relayed ? { relayed } : {}), ...(traced ? { attributesOf: traced } : {}), ...(boundOf ? { boundOf } : {}), stopping, poolOf: (_key, options) =>
+    serveBinder({ port: 0, host: "127.0.0.1", callerKey: keyOf, bindingKey, podPort, ...(operate ? { operate } : {}), ...(routeHeld ? { routeHeld } : {}), ...(grants ? { grants } : {}), ...(relay ? { relay } : {}), ...(relayed ? { relayed } : {}), ...(traced ? { attributesOf: traced } : {}), ...(boundOf ? { boundOf } : {}), ...(upstreams ? { upstreams } : {}), stopping, poolOf: (_key, options) =>
       options["environment"] === "nowhere" ? Effect.fail(new PlacementRefused({ reason: "there is no environment nowhere" })) : Effect.sync(() => (placed.push(options), { pool: elsewhere[options["environment"] ?? ""] ?? of, release, ...told })), peers: () => Effect.succeed(peers) }).pipe(
       Effect.provide(layer),
       Scope.provide(scope),
@@ -1672,4 +1675,128 @@ test("a front a test leaves open, as one whose assertion failed before it stoppe
 test("the front the test before left open refuses connections, so none holds the file's process open past its tests", async () => {
   assert.ok(leftOpen > 0, "the test before made no front");
   assert.equal(await refused(leftOpen), true);
+});
+
+/**
+ * A stand-in for every bound pod that counts its connections and the requests each carried, and answers each as `answer` says
+ * of the request's number on its connection: answered whole; its connection ended before any byte of an answer, as a server
+ * lets an idle connection go as a request comes on it; or its answer begun, then its connection ended.
+ */
+async function countingPods(answer: (nth: number) => "whole" | "ended" | "cut" = () => "whole") {
+  const seen = { connections: 0, requests: 0 };
+  const server = createServer((incoming, outgoing) => {
+    seen.requests += 1;
+    const socket = incoming.socket as typeof incoming.socket & { served?: number };
+    socket.served = (socket.served ?? 0) + 1;
+    const how = answer(socket.served);
+    incoming.resume();
+    incoming.on("end", () => {
+      if (how === "ended") return void socket.end(() => socket.destroy());
+      if (how === "cut") {
+        outgoing.writeHead(200, { "content-type": "application/json" });
+        outgoing.flushHeaders();
+        return void setTimeout(() => socket.destroy(), 20);
+      }
+      outgoing.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+  });
+  server.on("connection", () => void (seen.connections += 1));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { port: (server.address() as AddressInfo).port, seen, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+test("a front keeping connections to the pods passes a key's next request on its first's connection, said on its span, and one whose body it cannot read whole on a connection of its own", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await countingPods();
+  const upstreams = makeUpstreams();
+  const served = await front(of, stand.port, { upstreams, traced: () => ({}) });
+  try {
+    const key = "sessionfs:kept";
+    const since = ended().length;
+    for (const _ of [1, 2]) assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    assert.deepEqual(stand.seen, { connections: 1, requests: 2 });
+    const reused = ended().slice(since).filter(({ name }) => name === "alasio.front.request").map(({ attributes }) => attributes["alasio.front.upstream.reused"]);
+    assert.deepEqual(reused, [false, true]);
+    // A body of more than the front reads whole, streamed through, on a connection of its own.
+    const large = new Uint8Array(1024 ** 2 + 1);
+    assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: large })).status, 200);
+    assert.deepEqual(stand.seen, { connections: 2, requests: 3 });
+  } finally {
+    await served.close();
+    upstreams.close();
+    stand.close();
+  }
+});
+
+test("a request on a kept connection gone before any byte of it went out, as one its pod's server let go of as the front took it is, is passed again once on a new one and answered; one its pod read before its connection went, or whose answer had begun, is not", async () => {
+  // A connection kept, taken, then gone before the request is written on it, as one whose server's end came as it was taken is.
+  class Gone extends Agent {
+    gone = false;
+    override reuseSocket(socket: import("node:net").Socket, request: import("node:http").ClientRequest): void {
+      super.reuseSocket(socket, request);
+      if (this.gone) socket.end();
+    }
+  }
+  const agentOf = (agent: Agent) => ({ agentOf: () => agent, drop: () => {}, size: () => 1, close: () => agent.destroy() });
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await countingPods();
+  const gone = new Gone({ keepAlive: true });
+  const served = await front(of, stand.port, { upstreams: agentOf(gone), traced: () => ({}) });
+  try {
+    const key = "sessionfs:let-go";
+    const since = ended().length;
+    assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    gone.gone = true;
+    assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    // The second taken on the first's connection, gone there unwritten, then passed on a new one: two requests in all.
+    assert.deepEqual(stand.seen, { connections: 2, requests: 2 });
+    const last = ended().slice(since).filter(({ name }) => name === "alasio.front.request").at(-1);
+    assert.deepEqual([last?.attributes["alasio.front.upstream.reused"], last?.attributes["alasio.front.upstream.stale"]], [true, true]);
+  } finally {
+    await served.close();
+    gone.destroy();
+    stand.close();
+  }
+  // Read by its pod, which then ended its connection unanswered, or its answer begun: never passed again.
+  for (const how of ["ended", "cut"] as const) {
+    const cutOf = await pool();
+    await freePods(cutOf, 1);
+    const cutting = await countingPods((nth) => (nth === 2 ? how : "whole"));
+    const kept = makeUpstreams();
+    const cut = await front(cutOf, cutting.port, { upstreams: kept });
+    try {
+      const key = `sessionfs:${how}`;
+      assert.equal((await fetch(`http://127.0.0.1:${cut.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+      const second = await fetch(`http://127.0.0.1:${cut.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" }).catch(() => null);
+      await second?.text().catch(() => "");
+      if (how === "ended") assert.equal(second?.status, 503, how);
+      assert.deepEqual(cutting.seen, { connections: 1, requests: 2 }, how);
+    } finally {
+      await cut.close();
+      kept.close();
+      cutting.close();
+    }
+  }
+});
+
+test("the connections kept to a pod are let go with its route as its caller releases it, and its idle ones as the gateway saves it, a request under way on one left to end", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await countingPods();
+  const upstreams = makeUpstreams();
+  const served = await front(of, stand.port, { upstreams, release: { before: () => Effect.void } });
+  try {
+    const key = "sessionfs:released";
+    assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller(key) }, body: "{}" })).status, 200);
+    assert.equal(upstreams.size(), 1);
+    assert.equal((await fetch(`http://127.0.0.1:${served.port}/release`, { method: "POST", headers: { authorization: caller(key) } })).status, 204);
+    assert.equal(upstreams.size(), 0);
+  } finally {
+    await served.close();
+    upstreams.close();
+    stand.close();
+  }
 });
