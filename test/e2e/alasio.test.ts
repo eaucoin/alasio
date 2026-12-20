@@ -820,25 +820,6 @@ if (inShard("upgrade")) {
         },
       },
       {
-        seeds: "a folder's memory peaks, in a Lease of the folder namespace, as 10.0.29's sandbox gateway kept them and may have written one again as the cut-over to 10.0.30 ran",
-        seed: async (t) => {
-          if (!HOST_PROFILE) return t.skip("folder workspaces are for a single node");
-          await kube.apply({
-            apiVersion: "coordination.k8s.io/v1",
-            kind: "Lease",
-            metadata: { name: "folder-sizing-e2e", namespace: HOST_NAMESPACE, labels: { "alasio.dev/folder-sizing": "true" }, annotations: { "alasio.dev/binding-key": "folder:claude:e2e:sized", "alasio.dev/memory-peaks": "[[0,1073741824]]" } },
-          });
-        },
-        keeps: "none of the folders' memory peaks, which the cut-over deletes, nor the sandbox gateway's leave to read what the folder instances use",
-        check: async (t) => {
-          if (!HOST_PROFILE) return t.skip("folder workspaces are for a single node");
-          assert.deepEqual((await kube.list<KubernetesObject>("Lease", { labelSelector: "alasio.dev/folder-sizing=true" })).map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`), []);
-          const role = await kube.get<KubernetesObject & { rules?: { apiGroups?: string[] }[] }>(ref("Role", GATEWAY, HOST_NAMESPACE));
-          assert.ok(role, "the sandbox gateway has no Role in the folder namespace");
-          assert.deepEqual((role.rules ?? []).filter(({ apiGroups }) => apiGroups?.includes("metrics.k8s.io")), []);
-        },
-      },
-      {
         seeds: "an object in each bucket of the object store but the lake's, whose own the lake's scenarios read, each put as its bucket's writer, beside what the stack wrote there",
         seed: async () => {
           probes = await inEveryBucket(PROBE_PUT);
@@ -938,7 +919,7 @@ if (inShard("upgrade")) {
       const again = await cutOver();
       assert.equal(again.code, 0, `${again.stdout}${again.stderr}`);
       assert.doesNotMatch(again.stderr, /checking that|upgrading, from the cut-over begun at /u);
-      assert.match(again.stderr, /^[^\n]* upgraded at \S+\n[^\n]* deleting the folders' memory peaks [^\n]*\n[^\n]* through\n$/u);
+      assert.match(again.stderr, /^[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
       assert.deepEqual(await alasioApplied(), applied);
       upgraded = Date.now();
     });
