@@ -190,7 +190,12 @@ start() {
 stop() {
   local loop
   ! on || swapoff "/dev/mapper/$NAME"
-  [ -z "$(mapped)" ] || dmsetup remove "$NAME"
+  # The swap's close wakes udev, whose probe of the mapping holds it open a moment: the mapping is removed once udev has
+  # settled, and again while it is busy, as dmsetup retries for some seconds.
+  if [ -n "$(mapped)" ]; then
+    ! command -v udevadm >/dev/null || udevadm settle --timeout=10 || true
+    dmsetup remove --retry "$NAME"
+  fi
   for loop in $(losetup -j "$FILE" | cut -d: -f1); do losetup -d "$loop"; done
   [ ! -e "$ZSWAP/enabled" ] || echo N > "$ZSWAP/enabled"
 }

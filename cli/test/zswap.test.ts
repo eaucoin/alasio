@@ -77,8 +77,10 @@ esac`,
     dmsetup: `case "$1" in
   info) [ -e ${fake}/mapped ] && echo " 253:0" || exit 1 ;;
   create) cat > ${fake}/table; touch ${fake}/mapped ;;
-  remove) rm -f ${fake}/mapped ;;
+  # As a mapping udev still probes after the swap's close: busy until udev has settled, unless retried.
+  remove) if [ -e ${fake}/settled ] || [ "$2" = --retry ]; then rm -f ${fake}/mapped; else echo "device-mapper: remove ioctl on $2  failed: Device or resource busy" >&2; exit 1; fi ;;
 esac`,
+    udevadm: `[ "$1" != settle ] || touch ${fake}/settled`,
     losetup: `case "$1" in
   -j) [ -e ${fake}/looped ] && echo "/dev/loop7: []: (${root}${SWAP_FILE})" || true ;;
   --find) touch ${fake}/looped; echo /dev/loop7 ;;
@@ -181,6 +183,20 @@ test("the script's start sets zswap, then the writeback guard on the pods' and h
   const again = at.run("start");
   assert.equal(again.code, 0, again.stdout + again.stderr);
   assert.equal(at.ran().filter((line) => /^(dmsetup create|swapon)/u.test(line)).length, 2, at.ran().join("\n"));
+});
+
+test("the script's stop turns the swap off, removes its mapping once udev has settled from the swap's close, and while it is busy, then lets its loop go and turns zswap off", (t) => {
+  const at = scriptMachine(t);
+  assert.equal(at.run("start").code, 0);
+  const stopped = at.run("stop");
+  assert.equal(stopped.code, 0, stopped.stdout + stopped.stderr);
+  const ran = at.ran();
+  const index = (pattern: RegExp) => ran.findIndex((line) => pattern.test(line));
+  assert.ok(index(/^swapoff \/dev\/mapper\/alasio-swap$/u) >= 0, ran.join("\n"));
+  assert.ok(index(/^udevadm settle/u) > index(/^swapoff/u), ran.join("\n"));
+  assert.ok(index(/^dmsetup remove --retry alasio-swap$/u) > index(/^udevadm settle/u), ran.join("\n"));
+  assert.ok(index(/^losetup -d \/dev\/loop7$/u) > index(/^dmsetup remove/u), ran.join("\n"));
+  assert.equal(at.read("/sys/module/zswap/parameters/enabled"), "N");
 });
 
 test("under a systemd before 256, which never writes memory.zswap.writeback, the script writes it on every slice itself; a loop without direct I/O is let go and refused", (t) => {

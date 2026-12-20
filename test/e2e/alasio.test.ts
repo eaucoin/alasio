@@ -3524,8 +3524,11 @@ if (inShard("tiers")) {
       assert.match(state, /\nzswap\nY\nlz4\n?$/u);
       const loops = (await onNode("", `ls /sys/block/${dm}/slaves`)).trim().split("\n");
       for (const loop of loops) assert.equal((await onNode("", `cat /sys/block/${loop}/loop/dio`)).trim(), "1", loop);
-      // The key in the kernel's table alone: dmsetup without --showkeys shows none.
-      assert.doesNotMatch(await onNode("", "dmsetup table alasio-swap"), /[0-9a-f]{128}/u);
+      // The key in the kernel's table alone: dmsetup without --showkeys shows it as zeros, 512 bits of them.
+      const table = (await onNode("", "dmsetup table alasio-swap")).trim();
+      assert.match(table, /^0 \d+ crypt aes-xts-plain64 0{128} 0 \d+:\d+ 0$/u, table);
+      // And the key itself is no such zeros, read on the machine alone, never printed.
+      assert.equal((await onNode("", "dmsetup table --showkeys alasio-swap | awk '{ print $5 }' | grep -Eq '^[0-9a-f]{128}$' && ! dmsetup table --showkeys alasio-swap | awk '{ print $5 }' | grep -q '^0*$' && echo keyed || echo unkeyed")).trim(), "keyed");
       const controls = async () =>
         (await onNode("", "for c in kubepods.slice/memory.zswap.writeback system.slice/memory.zswap.writeback user.slice/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max init.scope/memory.swap.max; do echo \"$c $(cat /sys/fs/cgroup/$c 2>/dev/null || echo -)\"; done")).trim().split("\n");
       for (const line of await controls()) assert.match(line, / (0|-)$/u, line);
@@ -3552,7 +3555,16 @@ if (inShard("tiers")) {
         t.diagnostic(`a runsc-sandbox's core limit and root: ${line}`);
         assert.match(line, /^(0 \S+|\S+ ro)$/u, `a runsc-sandbox could dump a core into its root: ${line}`);
       }
-      await until(`${key} frozen`, async () => ((await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] === "T1" ? true : undefined), (RELEASE_AFTER_SECONDS + 300) * 1000);
+      // Frozen as its node's agent records it: the gateway marks the Lease T1 before it asks the agent to pause the sandbox.
+      const recordState = async () => {
+        const said = (await onNode("", `cat ${frozenDir(NODE_AGENT_RUN_DIR)}/${SESSIONS}_${name}.json 2>/dev/null || true`)).trim();
+        return said === "" ? null : (JSON.parse(said) as { state?: string }).state ?? null;
+      };
+      await until(
+        `${key} frozen`,
+        async () => ((await kube.get(ref("Lease", leaseName(key), SESSIONS)))?.metadata?.annotations?.[TIER_ANNOTATION] === "T1" && (await recordState()) === "frozen" ? true : undefined),
+        (RELEASE_AFTER_SECONDS + 300) * 1000,
+      );
       const agent = (await nodeAgents()).get(node);
       assert.ok(agent, `no node agent runs on ${node}`);
       const reclaimed = await kube.execOk(NAMESPACE, agent, ["sh", "-c", `curl -sS -w '\\n%{http_code}' -X POST -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" -H 'content-type: application/json' --data '${JSON.stringify({ namespace: SESSIONS, pod: name })}' http://127.0.0.1:${NODE_AGENT_PORT}/reclaim`], { container: "node-agent" });
