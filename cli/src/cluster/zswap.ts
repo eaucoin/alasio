@@ -32,7 +32,7 @@ const ZSWAP_UNIT = `/etc/systemd/system/${ZSWAP_SERVICE}.service`;
 /** Its script. */
 export const ZSWAP_SCRIPT = "/usr/local/libexec/alasio-zswap";
 /** The drop-ins that keep the host's slices off swap and off writeback, and the pods' slice off writeback, as systemd realises them. */
-const SLICE_DROP_INS = {
+export const SLICE_DROP_INS = {
   system: "/etc/systemd/system/system.slice.d/alasio-zswap.conf",
   user: "/etc/systemd/system/user.slice.d/alasio-zswap.conf",
   kubepods: "/etc/systemd/system/kubepods.slice.d/alasio-zswap.conf",
