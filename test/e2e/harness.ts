@@ -1103,10 +1103,11 @@ const JUICEFS_SAMPLES = "/run/alasio-e2e-juicefs.samples";
 async function sampleJuicefs(): Promise<void> {
   const sampler = String.raw`last=""
 while :; do
-  metrics=$(curl -s -m 2 localhost:${JUICEFS_METRICS_PORT}/metrics 2>/dev/null)
+  pids=$(pgrep -d, -f 'juicefs-[0-9a-f]* mount' || true)
+  # Its metrics as it serves them, in its pod's network, which it runs in, entered by a mount process's PID.
+  metrics=$(nsenter -t "${"$"}{pids##*,}" -n curl -s -m 2 localhost:${JUICEFS_METRICS_PORT}/metrics 2>/dev/null)
   open=$(echo "$metrics" | awk '/^juicefs_fuse_open_handlers/ { print $2 }')
   uptime=$(echo "$metrics" | awk '/^juicefs_uptime/ { printf "%d", $2 }')
-  pids=$(pgrep -d, -f 'juicefs-[0-9a-f]* mount' || true)
   now="open $open pids $pids"
   if [ "$now" != "$last" ]; then echo "$(date -u +%T) $now uptime $uptime"; last=$now; fi
   sleep 1
