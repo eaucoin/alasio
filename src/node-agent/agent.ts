@@ -2065,9 +2065,12 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           runsc.layers(release, staged).pipe(step("alasio.node_agent.checkpoint.layers", request)),
         ]).pipe(Effect.map(([inspected, digests]) => ({ image: inspected, layers: digests })))
         : summaryOf(release, summaryFile).pipe(step("alasio.node_agent.checkpoint.summary", request));
-      const { image, layers: digests, ...said } = yield* described;
+      const { image, layers: digests, ...summarized } = yield* described;
       // How long its sandbox was paused: runsc's run, but under copy-on-write, where its summary says its pause, a part of it.
-      const pauseMs = cow && "pauseMs" in said && typeof said.pauseMs === "number" ? Math.round(said.pauseMs) : ranMs;
+      const pauseMs = cow && "pauseMs" in summarized && typeof summarized.pauseMs === "number" ? Math.round(summarized.pauseMs) : ranMs;
+      // What its summary says of its save, its pause split into its phases among it, on the checkpoint's span, before the
+      // summary is removed: a release that writes none says it of runsc's logs alone.
+      if ("said" in summarized) yield* Effect.annotateCurrentSpan(summarized.said);
       if (image.version !== runscVersion(release)) {
         return yield* new SnapshotCorrupt({ environment, workspace, reason: `its image says runsc ${image.version} saved it, not ${runscVersion(release)}` });
       }
