@@ -20,7 +20,9 @@
  *   (neon/lake/src/endpoint.ts), each with only the reader's credentials, from
  *   lake.query's least, never below one for Grafana's alert rules, to its most, which KEDA
  *   scales on the queries the pool has taken and not answered (its /pool, read through
- *   their Service, which keeps the lake's name); each, as a scale-in stops it, first waits
+ *   their Service, which keeps the lake's name); of a fixed count, let go, as Grafana is, by
+ *   an apply short of room for the workloads it rolls, and put back once they have rolled
+ *   (./common.ts LET_GO_FOR_ROOM_ANNOTATION); each, as a scale-in stops it, first waits
  *   for the queries under way in it, alasio lake's among them (neon/lake/src/drain.ts); a
  *   branch environment has none, as it has no Grafana: what it sends is read in main's
  *   lake, tagged;
@@ -40,6 +42,7 @@ import {
   componentName,
   type Environment,
   lakeRuns,
+  letGoForRoom,
   MAIN_ENVIRONMENT,
   MOVABLE,
   NAMESPACE,
@@ -320,7 +323,8 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
   const deployment: V1Deployment = {
     apiVersion: "apps/v1",
     kind: "Deployment",
-    metadata: { name, namespace: NAMESPACE, labels: stackLabels(QUERY_COMPONENT) },
+    // Let go first by an apply short of room, as Grafana is, the queries of both waiting meanwhile.
+    metadata: { name, namespace: NAMESPACE, labels: stackLabels(QUERY_COMPONENT), ...letGoForRoom(scaling) },
     spec: {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(QUERY_COMPONENT) },

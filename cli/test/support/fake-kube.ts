@@ -74,6 +74,8 @@ export interface KubeChange {
   readonly path: string;
   readonly contentType?: string;
   readonly query: URLSearchParams;
+  /** What a PATCH sent, parsed. */
+  readonly body?: unknown;
 }
 
 /** What the fake answers a request with as one too busy to serve it: its status, and the Retry-After it says, in seconds, where it says one. */
@@ -551,8 +553,8 @@ export async function serveFakeKube(): Promise<FakeKube> {
       const contentType = request.headers["content-type"] ?? "";
       // A dry run changes nothing, and is answered as the change would be.
       const dryRun = url.searchParams.get("dryRun") === "All";
-      if (!dryRun) changes.push({ method, path, contentType, query: url.searchParams });
       const patch = JSON.parse(body.toString("utf8")) as KubeObject;
+      if (!dryRun) changes.push({ method, path, contentType, query: url.searchParams, body: patch });
       if (contentType === "application/merge-patch+json" && !existing) return refuse(response, 404, `${target.plural} "${target.name}" not found`);
       // A RuntimeClass's handler cannot change, as the API server's validation has it.
       if (existing?.kind === "RuntimeClass" && patch["handler"] !== undefined && patch["handler"] !== existing["handler"]) {

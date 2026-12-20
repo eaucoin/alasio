@@ -37,8 +37,8 @@ import {
   ROLLS_WITH_CONFIG_ANNOTATION,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
-import { awaitPlatformRoom, makeRollPlan, type NoRoomForPlatform, type RoomPlan, roomPlanOf, STAMPED, withTemplateHash } from "./room.ts";
-import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
+import { atNone, awaitPlatformRoom, letGoForRoomOf, makeRollPlan, type NoRoomForPlatform, type RoomPlan, roomPlanOf, STAMPED, withTemplateHash } from "./room.ts";
+import { awaitGone, awaitReady, awaitRolled, awaitRunning, type NotReadyInTime, podSelectorOf, type RolloutFailed, selectorOf, type WaitOptions } from "./rollout.ts";
 
 /** The label every object of an installation carries, whose value is the installation: what prune and removal find its objects by. */
 const INSTALLATION_LABEL = "alasio.dev/installation";
@@ -418,15 +418,50 @@ const workloadsOf = (objects: readonly KubernetesObject[]): ObjectRef[] =>
   objects.filter((object) => WORKLOADS.some((name) => name === object.kind)).map(refOf);
 
 /**
+ * The least a Deployment let go for room is waited for once it is put back, whatever is left of
+ * the apply's timeout: as long as Grafana takes to start, its database migrated (its liveness's
+ * first look, 180 s, ../manifests/grafana.ts), and two minutes more.
+ */
+export const PUT_BACK_WAIT_MS = 5 * 60_000;
+
+/**
+ * Lets go the Deployments `letting`, an apply's of the installation's short of room
+ * (../manifests/common.ts LET_GO_FOR_ROOM_ANNOTATION): each applied of no replicas, then their
+ * pods waited for until gone, ending as they stop, within `withinMs`; one not gone by then is said,
+ * and the apply goes on, as the room it waits for counts what is left of them.
+ */
+const lettingGo = Effect.fnUntraced(function*(letting: readonly KubernetesObject[], withinMs: number, poll: WaitOptions["poll"]): Effect.fn.Return<void, KubeApiError, KubeApi> {
+  const kube = yield* KubeApi;
+  yield* Effect.logInfo(`letting ${letting.map((object) => describeRef(refOf(object))).join(", ")} go before the workloads roll, as the nodes are short of room for the workloads otherwise: they are put back once the rest have rolled`);
+  yield* Effect.forEach(atNone(letting, letting), (object) => kube.apply(object), { concurrency: 8, discard: true });
+  const until = (yield* Clock.currentTimeMillis) + withinMs;
+  for (;;) {
+    const left = (yield* Effect.forEach(letting as readonly V1Deployment[], (deployment) =>
+      kube.list<V1Pod>(kind("Pod"), { namespace: deployment.metadata?.namespace ?? "", labelSelector: podSelectorOf(deployment.spec?.selector.matchLabels ?? {}) }))).flat()
+      .filter(({ status }) => status?.phase !== "Succeeded" && status?.phase !== "Failed");
+    if (left.length === 0) return;
+    if ((yield* Clock.currentTimeMillis) >= until) {
+      return yield* Effect.logWarning(`${left.map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`).join(", ")}, let go for room, not gone within ${Math.round(withinMs / 1000)}s: going on`);
+    }
+    yield* Effect.sleep(poll);
+  }
+});
+
+/**
  * Applies `objects` in the order of PHASES, as the module says, without waiting for their
  * workloads but those others wait for, within the timeout those waits share (sharedAfter): how
  * many milliseconds they waited. `beforeWorkloads` runs once what the workloads need is
- * applied, before the room they ask is weighed and any of them is applied.
+ * applied, before the room they ask is weighed and any of them is applied. Where `letGone` is
+ * given, as an installation's apply gives it, and the nodes are short of room for the workloads
+ * as they roll, the Deployments an apply short of room lets go (./room.ts letGoForRoomOf) are let
+ * go before them, applied of no replicas, and pushed onto it, each as it would be applied, for its
+ * caller to put back once the rest have rolled.
  */
 const applyPhases = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   options: WaitOptions,
   beforeWorkloads: Effect.Effect<void, never, KubeApi> = Effect.void,
+  letGone?: KubernetesObject[],
 ): Effect.fn.Return<number, ApplyError, KubeApi> {
   const kube = yield* KubeApi;
   const unplaced = objects.filter((object) => !MADE_KINDS.some((each) => each.kind === object.kind && each.apiVersion === object.apiVersion));
@@ -464,6 +499,19 @@ const applyPhases = Effect.fnUntraced(function*(
       // pod's place, nor any other rolled with a surge pod that is not cheap to make again.
       batch = stamped(batch);
       const live = yield* installed(STAMPED.map(kind));
+      // Short of room for them, as the plan weighs it, those an apply short of room lets go let go first, of no replicas
+      // through the rest of the apply, their pods gone, within what is left of the timeout the waits share.
+      if (letGone) {
+        const plan = yield* roomPlanOf(batch, live);
+        if (plan?.forRoom) {
+          const letting = letGoForRoomOf(batch);
+          letGone.push(...letting);
+          batch = atNone(batch, letting);
+          const letBegan = yield* Clock.currentTimeMillis;
+          yield* lettingGo(letting, Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) - spent), options.poll);
+          spent += (yield* Clock.currentTimeMillis) - letBegan;
+        }
+      }
       const began = yield* Clock.currentTimeMillis;
       yield* awaitPlatformRoom(batch, live, yield* sharedAfter(options, spent));
       spent += (yield* Clock.currentTimeMillis) - began;
@@ -528,20 +576,48 @@ const applyPhases = Effect.fnUntraced(function*(
  * workloads run, `beforeWorkloads` run before any workload is applied (applyPhases): nothing,
  * or, where those it still waits for wait for room alone, each cheap to make again, why each waits,
  * as it then ends degraded rather than failing (./rollout.ts awaitRunning), once they have for
- * `roomWaitSettlesMs` (ROOM_WAIT_SETTLES_MS but for tests).
+ * `roomWaitSettlesMs` (ROOM_WAIT_SETTLES_MS but for tests). The Deployments it let go for room
+ * (applyPhases) are put back once the rest run, and waited for as they are, for what is left of
+ * the timeout or PUT_BACK_WAIT_MS, whichever is longer; and put back however the apply ends, failed
+ * or interrupted, as they would stay of no replicas otherwise.
  */
 export const applyInstallation = Effect.fnUntraced(function*(
   objects: readonly KubernetesObject[],
   options: WaitOptions,
   { beforeWorkloads, roomWaitSettlesMs }: { readonly beforeWorkloads?: Effect.Effect<void, never, KubeApi>; readonly roomWaitSettlesMs?: number } = {},
 ): Effect.fn.Return<readonly string[], ApplyError, KubeApi> {
+  const kube = yield* KubeApi;
   const desired = objects.map(labelled);
-  // A scaler no longer wanted goes before the workloads are applied, as it would set the
-  // replicas they are given back to its own.
-  yield* removeFinalized(yield* staleOf(desired, FINALIZED_KINDS), options);
-  const spent = yield* applyPhases(desired, options, beforeWorkloads);
-  yield* prune(desired, options);
-  return yield* awaitRunning(workloadsOf(desired), yield* sharedAfter(options, spent), roomWaitSettlesMs);
+  const letGone: KubernetesObject[] = [];
+  let putBack = false;
+  /** The Deployments let go for room put back, each as it would have been applied, once. */
+  const puttingBack = Effect.suspend(() => {
+    if (putBack || letGone.length === 0) return Effect.void;
+    putBack = true;
+    return Effect.andThen(
+      Effect.logInfo(`putting ${letGone.map((object) => describeRef(refOf(object))).join(", ")} back, let go for room`),
+      Effect.forEach(letGone, (object) => kube.apply(object), { concurrency: 8, discard: true }),
+    );
+  });
+  return yield* Effect.gen(function*() {
+    // A scaler no longer wanted goes before the workloads are applied, as it would set the
+    // replicas they are given back to its own.
+    yield* removeFinalized(yield* staleOf(desired, FINALIZED_KINDS), options);
+    let spent = yield* applyPhases(desired, options, beforeWorkloads, letGone);
+    yield* prune(desired, options);
+    const gone = new Set(letGone.map((object) => key(refOf(object))));
+    const began = yield* Clock.currentTimeMillis;
+    const waits = yield* awaitRunning(workloadsOf(desired).filter((ref) => !gone.has(key(ref))), yield* sharedAfter(options, spent), roomWaitSettlesMs);
+    if (letGone.length === 0) return waits;
+    spent += (yield* Clock.currentTimeMillis) - began;
+    yield* puttingBack;
+    // From now, for what is left of the timeout, or PUT_BACK_WAIT_MS where that is longer.
+    const left = Math.max(Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) - spent, PUT_BACK_WAIT_MS);
+    return [...waits, ...(yield* awaitRunning(workloadsOf(letGone), { poll: options.poll, timeout: Duration.millis(left) }, roomWaitSettlesMs))];
+  }).pipe(
+    // However it ends otherwise, what it let go is put back; a failure of that is said, the apply's own failure kept.
+    Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : puttingBack.pipe(Effect.catch((error) => Effect.logWarning(`putting back what was let go for room failed: ${error.message}`))))),
+  );
 });
 
 /**

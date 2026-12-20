@@ -50,8 +50,9 @@ function imageChanges(before: { readonly version: string | null; readonly images
 /**
  * What an upgrade to this version refuses: a branch environment another release made, what applying alasio refuses, or
  * workloads that would ask more room than the nodes have unrequested as they roll (../kube/room.ts), the folder instances
- * it lets go first counted as gone (../folders.ts letGoFirst), its plan printed then: the plan's lines otherwise, as
- * describeRoomPlan says them, none where the room is not known.
+ * it lets go first counted as gone (../folders.ts letGoFirst), and, where that is short, Grafana and the lake's readers
+ * too, as the apply then lets them go until the rest have rolled (../kube/room.ts letGoForRoomOf), its plan printed then:
+ * the plan's lines otherwise, as describeRoomPlan says them, none where the room is not known.
  */
 const refusals = (config: OperatorConfig) =>
   Effect.gen(function*() {
@@ -119,7 +120,9 @@ export const upgrade = Command.make("upgrade", {
         "conversations are quiet, or with --now. It upgrades main alone, and refuses while a branch environment another release of alasio " +
         "made exists, which would not run on what it changes: delete each first, and make it again once upgraded. What it refuses " +
         "it refuses before it changes anything, the room its workloads would ask as they roll among it, more than the nodes have " +
-        "unrequested, printing then what each would ask and the room before and after it; with --check it checks for that alone, " +
+        "unrequested, printing then what each would ask and the room before and after it; where they are short of room without them, " +
+        "it lets Grafana and the lake's readers go first, their dashboards and alerts away until the rest have rolled and they are put back, " +
+        "as its plan says; with --check it checks for that alone, " +
         "printing that plan, changing nothing; on this machine, of " +
         "a cluster it made that does not answer, it can check nothing, so refuses. Run as npx alasio@latest upgrade to upgrade " +
         "to the latest release.",

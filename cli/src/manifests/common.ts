@@ -99,6 +99,20 @@ export const ROLLS_WITH_CONFIG_ANNOTATION = "alasio.dev/rolls-with-config";
 /** The annotation of the pod template of a workload that rolls with what it reads: a checksum of what each ConfigMap and Secret its pods read holds. */
 export const CONFIG_READ_ANNOTATION = "checksum/config-read";
 
+/**
+ * The annotation, "true", of a Deployment whose pods an apply short of room lets go before it rolls
+ * the workloads, and puts back once they have rolled (../kube/apply.ts): of the components alasio
+ * does without a while, those that hold the most of a small node, Grafana and the lake's readers,
+ * its dashboards and alerts away meanwhile. Only of one of a fixed count of replicas, whose
+ * replicas alasio's apply owns, not KEDA (letGoForRoom).
+ */
+export const LET_GO_FOR_ROOM_ANNOTATION = "alasio.dev/let-go-for-room";
+
+/** The annotations of a Deployment of `scale` that an apply short of room lets go first (LET_GO_FOR_ROOM_ANNOTATION): none where a scaler moves it. */
+export function letGoForRoom(scale: Scale): { annotations?: Record<string, string> } {
+  return scaled(scale) ? {} : { annotations: { [LET_GO_FOR_ROOM_ANNOTATION]: "true" } };
+}
+
 /** The value of APPLIED_AFTER_ANNOTATION, or of APPLIED_ONCE_ROLLED_ANNOTATION, that names `workloads`. */
 export const appliedAfter = (workloads: readonly { readonly kind: string; readonly namespace: string; readonly name: string }[]): string =>
   workloads.map(({ kind, namespace, name }) => `${kind}/${namespace}/${name}`).join(",");

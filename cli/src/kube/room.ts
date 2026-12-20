@@ -16,7 +16,10 @@
  * least first, and is rolled without one otherwise (maxSurge 0, maxUnavailable 1): its old pod
  * stops before its new one is made, in its place, rather than the new one waiting for room the
  * rest of the cut-over; decided as each part of the apply is applied, of the room then
- * (makeRollPlan). An apply rolls a Deployment where its pod template is not the one the last
+ * (makeRollPlan). Where the room is short as the apply begins to roll them, the Deployments that
+ * say an apply short of room may let them go (LET_GO_FOR_ROOM_ANNOTATION), Grafana and the lake's
+ * readers, are applied of no replicas first, their pods waited for until gone, and put back once
+ * the rest have rolled (../kube/apply.ts), as the plan says (letGoForRoomOf). An apply rolls a Deployment where its pod template is not the one the last
  * apply gave it, as TEMPLATE_HASH_ANNOTATION says. The room is summed over the
  * Ready nodes that take pods, so on a single node it is that node's; it is not known, and
  * nothing is waited for, nor any surge pod given up, where this kubeconfig may not list the
@@ -32,6 +35,7 @@ import { Clock, Duration, Effect, Option, Schema } from "effect";
 import { MOVABLE_LABEL, WAITS_FOR_ROOM_REASON } from "../../../src/gateway/names.ts";
 import { daemonTakes } from "../../../src/kube/schedulable.ts";
 import { memoryBytes, memoryText } from "../capacity.ts";
+import { LET_GO_FOR_ROOM_ANNOTATION } from "../manifests/common.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
 import type { VerticalPodAutoscaler } from "../manifests/sizing.ts";
 import { hasStatus, kind, KubeApi, type KubeApiError } from "./api.ts";
@@ -248,7 +252,8 @@ function asksOf(objects: readonly KubernetesObject[], nodes: readonly V1Node[], 
     const was = running.get(`${workload.kind}/${nameOf(workload)}`);
     const hash = metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION];
     const rolls = was !== undefined && (hash === undefined || was.metadata?.annotations?.[TEMPLATE_HASH_ANNOTATION] !== hash);
-    const surging = rolls ? surgingOf(workload, workload.kind === "DaemonSet" ? replicas : (was as V1Deployment | undefined)?.spec?.replicas ?? replicas) : 0;
+    // Of none, as one let go for room is applied (letGoForRoomOf), it makes no pod as it rolls.
+    const surging = rolls && replicas > 0 ? surgingOf(workload, workload.kind === "DaemonSet" ? replicas : (was as V1Deployment | undefined)?.spec?.replicas ?? replicas) : 0;
     const old = own.length > 0 ? holding / own.length : each;
     const peak = Math.max(growth, surging * each + Math.max(0, replicas - surging) * Math.max(0, each - old));
     const movable = spec?.template.metadata?.labels?.[MOVABLE_LABEL] === "true";
@@ -300,7 +305,9 @@ function unsurgedOf(asks: readonly Asks[], left: number): string[] {
  * and the Deployments cheap to make again rolled without a surge pod, as the room left holds not
  * theirs; and the pods the apply lets go before it rolls them, as an upgrade lets the folder
  * instances go where their template changes, how many and what they request, counted
- * unrequested.
+ * unrequested; and, where the room is short without them, the Deployments it lets go for room
+ * (letGoForRoomOf), applied of no replicas before the rest roll and put back once they have, and
+ * how many pods of theirs that lets go and what they request, counted unrequested.
  */
 export interface RoomPlan {
   readonly nodes: readonly string[];
@@ -310,13 +317,34 @@ export interface RoomPlan {
   readonly asks: readonly Asks[];
   readonly unsurged: readonly string[];
   readonly letGo: { readonly pods: number; readonly bytes: number };
+  readonly forRoom: { readonly names: readonly string[]; readonly pods: number; readonly bytes: number } | null;
 }
+
+/**
+ * Of `objects`, the Deployments an apply short of room lets go before it rolls the workloads
+ * (LET_GO_FOR_ROOM_ANNOTATION), each of replicas to let go. Pure, for tests.
+ */
+export function letGoForRoomOf(objects: readonly KubernetesObject[]): V1Deployment[] {
+  return (objects as readonly V1Deployment[]).filter(({ kind: of, metadata, spec }) => of === "Deployment" && metadata?.annotations?.[LET_GO_FOR_ROOM_ANNOTATION] === "true" && (spec?.replicas ?? 1) > 0);
+}
+
+/** `objects`, each of `letGone`, Deployments, of no replicas, as an apply short of room applies them before the rest roll. */
+export const atNone = (objects: readonly KubernetesObject[], letGone: readonly KubernetesObject[]): KubernetesObject[] => {
+  const names = new Set(letGone.map(nameOf));
+  return objects.map((object) => (object.kind === "Deployment" && names.has(nameOf(object)) ? { ...object, spec: { ...(object as V1Deployment).spec, replicas: 0 } } as KubernetesObject : object));
+};
+
+/** Whether `pod` is one of the pods of the workload `workload`, by its namespace and its selector. */
+const podOf = (workload: Workload) => (pod: V1Pod): boolean =>
+  pod.metadata?.namespace === workload.metadata?.namespace && Object.entries(workload.spec?.selector.matchLabels ?? {}).every(([key, value]) => pod.metadata?.labels?.[key] === value);
 
 /**
  * The room for an apply of `objects`, as the module says, beside `pods` and `live`, on `nodes`,
  * each new pod sized as `sizers`, the cluster's VerticalPodAutoscalers, size it; those of `pods`
- * `letGo` says the apply lets go before it rolls the workloads counted as gone: a RoomPlan; null
- * where no node says what it has for pods. Pure, for tests.
+ * `letGo` says the apply lets go before it rolls the workloads counted as gone; and, where that is
+ * short, the Deployments it lets go for room (letGoForRoomOf) of no replicas, their pods counted as
+ * gone, as the apply then lets them go: a RoomPlan; null where no node says what it has for pods.
+ * Pure, for tests.
  */
 export function rollRoom(
   objects: readonly KubernetesObject[],
@@ -327,21 +355,29 @@ export function rollRoom(
 ): RoomPlan | null {
   const taking = takingOf(nodes);
   const names = new Set(taking.map(({ metadata }) => metadata?.name));
-  const gone = pods.filter((pod) => holds(pod) && letGo(pod) && names.has(pod.spec?.nodeName));
-  const kept = pods.filter((pod) => !gone.includes(pod));
-  const room = roomOf(nodes, kept);
-  if (room === null) return null;
-  const asks = asksOf(objects, nodes, kept, live, sizers);
-  const added = asks.reduce((sum, { counted }) => sum + counted, 0);
-  return {
-    nodes: taking.map(({ metadata }) => metadata?.name ?? ""),
-    allocatable: taking.reduce((sum, { status }) => sum + memoryBytes(status?.allocatable?.["memory"] ?? "0"), 0),
-    room,
-    added,
-    asks,
-    unsurged: unsurgedOf(asks, room - added),
-    letGo: { pods: gone.length, bytes: gone.reduce((sum, { spec }) => sum + requested(spec), 0) },
+  const weighed = (of: readonly KubernetesObject[], forRoom: readonly V1Deployment[]): RoomPlan | null => {
+    const gone = pods.filter((pod) => holds(pod) && letGo(pod) && names.has(pod.spec?.nodeName));
+    const freed = pods.filter((pod) => holds(pod) && !gone.includes(pod) && forRoom.some((workload) => podOf(workload)(pod)) && names.has(pod.spec?.nodeName));
+    const kept = pods.filter((pod) => !gone.includes(pod) && !freed.includes(pod));
+    const room = roomOf(nodes, kept);
+    if (room === null) return null;
+    const asks = asksOf(of, nodes, kept, live, sizers);
+    const added = asks.reduce((sum, { counted }) => sum + counted, 0);
+    return {
+      nodes: taking.map(({ metadata }) => metadata?.name ?? ""),
+      allocatable: taking.reduce((sum, { status }) => sum + memoryBytes(status?.allocatable?.["memory"] ?? "0"), 0),
+      room,
+      added,
+      asks,
+      unsurged: unsurgedOf(asks, room - added),
+      letGo: { pods: gone.length, bytes: gone.reduce((sum, { spec }) => sum + requested(spec), 0) },
+      forRoom: forRoom.length === 0 ? null : { names: forRoom.map(nameOf), pods: freed.length, bytes: freed.reduce((sum, { spec }) => sum + requested(spec), 0) },
+    };
   };
+  const plan = weighed(objects, []);
+  const forRoom = letGoForRoomOf(objects);
+  if (plan === null || plan.added <= plan.room || forRoom.length === 0) return plan;
+  return weighed(atNone(objects, forRoom), forRoom);
 }
 
 /**
@@ -368,6 +404,10 @@ export function describeRoomPlan(plan: RoomPlan): string[] {
   const lines = [`room on ${plan.nodes.join(", ")}: ${mibText(plan.allocatable)} for pods, ${mibText(plan.allocatable - plan.room)} requested, ${mibText(plan.room)} unrequested`];
   if (plan.letGo.pods > 0) {
     lines.push(`  the folder instances let go before the workloads roll: ${plan.letGo.pods} pod${plan.letGo.pods === 1 ? "" : "s"}, ${mibText(plan.letGo.bytes)} requested, counted unrequested`);
+  }
+  if (plan.forRoom !== null) {
+    const { names, pods: count, bytes } = plan.forRoom;
+    lines.push(`  ${names.join(", ")} let go before the workloads roll, as the room is short without them, and put back once they have: ${count} pod${count === 1 ? "" : "s"}, ${mibText(bytes)} requested, counted unrequested`);
   }
   let left = plan.room;
   const pods = (count: number) => `${count} surge pod${count === 1 ? "" : "s"}`;

@@ -26,7 +26,7 @@ import { installationObjects } from "../src/install.ts";
 import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
-import { describeRoomPlan, makeRollPlan, platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
+import { describeRoomPlan, letGoForRoomOf, makeRollPlan, platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
 import { awaitRolled, neverFits, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
@@ -801,6 +801,101 @@ test("the room an upgrade weighs before it changes anything counts the folder in
     "  the folder instances let go before the workloads roll: 1 pod, 2240 MiB requested, counted unrequested",
   ]);
   assert.deepEqual(describeRoomPlan(kept).slice(0, 2), ["room on machine: 8192 MiB for pods, 2752 MiB requested, 5440 MiB unrequested", "fits: asks 0 MiB of 5440 MiB unrequested, 5440 MiB left"]);
+});
+
+/** The pod of the Deployment `name` of `objects`, as the cluster runs it, `<name>-0`, on the machine, requesting `mib`. */
+const runningPodOf = (objects: readonly KubernetesObject[], name: string, mib: number) => {
+  const deployment = objects.find(({ kind: of, metadata }) => of === "Deployment" && metadata?.name === name) as V1Deployment | undefined;
+  assert.ok(deployment, name);
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: `${name}-0`, namespace: deployment.metadata?.namespace ?? "", labels: { ...deployment.spec?.selector.matchLabels } },
+    spec: { nodeName: "machine", containers: [{ name: "main", image: "main", resources: { requests: { memory: `${mib}Mi` } } }] },
+    status: { phase: "Running" },
+  };
+};
+
+test("where the room is short without them, the plan lets Grafana and the lake's readers go before the workloads roll, said, their pods counted unrequested; not where it fits, nor of a scale KEDA moves", () => {
+  const objects = objectsOf();
+  const MIB = 2 ** 20;
+  assert.deepEqual(letGoForRoomOf(objects).map(({ metadata }) => metadata?.name).toSorted(), ["alasio-grafana", "alasio-lake-query"]);
+  const asks = rollRoom(objects, [machineOf(64 * 2 ** 30) as V1Node], [], [])?.added ?? 0;
+  assert.ok(asks > 0);
+  const pods = [runningPodOf(objects, "alasio-lake-query", 600), runningPodOf(objects, "alasio-grafana", 700)] as V1Pod[];
+  // 300 MiB short with them, 1000 MiB to spare without: let go, said, and fitting.
+  const short = rollRoom(objects, [machineOf(asks + 1000 * MIB) as V1Node], pods, []);
+  assert.ok(short?.forRoom);
+  assert.deepEqual([short.forRoom.names.toSorted(), short.forRoom.pods, short.forRoom.bytes], [["alasio/alasio-grafana", "alasio/alasio-lake-query"], 2, 1300 * MIB]);
+  assert.ok(short.added <= short.room, `${short.added} of ${short.room}`);
+  const said = describeRoomPlan(short).find((line) => line.includes("let go before the workloads roll, as the room is short without them"));
+  assert.match(said ?? "", /^ {2}alasio\/alasio-(lake-query|grafana), alasio\/alasio-(lake-query|grafana) let go before the workloads roll, as the room is short without them, and put back once they have: 2 pods, 1300 MiB requested, counted unrequested$/u);
+  // Room with them: kept, nothing said.
+  const roomy = rollRoom(objects, [machineOf(asks + 2000 * MIB) as V1Node], pods, []);
+  assert.equal(roomy?.forRoom, null);
+  assert.ok(!describeRoomPlan(roomy!).some((line) => line.includes("let go before the workloads roll, as the room")));
+  // Short even without them: let go all the same, and still short, as an upgrade refuses it.
+  const shorter = rollRoom(objects, [machineOf(asks - 100 * MIB) as V1Node], pods, []);
+  assert.ok(shorter?.forRoom && shorter.added > shorter.room);
+  // Of a scale KEDA moves, its replicas KEDA's: never let go.
+  const scaledUp = objectsOf({ lake: { query: { scaling: { min: 1, max: 2 } } } });
+  assert.deepEqual(letGoForRoomOf(scaledUp).map(({ metadata }) => metadata?.name), ["alasio-grafana"]);
+});
+
+test("an apply short of room lets Grafana and the lake's readers go before it rolls the workloads, their pods gone first, and puts them back once the rest have rolled; however it ends, failed too", async (t) => {
+  const objects = objectsOf();
+  const MIB = 2 ** 20;
+  const asks = rollRoom(objects, [machineOf(64 * 2 ** 30) as V1Node], [], [])?.added ?? 0;
+  /** A cluster running both, of their requests, on a machine with `spare` MiB beyond what the apply asks, beside them, and a pod of `hog` MiB. */
+  const setUp = (kube: FakeKube, spare: number, hog = 0) => {
+    kube.put("nodes", machineOf(asks + spare * MIB));
+    for (const name of ["alasio-lake-query", "alasio-grafana"]) {
+      const deployment = objects.find(({ kind: of, metadata }) => of === "Deployment" && metadata?.name === name)!;
+      kube.put("deployments", labelled(deployment) as never);
+    }
+    kube.put("pods", runningPodOf(objects, "alasio-lake-query", 600));
+    kube.put("pods", runningPodOf(objects, "alasio-grafana", 700));
+    if (hog > 0) kube.put("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: "hog", namespace: "other" }, spec: { nodeName: "machine", containers: [{ name: "hog", image: "hog", resources: { requests: { memory: `${hog}Mi` } } }] }, status: { phase: "Running" } });
+  };
+  const patches = (kube: FakeKube, name: string) =>
+    kube.changes.flatMap(({ method, path, body }, at) => (method === "PATCH" && path.endsWith(`/deployments/${name}`) ? [{ at, replicas: (body as { spec?: { replicas?: number } } | undefined)?.spec?.replicas }] : []));
+  const platformAt = (kube: FakeKube) => kube.changes.findIndex(({ method, path }) => method === "PATCH" && path.endsWith("/statefulsets/alasio-seaweedfs-master"));
+  const replicasOf = (kube: FakeKube, name: string) => (kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined)?.spec?.replicas;
+
+  // 300 MiB short with them: both let go of no replicas before the platform rolls, then put back, the apply through.
+  const short = await rig(t);
+  setUp(short.kube, 1000);
+  await short.run(applyInstallation(objects, WAIT));
+  for (const name of ["alasio-lake-query", "alasio-grafana"]) {
+    const applied = patches(short.kube, name);
+    assert.equal(applied[0]?.replicas, 0, `${name}: ${JSON.stringify(applied)}`);
+    assert.ok((applied[0]?.at ?? Infinity) < platformAt(short.kube), name);
+    assert.equal(applied.at(-1)?.replicas, 1, name);
+    assert.ok((applied.at(-1)?.at ?? -1) > platformAt(short.kube), name);
+    assert.equal(replicasOf(short.kube, name), 1, name);
+    assert.ok(short.kube.get(`/api/v1/namespaces/alasio/pods/${name}-0`), name);
+  }
+  assert.ok(short.progress.some((line) => line === "letting Deployment alasio/alasio-lake-query, Deployment alasio/alasio-grafana go before the workloads roll, as the nodes are short of room for the workloads otherwise: they are put back once the rest have rolled"), short.progress.join("\n"));
+  assert.ok(short.progress.includes("putting Deployment alasio/alasio-lake-query, Deployment alasio/alasio-grafana back, let go for room"));
+  assert.ok(!short.progress.some((line) => line.includes("waiting for room before rolling them")), short.progress.join("\n"));
+
+  // Room with them: never let go.
+  const roomy = await rig(t);
+  setUp(roomy.kube, 2000);
+  await roomy.run(applyInstallation(objects, WAIT));
+  assert.ok(patches(roomy.kube, "alasio-lake-query").every(({ replicas }) => replicas === 1));
+  assert.ok(!roomy.progress.some((line) => line.startsWith("letting ") || line.startsWith("putting ")));
+
+  // Short even without them, the platform never rolled as the timeout runs out: the apply fails, and they are put back.
+  const failing = await rig(t);
+  setUp(failing.kube, 1000, 1500);
+  await assert.rejects(failing.run(applyInstallation(objects, WAIT)), /the platform's pods ask .* more memory than they hold/u);
+  assert.equal(platformAt(failing.kube), -1);
+  for (const name of ["alasio-lake-query", "alasio-grafana"]) {
+    assert.deepEqual(patches(failing.kube, name).map(({ replicas }) => replicas), [0, 1], name);
+    assert.equal(replicasOf(failing.kube, name), 1, name);
+  }
+  assert.ok(failing.progress.includes("putting Deployment alasio/alasio-lake-query, Deployment alasio/alasio-grafana back, let go for room"), failing.progress.join("\n"));
 });
 
 test("a pod waits for room where the scheduler finds no node with the memory or CPU it requests, said of the node it is least short on, and of what it lacks there", () => {
