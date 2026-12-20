@@ -36,6 +36,7 @@ export const resolveTarget = Effect.fnUntraced(function*(config: OperatorConfig)
         hostAliases: host.hostAliases,
         ...(host.registries ? { registries: host.registries } : {}),
         imagePassthrough: host.imagePassthrough,
+        copyOnWriteSaves: host.copyOnWriteSaves,
       },
       kubeconfig,
     };
@@ -58,6 +59,7 @@ export const resolveTarget = Effect.fnUntraced(function*(config: OperatorConfig)
       agents: docker.agents,
       ...(docker.registries ? { registries: docker.registries } : {}),
       imagePassthrough: docker.imagePassthrough,
+      copyOnWriteSaves: docker.copyOnWriteSaves,
     },
     kubeconfig,
   };

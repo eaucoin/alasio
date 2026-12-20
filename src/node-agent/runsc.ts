@@ -231,12 +231,43 @@ const CheckpointSummary = Schema.Struct({
     layers: Schema.Array(Schema.NonEmptyString),
     memory_files: Schema.Array(Schema.Struct({ layer_bytes: Schema.Array(Schema.Number) })),
   }),
+  // How long its sandbox was paused, of a release that says: under copy-on-write, a part of runsc's whole run alone.
+  save: Schema.optionalKey(Schema.NullOr(Schema.Struct({ pause_ms: Schema.optionalKey(Schema.NullOr(Schema.Number)) }))),
 });
 
-/** The image a checkpoint wrote and the images it holds pages of besides its own, its layers, as its summary says them. */
+/** The image a checkpoint wrote and the images it holds pages of besides its own, its layers, as its summary says them; and what it says of the save, as span attributes (summaryAttributes). */
 export interface SummarizedImage {
   readonly image: InspectedImage;
   readonly layers: readonly string[];
+  /** How long its sandbox was paused, in ms, where the summary says. */
+  readonly pauseMs?: number;
+  readonly said: Readonly<Record<string, number | string | boolean>>;
+}
+
+/** The parts of a checkpoint's summary that say how its save went, each said on its span. */
+export const SUMMARY_PARTS = ["save", "cow", "precopy", "pages"] as const;
+
+/**
+ * What the checkpoint summary `summary` (as runsc writes it, parsed) says of its save, its copy-on-write, its pre-copy and its
+ * pages, as span attributes, `alasio.snapshot.summary.<part>.<key>`, a nested map's keys one level down
+ * (`...save.prepare_save_ms.tmpfs`, `...cow.release.aborted`): each number, boolean and string it says; none of what it
+ * says null, nor of its lists. Of every key, as runsc's summary may say more than alasio knows of, every key of which it
+ * keeps the meaning, so a pause's split is on the span whatever phases the release reports. Pure, for tests.
+ */
+export function summaryAttributes(summary: unknown): Readonly<Record<string, number | string | boolean>> {
+  const said: Record<string, number | string | boolean> = {};
+  const put = (name: string, value: unknown, depth: number) => {
+    if (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && value !== "")) said[name] = value;
+    else if (depth < 2 && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, each] of Object.entries(value)) put(`${name}.${key}`, each, depth + 1);
+    }
+  };
+  const parts = summary !== null && typeof summary === "object" ? (summary as Record<string, unknown>) : {};
+  for (const part of SUMMARY_PARTS) {
+    const value = parts[part];
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) put(`alasio.snapshot.summary.${part}`, value, 0);
+  }
+  return said;
 }
 
 /**
@@ -246,9 +277,12 @@ export interface SummarizedImage {
  */
 export const summaryOf = (release: string, path: string): Effect.Effect<SummarizedImage, RunscError> =>
   Effect.tryPromise({
-    try: async () => Schema.decodeUnknownSync(CheckpointSummary)(JSON.parse(await readFile(path, "utf8"))),
+    try: async () => {
+      const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+      return { ...Schema.decodeUnknownSync(CheckpointSummary)(parsed), said: summaryAttributes(parsed) };
+    },
     catch: (cause) => new RunscError({ release, command: "checkpoint --summary-file", reason: `its summary is not one: ${cause instanceof Error ? cause.message : String(cause)}` }),
-  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files } }) => ({
+  }).pipe(Effect.map(({ image: { digest, version, cpu_features, layers, memory_files }, save, said }) => ({
     image: {
       digest,
       version,
@@ -256,6 +290,8 @@ export const summaryOf = (release: string, path: string): Effect.Effect<Summariz
       pageBytes: memory_files.reduce((sum, { layer_bytes }) => sum + layer_bytes.reduce((each, bytes) => each + bytes, 0), 0),
     },
     layers,
+    ...(typeof save?.pause_ms === "number" ? { pauseMs: save.pause_ms } : {}),
+    said,
   })));
 
 /**
@@ -283,6 +319,22 @@ export interface CompactOptions {
  */
 export const VERIFY_STATUSES = { invalid: 3, layerNotFound: 4, notRestorable: 5 } as const;
 
+/**
+ * What `runsc checkpoint` exits with, as the fork's runsc does (runsc/cmd/checkpoint.go), of a
+ * copy-on-write release (one that does not leave the sandbox running) that was aborted
+ * (abortRelease): its image written, the sandbox running on as after a live checkpoint; its image
+ * failed, the sandbox running on all the same; or its image written, but the sandbox stopped, as
+ * runsc could not return it to its CPU limit. Any other failure exits otherwise.
+ */
+export const ABORTED_RELEASE_STATUSES = { imageWritten: 3, imageFailed: 4, stopped: 5 } as const;
+
+/**
+ * What `runsc checkpoint --abort-release` exits with, as the fork's runsc does (runsc/cmd/checkpoint.go
+ * ExitAbortReleaseCoWOff), where the sandbox takes no copy-on-write checkpoints, as one started before they were asked for:
+ * none of its releases can be aborted. Any other failure is of a release not under way now.
+ */
+export const ABORT_RELEASE_COW_OFF = 6;
+
 /** What `runsc image verify --host` found of an image: restorable, or why not, by its exit status, and what it said. */
 export type Verified = { readonly restorable: true } | { readonly restorable: false; readonly status: number; readonly said: string };
 
@@ -297,6 +349,17 @@ export interface Runsc {
    * reading it directly needs, which ends the sandbox unless it is saved live.
    */
   readonly checkpoint: (release: string, options: CheckpointOptions) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
+  /**
+   * Aborts the release under way of a container, by its runtime's id, under `release`, a copy-on-write checkpoint that
+   * does not leave its sandbox running (`runsc checkpoint --abort-release`): its sandbox resumes once its save point is
+   * taken, and runs on, and that checkpoint exits as ABORTED_RELEASE_STATUSES says. Asked of the sandbox whatever its
+   * release's options say now, as nothing but the sandbox knows whether it was started taking copy-on-write checkpoints:
+   * true once asked; it fails where runsc refuses, as where no release of the container is under way, or the sandbox takes
+   * none (ABORT_RELEASE_COW_OFF), which its caller takes as a wait for the release, as a bind waited before.
+   */
+  readonly abortRelease: (release: string, containerId: string) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled>;
+  /** Whether `release`'s runsc options take copy-on-write checkpoints (--cow=on), as its shim's flags say. */
+  readonly copiesOnWrite: (release: string) => Effect.Effect<boolean, RunscError | ReleaseNotInstalled>;
   /** Runs `argv` in a container, by its runtime's id, under `release`, as a process of its own, for `timeoutMs` at most, failing where it fails. */
   readonly exec: (release: string, containerId: string, argv: readonly string[], timeoutMs: number) => Effect.Effect<void, RunscError | ReleaseNotInstalled>;
   /**
@@ -458,6 +521,23 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
   const installed = (release: string): Effect.Effect<void, ReleaseNotInstalled> =>
     releases.pipe(Effect.filterOrFail((names) => names.includes(release), () => new ReleaseNotInstalled({ release })), Effect.asVoid);
 
+  /** The flags of `release`'s shim, from its runtime's options file, failing where it is not readable. */
+  const shimFlags = async (release: string): Promise<readonly string[]> => {
+    const options = join(containerdDir, `${gvisorHandler(release)}.toml`);
+    return runscFlags(await readFile(options, "utf8").catch((cause: unknown) => {
+      throw new Error(`its runtime's options file ${options} is not readable: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }));
+  };
+  /** Whether `release`'s runsc options take copy-on-write checkpoints, as its shim's flags say (--cow=on). */
+  const copiesOnWrite = (release: string): Effect.Effect<boolean, RunscError | ReleaseNotInstalled> =>
+    installed(release).pipe(
+      Effect.andThen(Effect.tryPromise({
+        try: () => shimFlags(release),
+        catch: (cause) => new RunscError({ release, command: "checkpoint", reason: `its options could not be read: ${cause instanceof Error ? cause.message : String(cause)}` }),
+      })),
+      Effect.map((flags) => flags.includes("--cow=on")),
+    );
+
   /**
    * Runs `release`'s runsc's `command` with its shim's flags and `args`, at the lowest priority if `lowest`, stopped and
    * continued as `pausing` says if given; continued as it is killed, so that the signal ends it.
@@ -466,10 +546,7 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
     installed(release).pipe(
       Effect.andThen(Effect.tryPromise({
         try: async (signal) => {
-          const options = join(containerdDir, `${gvisorHandler(release)}.toml`);
-          const flags = runscFlags(await readFile(options, "utf8").catch((cause: unknown) => {
-            throw new Error(`its runtime's options file ${options} is not readable: ${cause instanceof Error ? cause.message : String(cause)}`);
-          }));
+          const flags = await shimFlags(release);
           const argv = [join(releasesDir, release, "runsc"), `--root=${root}`, ...flags, ...command, ...args];
           const [file = "", ...rest] = lowest ? [...LOWEST_PRIORITY, ...argv] : argv;
           return new Promise<Ran>((resolve, reject) => {
@@ -536,6 +613,11 @@ export function makeRunsc({ releasesDir, containerdDir, root, procRoot = "/proc"
         Effect.timeoutOrElse({ duration: killTimeoutMs, orElse: () => Effect.fail(new RunscError({ release, command: `kill ${containerId} KILL`, reason: `it did not end within ${killTimeoutMs / 1000} s` })) }),
         Effect.asVoid,
       ),
+
+    // Asked of the sandbox itself, whatever the release's options say now, as only it knows whether it was started taking
+    // copy-on-write checkpoints: one that was not refuses, as runsc does where no release of it is under way.
+    abortRelease: (release, containerId) => run(release, ["checkpoint"], ["--abort-release", containerId]).pipe(Effect.as(true)),
+    copiesOnWrite: (release) => copiesOnWrite(release),
 
     exec: (release, containerId, argv, timeoutMs) =>
       run(release, ["exec"], [containerId, ...argv]).pipe(

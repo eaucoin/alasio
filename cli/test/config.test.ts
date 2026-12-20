@@ -35,7 +35,7 @@ function directory(t: TestContext): string {
 test("a docker target is defaulted, and keeps the port and storage it was given", () => {
   const decoded = decodeOperatorConfig(PATH, { target: { docker: { apiPort: 41873 } } });
   assert.ok(Result.isSuccess(decoded));
-  assert.deepEqual(decoded.success.target, { docker: { name: "alasio", apiPort: 41873, hostAliases: [], mounts: [], agents: 0, imagePassthrough: true } });
+  assert.deepEqual(decoded.success.target, { docker: { name: "alasio", apiPort: 41873, hostAliases: [], mounts: [], agents: 0, imagePassthrough: true, copyOnWriteSaves: false } });
   assert.deepEqual(decoded.success.install, {});
 });
 
@@ -161,6 +161,20 @@ test("the cluster's nodes serve the session image's files through FUSE passthrou
   assert.equal(refusal({ target: { host: { imagePassthrough: "yes" } } }), `${PATH}: target.host.imagePassthrough Expected boolean`);
   // The installation's sessions know nothing of it: their pods do the same wherever the image is served.
   assert.equal(refusal({ target: { host: {} }, install: { sessions: { imagePassthrough: true } } }), `${PATH}: install.sessions.imagePassthrough Expected no excess property`);
+});
+
+test("the cluster's sandboxes take copy-on-write checkpoints only where the config sets it on, on either target", async () => {
+  /** What `target` resolves to of copy-on-write saves. */
+  const copyOnWriteOf = async (target: Record<string, unknown>) => {
+    const decoded = decodeOperatorConfig(PATH, { target });
+    assert.ok(Result.isSuccess(decoded));
+    const resolved = await run(resolveTarget(decoded.success), { XDG_DATA_HOME: "/data" });
+    assert.ok(resolved._tag === "Host" || resolved._tag === "Docker");
+    return resolved.cluster.copyOnWriteSaves;
+  };
+  assert.deepEqual([await copyOnWriteOf({ host: {} }), await copyOnWriteOf({ host: { copyOnWriteSaves: true } })], [false, true]);
+  assert.deepEqual([await copyOnWriteOf({ docker: { apiPort: 41873 } }), await copyOnWriteOf({ docker: { apiPort: 41873, copyOnWriteSaves: true } })], [false, true]);
+  assert.equal(refusal({ target: { host: { copyOnWriteSaves: "on" } } }), `${PATH}: target.host.copyOnWriteSaves Expected boolean`);
 });
 
 test("the cluster in Docker's registries are k3s's registries.yaml, without a login, which is a secret", async () => {

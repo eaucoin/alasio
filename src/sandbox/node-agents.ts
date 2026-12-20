@@ -72,6 +72,9 @@ interface TaggedHoldings {
 const Prepared = Schema.Struct({ manifest: Manifest, imagePath: Schema.String, source: Schema.Literals(["cache", "bucket"]) });
 export type Prepared = typeof Prepared.Type;
 
+/** An agent's answer to an abort of a release (NodeAgents abortRelease): whether it asked runsc for it. */
+const AbortAsked = Schema.Struct({ asked: Schema.Boolean });
+
 /** What a node's memory budget for what is held ahead of a session's need is, and what is held so, as its agent says (../node-agent/memory.ts nodeMemory). */
 const MemoryBudget = Schema.Struct({ budgetBytes: Schema.Number, budgetedBytes: Schema.Number });
 export type MemoryBudget = typeof MemoryBudget.Type;
@@ -232,6 +235,13 @@ export interface NodeAgents {
    * container; an agent refuses one that is not the bayma of a pool's pod there with 403.
    */
   readonly stop: (node: string, request: StopRequest) => Effect.Effect<void, NodeAgentError | KubeApiError>;
+  /**
+   * Has the agent of `node` abort the release under way of the bound pod `request.pod`, a copy-on-write checkpoint that
+   * does not leave its sandbox running, as a bind of its session asks (../node-agent/agent.ts abortRelease): its sandbox
+   * resumes once its save point is taken, and runs on. Whether it was asked: not under a release whose checkpoints are
+   * not copy-on-write. It fails where the agent's runsc does, as where the release is over.
+   */
+  readonly abortRelease: (node: string, request: { readonly namespace: string; readonly pod: string; readonly containerId: string }) => Effect.Effect<boolean, NodeAgentError | KubeApiError>;
   /**
    * Has the sandbox of the bound pod `request.pod`'s bayma, on `node`, write what it holds of
    * its files through to the node's mount, by `sync`, which its node's agent runs in its
@@ -543,6 +553,8 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
         send(node, `delete ${workspace.environment}/${workspace.workspace}`, { method: "DELETE", path: `/workspaces/${encodeURIComponent(workspace.environment)}/${encodeURIComponent(workspace.workspace)}`, timeout: SHORT_CALL })).pipe(Effect.asVoid),
     attachments: (node) =>
       ask(node, "say what is attached on it", { method: "GET", path: "/attachments", timeout: SHORT_CALL }, Attachments).pipe(Effect.map(({ attachments }) => attachments)),
+    abortRelease: (node, request) =>
+      ask(node, `abort the release of ${request.namespace}/${request.pod}`, { method: "POST", path: "/releases/abort", body: request, timeout: SHORT_CALL }, AbortAsked).pipe(Effect.map(({ asked }) => asked)),
     stop: (node, request) => send(node, `tell ${request.namespace}/${request.pod}'s bayma to go on with its stop`, { method: "POST", path: "/stop", body: request, timeout: SHORT_CALL }).pipe(Effect.asVoid),
     freeze: (node, namespace, pod, lease) =>
       send(node, `freeze ${namespace}/${pod}`, { method: "POST", path: "/freeze", body: { namespace, pod, ...(lease ? { lease } : {}) }, timeout: FREEZE_CALL }).pipe(Effect.asVoid),

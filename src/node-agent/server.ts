@@ -205,6 +205,7 @@ import {
   PrepareRequest,
   ResumeRequest,
   type SandboxUnsaveable,
+  type ReleaseAborted,
   type SaveDeferred,
   WorkspaceRef,
 } from "./agent.ts";
@@ -245,6 +246,7 @@ import {
   RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE,
   HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   SAVES_SYNC_SINCE_VARIABLE,
+  COPIES_ON_WRITE_SINCE_VARIABLE,
   SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
   SNAPSHOT_CACHE_BYTES_VARIABLE,
   SNAPSHOT_CACHE_DIR,
@@ -312,6 +314,8 @@ const BindingRequest = Schema.Struct({
 const DetachRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerIds: Schema.Array(Schema.NonEmptyString) });
 /** What `POST /sync` is given. */
 const SyncRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
+/** A bind's ask that the release under way of a pod's container be aborted (NodeAgent abortRelease). */
+const AbortReleaseRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString });
 /** What `POST /stop` is given. */
 const StopRequest = Schema.Struct({ namespace: Schema.NonEmptyString, pod: Schema.NonEmptyString, containerId: Schema.NonEmptyString, hook: Schema.Array(Schema.String.check(Schema.isPattern(/^\S+$/u))).check(Schema.isMinLength(1)) });
 
@@ -346,6 +350,8 @@ const STATUS: Readonly<Record<string, number>> = {
   SandboxUnsaveable: 410,
   LiveSaveDeferred: 425,
   SaveDeferred: 503,
+  // A release a bind of its session aborted: its sandbox runs on (../gateway/snapshots.ts ABORTED_STATUS).
+  ReleaseAborted: 424,
   JuicefsError: 503,
   StandbyImageRefused: 403,
   StandbyUnavailable: 409,
@@ -462,6 +468,7 @@ export const requestKind = (method: string, url: string): RequestKind => {
   if (method === "POST" && ["/copies", "/collect", "/standby/restore", "/workspaces/clones"].includes(url)) return changes(CHANGE_BOUNDS.operation);
   if (method === "POST" && url === "/sync") return changes(CHANGE_BOUNDS.sync);
   if (method === "POST" && url === "/stop") return changes(CHANGE_BOUNDS.stop);
+  if (method === "POST" && url === "/releases/abort") return changes(CHANGE_BOUNDS.stop);
   if (method === "POST" && url === "/workspaces") return changes(CHANGE_BOUNDS.quota);
   if (method === "DELETE" && WORKSPACE.test(url)) return changes(CHANGE_BOUNDS.quota);
   if (method === "POST" && url === "/attach") return changes(CHANGE_BOUNDS.attach);
@@ -488,7 +495,7 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
   stopWaitMs = HTTP_STOP_WAIT_MS,
 }: NodeAgentServerOptions): Effect.fn.Return<{ readonly port: number }, HttpServerError.ServeError, Scope.Scope> {
   const scope = yield* Effect.scope;
-  const checkpoints = yield* makeOperations<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred>(scope, failureOf);
+  const checkpoints = yield* makeOperations<Manifest, CheckpointFailed | SandboxUnsaveable | LiveSaveDeferred | SaveDeferred | ReleaseAborted>(scope, failureOf);
   const prepares = yield* makeOperations<Prepared, PrepareError>(scope, failureOf);
   const started = answer(202, { state: "running" });
   /** Done as the agent's API stops, before it waits for the requests under way to end: those held for a change (`GET /holdings`) are refused at once. */
@@ -634,6 +641,9 @@ export const serveNodeAgent = Effect.fnUntraced(function*({
     if (method === "POST" && url === "/sync") {
       return body(SyncRequest).pipe(Effect.flatMap(workspaces.sync), Effect.as(HttpServerResponse.empty({ status: 204 })));
     }
+    if (method === "POST" && url === "/releases/abort") {
+      return body(AbortReleaseRequest).pipe(Effect.flatMap(agent.abortRelease), Effect.map((asked) => answer(200, { asked })));
+    }
     if (method === "POST" && url === "/stop") {
       return body(StopRequest).pipe(Effect.flatMap(workspaces.stop), Effect.as(HttpServerResponse.empty({ status: 204 })));
     }
@@ -741,7 +751,8 @@ const CONDITIONS_TRIES = Schedule.min([Schedule.exponential("1 second"), Schedul
  * pages still loading (SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE; none unless given), the first that writes a checkpoint's
  * summary (SAVES_SUMMARY_SINCE_VARIABLE; none unless given), the first that asks bayma's hook over
  * its socket (HOOKS_OVER_SOCKET_SINCE_VARIABLE; none unless given), the first of those that syncs the sandbox
- * itself after the hook's save (SAVES_SYNC_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
+ * itself after the hook's save (SAVES_SYNC_SINCE_VARIABLE; none unless given), the first that takes copy-on-write checkpoints
+ * (COPIES_ON_WRITE_SINCE_VARIABLE; none unless given), the first that checks a restore's files in the
  * bucket itself (RESTORES_WITH_ETAGS_SINCE_VARIABLE; none unless given, each file then looked at as the restore is
  * prepared), the first that writes a restore's pages files through to the node's cache
  * (RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE; none unless given, each image then downloaded whole after its restore),
@@ -779,6 +790,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const restoresByUrlSince = yield* Config.String(RESTORES_BY_URL_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const hooksOverSocketSince = yield* Config.String(HOOKS_OVER_SOCKET_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const savesSyncSince = yield* Config.String(SAVES_SYNC_SINCE_VARIABLE).pipe(Config.withDefault(""));
+  const copiesOnWriteSince = yield* Config.String(COPIES_ON_WRITE_SINCE_VARIABLE).pipe(Config.withDefault(""));
   const current = yield* Config.String(GVISOR_RELEASE_VARIABLE);
   const backgroundReadSeconds = yield* Config.Int(BACKGROUND_READ_SECONDS_VARIABLE);
   const loadingStallSeconds = yield* Config.Int(LOADING_STALL_SECONDS_VARIABLE);
@@ -837,6 +849,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
     restoresWithPagesCacheSince,
     hooksOverSocketSince,
     savesSyncSince,
+    copiesOnWriteSince,
     backgroundReadMs: backgroundReadSeconds * 1000,
     loadingSave: { stallMs: loadingStallSeconds * 1000, ...loadingTimings },
     ...(loadWaitSeconds === undefined ? {} : { loadWait: { waitSeconds: loadWaitSeconds } }),

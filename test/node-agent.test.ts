@@ -72,7 +72,8 @@ import { COMMAND_TIMEOUT_MS } from "../src/node-agent/juicefs.ts";
 import { type HostCommands, type HostRun, makeHostCommands, NODE_PATH } from "../src/node-agent/host.ts";
 import { egressGap, listedEgressGap, type PodAddress } from "../src/node-agent/kube-router.ts";
 import type { NodeMemory } from "../src/node-agent/memory.ts";
-import { type CheckpointOptions, FAIL_LOAD_TIMEOUT_MS, KILL_TIMEOUT_MS, makeRunsc, type ReleaseNotInstalled, type Runsc, RunscError, runscFlags, SandboxGone } from "../src/node-agent/runsc.ts";
+import { gvisorHandler } from "../src/node-agent/names.ts";
+import { ABORT_RELEASE_COW_OFF, type CheckpointOptions, FAIL_LOAD_TIMEOUT_MS, KILL_TIMEOUT_MS, makeRunsc, type ReleaseNotInstalled, type Runsc, RunscError, runscFlags, SandboxGone, summaryAttributes } from "../src/node-agent/runsc.ts";
 import { makeS3Bucket, type S3Options, sigV4Authorization } from "../src/node-agent/s3.ts";
 import { makeStoreProxy, type StoreProxy } from "../src/node-agent/store-proxy.ts";
 import { makeStoreUrls, SIGNED_BEFORE_MS } from "../src/node-agent/store-urls.ts";
@@ -274,6 +275,8 @@ interface NodeOptions {
   readonly hooksOverSocketSince?: string;
   /** The first release that syncs the sandbox itself after its hook's save, none unless given (NodeAgentOptions savesSyncSince). */
   readonly savesSyncSince?: string;
+  /** The first release that takes copy-on-write checkpoints, none unless given (NodeAgentOptions copiesOnWriteSince). */
+  readonly copiesOnWriteSince?: string;
   readonly loadWait?: NodeAgentOptions["loadWait"];
   /** The first release that checks a restore's files in the bucket itself, none unless given (NodeAgentOptions restoresWithETagsSince). */
   readonly restoresWithETagsSince?: string;
@@ -313,7 +316,7 @@ async function withBucket(
   const root = mkdtempSync(join(tmpdir(), "alasio-node-agent-"));
   const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
   const bucket = makeS3Bucket({ endpoint: s3.endpoint, region: "us-east-1", bucket: "snapshots", ...CREDENTIALS, ...resends });
-  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", savesSyncSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores, clears }: NodeOptions = {}) =>
+  const node = (name: string, { releases: installed = [RELEASE], budget = 1024 ** 3, runsc: changed = (runsc) => runsc, socket = false, quietMs, preparedForMs, inspectTimeoutMs, loadingSave, savesWithLoadWaitSince = "", savesSummarySince = "", hooksOverSocketSince = "", savesSyncSince = "", copiesOnWriteSince = "", loadWait, restoresWithETagsSince = "", restoresWithPagesCacheSince = "", restoresByUrlSince = "", backgroundReadMs = BACKGROUND_READ_MS, admitted, admissionWaitMs, pods, cache: cached = (cache) => cache, onePassSaves, deltaAfterColdRestore, releaseYieldMs = 0, restores, clears }: NodeOptions = {}) =>
     Effect.gen(function*() {
       const releases = fakeReleases(join(root, name), installed);
       const cacheDir = join(root, name, "cache");
@@ -353,6 +356,7 @@ async function withBucket(
         restoresWithPagesCacheSince,
         hooksOverSocketSince,
         savesSyncSince,
+        copiesOnWriteSince,
         ...(loadWait === undefined ? {} : { loadWait }),
         backgroundReadMs,
         ...(inspectTimeoutMs === undefined ? {} : { inspectTimeoutMs }),
@@ -1248,7 +1252,8 @@ test("a checkpoint is traced step by step: its wait for the workspace, runsc's s
       assert.deepEqual(inTurn(steps), ["lock", "runsc", "inspect", "layers", "cache", "digest", "upload", "heads", "commit"].map((name) => `alasio.node_agent.checkpoint.${name}`));
       assert.ok(step("verify") && step("sync"));
       assert.ok(steps.every((span) => span.attributes["alasio.sandbox.name"] === "fs-abc"));
-      assert.equal(step("runsc")?.attributes["alasio.snapshot.pause_ms"], manifest.pauseMs);
+      assert.equal(typeof step("runsc")?.attributes["alasio.snapshot.run_ms"], "number");
+      assert.equal(endedSpan("alasio.node_agent.checkpoint").attributes["alasio.snapshot.pause_ms"], manifest.pauseMs);
       const upload = step("upload");
       assert.ok(upload);
       const [image] = manifest.layers;
@@ -1291,6 +1296,12 @@ test("a checkpoint under a release that writes its summary reads its image's des
       assert.ok(summary?.startsWith(join(there.cacheDir, "main", "fs-abc", "layers", ".")) && summary.endsWith(".summary.json"), checkpointed?.join(" "));
       assert.deepEqual(calls.filter((args) => args.includes("image")).map((args) => args.slice(2, 4).join(" ")), ["image verify"]);
       assert.deepEqual(delta.cpuFeatures, ["sse", "avx", "avx512f"]);
+      // What its summary says of its save, its pause split into its phases, on its span, but what it says null.
+      const said = endedSpan("alasio.node_agent.checkpoint").attributes;
+      assert.deepEqual(
+        ["save.pause_ms", "save.prepare_save_ms.tmpfs", "save.prepare_save_ms.unsavable_mappings", "save.network_pause_ms", "save.kernel_ms", "save.memory_files_ms", "save.overall_ms", "save.kernel_objects", "pages.written_bytes", "save.split_fs_ms", "save.gc_ms"].map((key) => said[`alasio.snapshot.summary.${key}`]),
+        [1.5, 0.2, 0.1, 0.3, 0.7, 0.4, 1.4, 1200, 4096, undefined, undefined],
+      );
       assert.deepEqual(delta.layers.slice(1), base.layers);
       assert.equal(existsSync(summary ?? ""), false);
       // One under a release before the first that writes one is described by runsc as before.
@@ -1298,6 +1309,7 @@ test("a checkpoint under a release that writes its summary reads its image's des
       const asked = before.releases.calls(RELEASE).length;
       yield* before.agent.checkpoint(request("fs-other"));
       const described = before.releases.calls(RELEASE).slice(asked);
+      assert.equal(endedSpan("alasio.node_agent.checkpoint").attributes["alasio.snapshot.summary.save.pause_ms"], undefined);
       assert.ok(!described.find((args) => args.includes("checkpoint"))?.some((arg) => arg.startsWith("--summary-file=")));
       assert.deepEqual(described.filter((args) => args.includes("inspect") || args.includes("layers")).map((args) => args.slice(2, 4).join(" ")), ["image inspect", "image layers"]);
       // Its summary not written: the checkpoint fails, what it staged gone, its snapshot forgotten as a failed release's is.
@@ -1305,7 +1317,7 @@ test("a checkpoint under a release that writes its summary reads its image's des
       there.releases.runs(CONTAINER, RELEASE, SESSIONS, POD);
       assert.match(failure(yield* Effect.exit(there.agent.checkpoint(request("fs-abc")))), /checkpoint --summary-file of 20260921\.0-eaucoin\.8 failed: its summary is not one: .*ENOENT/u);
       assert.equal(cachesAny(there, "fs-abc"), false);
-    })
+    }).pipe(Effect.provide(TracingLayer))
   ));
 
 test("a checkpoint under a release that asks bayma's hook over its socket asks it there, in the hook's state directory, its save bound as the hook bounds its own, and runs no hook; its resume tells why the sandbox stopped, where it was told; under a release before, the hook runs, and its resume tells nothing", () =>
@@ -2499,6 +2511,216 @@ test("a checkpoint taken live leaves its sandbox running, records what bayma sai
       assert.deepEqual(yield* here.agent.current(workspace), whole);
       assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
       assert.equal((yield* here.agent.checkpoint(live("fs-abc"))).layers.length, 1);
+    })
+  ));
+
+/** Makes `release`'s runsc options, on the node whose releases are `releases`, take copy-on-write checkpoints, as an installation that asks for them does. */
+const copyOnWrite = (releases: { readonly containerdDir: string }, release = RELEASE) =>
+  writeFileSync(join(releases.containerdDir, `${gvisorHandler(release)}.toml`), 'restore_direct = true\n\n[runsc_config]\n  systemd-cgroup = "true"\n  cow = "on"\n');
+
+test("an abort asked of a sandbox that takes no copy-on-write checkpoints, as runsc of a release that takes them says (its exit 6), is not asked, so a bind waits for the release and asks no more; any other refusal fails, as one of a release not under way yet, and so does 6 of a release before", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const asked = { namespace: SESSIONS, pod: POD, containerId: CONTAINER };
+      const here = yield* node("node-1", { copiesOnWriteSince: RELEASE });
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true);
+      const dir = here.releases.dirOf(RELEASE);
+      writeFileSync(join(dir, "abort-status"), String(ABORT_RELEASE_COW_OFF));
+      const logged: string[] = [];
+      const answer = yield* here.agent.abortRelease(asked).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push([message].flat().join(" ")))])));
+      assert.equal(answer, false);
+      assert.ok(logged.includes(`the sandbox of ${SESSIONS}/${POD} takes no copy-on-write checkpoints, so its release is not aborted, but waited for`), logged.join("\n"));
+      writeFileSync(join(dir, "abort-status"), "1");
+      assert.match(failure(yield* Effect.exit(here.agent.abortRelease(asked))), /takes no copy-on-write checkpoints/u);
+
+      const before = yield* node("node-2", { copiesOnWriteSince: "20261102.0-eaucoin.99" });
+      before.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true);
+      writeFileSync(join(before.releases.dirOf(RELEASE), "abort-status"), String(ABORT_RELEASE_COW_OFF));
+      assert.match(failure(yield* Effect.exit(before.agent.abortRelease(asked))), /takes no copy-on-write checkpoints/u);
+    })
+  ));
+
+test("a copy-on-write release aborted for a bind of its session as it saves runs on: its image written, committed as a live save's, the base of its next; or failed, its snapshot kept as it was, its next whole; or, its sandbox stopped all the same, a release's", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      const stateDir = stateDirIn(volume);
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1");
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      const dir = here.releases.dirOf(RELEASE);
+      const asked = { namespace: SESSIONS, pod: POD, containerId: CONTAINER };
+      // Asked of the sandbox whatever its release's options say, as only it knows how it was started: none under way, runsc says so.
+      assert.match(failure(yield* Effect.exit(here.agent.abortRelease(asked))), /no copy-on-write release of .* is under way/u);
+      assert.ok(here.releases.calls(RELEASE).some((args) => args.includes("--abort-release")));
+      copyOnWrite(here.releases);
+      assert.match(failure(yield* Effect.exit(here.agent.abortRelease(asked))), /no copy-on-write release of .* is under way/u);
+      const before = yield* here.agent.checkpoint(live("fs-abc"));
+
+      /** A release of the workspace, aborted once its save is under way, runsc exiting with `status`. */
+      const aborted = (status: number) =>
+        Effect.gen(function*() {
+          writeFileSync(join(dir, "aborted-status"), String(status));
+          writeFileSync(join(dir, "hold-checkpoint"), "");
+          const releasing = yield* Effect.forkChild(Effect.exit(here.agent.checkpoint({ ...request("fs-abc"), stateDir: STATE_DIR })));
+          while (!existsSync(join(dir, "releasing"))) yield* Effect.sleep(20);
+          assert.equal(yield* here.agent.abortRelease(asked), true);
+          const ended = yield* Fiber.join(releasing);
+          rmSync(join(dir, "hold-checkpoint"), { force: true });
+          return ended;
+        });
+
+      // Its image written: committed as a live save's, of what bayma caught, the current snapshot, the base of its next.
+      const written = yield* aborted(3);
+      assert.match(failure(written), /^the release of main\/fs-abc was aborted, and its sandbox runs on: its image committed as the snapshot \S+, as a live save's$/u);
+      const current = yield* here.agent.current(workspace);
+      assert.ok(current !== null && current.snapshot !== before.snapshot);
+      assert.deepEqual([current.live, current.caught], [{ stateDir: STATE_DIR, ...CAUGHT }, undefined]);
+      const next = yield* here.agent.checkpoint(live("fs-abc"));
+      assert.deepEqual(next.layers.slice(1), current.layers);
+
+      // Its image failed: its snapshot kept as it was, nothing of it staged left, its next whole.
+      const failed = yield* aborted(4);
+      assert.match(failure(failed), /^the release of main\/fs-abc was aborted, and its sandbox runs on: its image failed \(.*copy-on-write staging and its reserve are full.*\), its snapshot kept as it was$/u);
+      assert.deepEqual(yield* here.agent.current(workspace), next);
+      assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
+      assert.equal((yield* here.agent.checkpoint(live("fs-abc"))).layers.length, 1);
+
+      // Its sandbox stopped all the same, as runsc could not return it to its CPU limit: a release's snapshot.
+      const stopped = yield* aborted(5);
+      assert.ok(Exit.isSuccess(stopped));
+      assert.deepEqual([stopped.value.caught, stopped.value.live], [{ stateDir: STATE_DIR, ...CAUGHT }, undefined]);
+      assert.deepEqual(yield* here.agent.current(workspace), stopped.value);
+    })
+  ));
+
+test("a copy-on-write release aborted as its sandbox's restore reads the bucket still leaves those reads alone, as its sandbox runs on and loads on; one whose image was written but not committed keeps its snapshot as it was, and forgets and revokes nothing", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const taker = yield* node("node-1");
+      const manifest = yield* taker.agent.checkpoint(request("fs-abc"));
+      const own = `main/fs-abc/layers/${manifest.layers[0]?.digest}/pages.img`;
+      // Restored from the bucket on another node, and resumed: its restore reads on in the background, by its token.
+      const other = yield* node("node-2", { quietMs: 60_000 });
+      yield* other.cache.clear("main", "fs-abc");
+      const prepared = yield* preparing(other.agent, workspace);
+      const token = tokenIn(prepared.imagePath);
+      yield* other.agent.resume(resumeRequest(manifest.snapshot));
+      assert.equal(yield* throughProxy(other, token, own), 200);
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      mkdirSync(stateDirIn(volume), { recursive: true });
+      writeFileSync(join(stateDirIn(volume), "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      other.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      copyOnWrite(other.releases);
+      const dir = other.releases.dirOf(RELEASE);
+      const asked = { namespace: SESSIONS, pod: POD, containerId: CONTAINER };
+      const aborted = Effect.gen(function*() {
+        writeFileSync(join(dir, "aborted-status"), "3");
+        writeFileSync(join(dir, "hold-checkpoint"), "");
+        const releasing = yield* Effect.forkChild(Effect.exit(other.agent.checkpoint({ ...request("fs-abc"), stateDir: STATE_DIR })));
+        while (!existsSync(join(dir, "releasing"))) yield* Effect.sleep(20);
+        assert.equal(yield* other.agent.abortRelease(asked), true);
+        const ended = yield* Fiber.join(releasing);
+        rmSync(join(dir, "hold-checkpoint"), { force: true });
+        return ended;
+      });
+      // Aborted, its image committed: its restore's reads go on, as its sandbox loads on.
+      const written = yield* aborted;
+      assert.match(failure(written), /its image committed as the snapshot \S+, as a live save's$/u);
+      assert.equal(yield* throughProxy(other, token, own), 200);
+      const before = yield* other.agent.current(workspace);
+      assert.ok(before);
+      // Aborted, its image written but its commit failing, as one another runsc saved is refused: kept as it was, nothing
+      // forgotten nor revoked, and its next save whole, as nothing it could build on was kept.
+      writeFileSync(join(dir, "saved-by"), "release-another");
+      const uncommitted = yield* aborted;
+      rmSync(join(dir, "saved-by"), { force: true });
+      assert.match(failure(uncommitted), /^the release of main\/fs-abc was aborted, and its sandbox runs on: its image failed \(its image was written, but committing it failed: .*\), its snapshot kept as it was$/u);
+      assert.deepEqual(yield* other.agent.current(workspace), before);
+      assert.equal(yield* throughProxy(other, token, own), 200);
+    })
+  ));
+
+test("a release that ends its pod, as a drain's or a deleted pod's does, is never aborted for a bind, its save keeping the session; and a release's save exiting as an aborted one's would, under a runsc that exits so for another reason, is not taken as aborted unless it was a release", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      mkdirSync(stateDirIn(volume), { recursive: true });
+      writeFileSync(join(stateDirIn(volume), "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1");
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      copyOnWrite(here.releases);
+      const dir = here.releases.dirOf(RELEASE);
+      const asked = { namespace: SESSIONS, pod: POD, containerId: CONTAINER };
+      writeFileSync(join(dir, "hold-checkpoint"), "");
+      const ending = yield* Effect.forkChild(Effect.exit(here.agent.checkpoint({ ...request("fs-abc"), stateDir: STATE_DIR, ending: true })));
+      while (!existsSync(join(dir, "releasing"))) yield* Effect.sleep(20);
+      assert.equal(yield* here.agent.abortRelease(asked), false);
+      assert.ok(!existsSync(join(dir, "abort-release")));
+      rmSync(join(dir, "hold-checkpoint"), { force: true });
+      assert.ok(Exit.isSuccess(yield* Fiber.join(ending)));
+      // A live save exiting 3, as no runsc's live save does: a failure, never a release aborted.
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      writeFileSync(join(dir, "checkpoint-status"), "3");
+      const odd = yield* Effect.exit(here.agent.checkpoint(live("fs-abc")));
+      rmSync(join(dir, "checkpoint-status"), { force: true });
+      assert.ok(Exit.isFailure(odd) && !/was aborted/u.test(failure(odd)), failure(odd));
+    })
+  ));
+
+test("a copy-on-write save says the pause its summary says, not runsc's whole run; and a release aborted, its image failing, is counted aborted", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      mkdirSync(stateDirIn(volume), { recursive: true });
+      writeFileSync(join(stateDirIn(volume), "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1", { savesSummarySince: RELEASE });
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      copyOnWrite(here.releases);
+      // The fake's summary says 1.5 ms.
+      assert.equal((yield* here.agent.checkpoint(live("fs-abc"))).pauseMs, 2);
+      const dir = here.releases.dirOf(RELEASE);
+      const counted = yield* Effect.promise(() => added("alasio.node_agent.checkpoints", () => Effect.runPromise(Effect.gen(function*() {
+        writeFileSync(join(dir, "aborted-status"), "4");
+        writeFileSync(join(dir, "hold-checkpoint"), "");
+        const releasing = yield* Effect.forkChild(Effect.exit(here.agent.checkpoint({ ...request("fs-abc"), stateDir: STATE_DIR })));
+        while (!existsSync(join(dir, "releasing"))) yield* Effect.sleep(20);
+        yield* here.agent.abortRelease({ namespace: SESSIONS, pod: POD, containerId: CONTAINER });
+        yield* Fiber.join(releasing);
+        rmSync(join(dir, "hold-checkpoint"), { force: true });
+      }))));
+      assert.deepEqual(Object.keys(counted).filter((each) => each.includes("ReleaseAborted") || each.includes("RunscError")), ["alasio.node_agent.checkpoint.outcome=ReleaseAborted"]);
+    })
+  ));
+
+test("a live copy-on-write save that finds its staging full is deferred: what it wrote unstaged, its snapshot kept, its sandbox running on, and its next a delta of the same base, its writes since still tracked", () =>
+  withBucket(({ node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const volume = mkdtempSync(join(tmpdir(), "alasio-volume-"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(volume, { recursive: true, force: true })));
+      mkdirSync(stateDirIn(volume), { recursive: true });
+      writeFileSync(join(stateDirIn(volume), "last-save.json"), JSON.stringify({ schemaVersion: 1, ...CAUGHT }));
+      const here = yield* node("node-1");
+      here.releases.runs(CONTAINER, RELEASE, SESSIONS, POD, true, [{ destination: "/attach", source: volume }]);
+      copyOnWrite(here.releases);
+      const first = yield* here.agent.checkpoint(live("fs-abc"));
+      const dir = here.releases.dirOf(RELEASE);
+      writeFileSync(join(dir, "fail-checkpoint"), "checkpoint failed: a write waited 10ms for captured pages to be written: copy-on-write staging and its reserve are full");
+      const deferred = yield* Effect.exit(here.agent.checkpoint(live("fs-abc")));
+      rmSync(join(dir, "fail-checkpoint"));
+      assert.match(failure(deferred), /^the save of main\/fs-abc is deferred, a write of its sandbox finding its copy-on-write staging full, its store lagging its writes: .*; its snapshot is kept, and its sandbox runs on$/u);
+      assert.deepEqual(yield* here.agent.current(workspace), first);
+      assert.deepEqual(readdirSync(join(here.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
+      const next = yield* here.agent.checkpoint(live("fs-abc"));
+      assert.deepEqual(next.layers.slice(1), first.layers);
     })
   ));
 
@@ -7142,3 +7364,29 @@ test("alasio attaches and detaches a workspace through the node's agent, and rea
       assert.equal(another._tag === "NodeAgentError" && another.status, 400);
     })
   ));
+
+test("what a checkpoint's summary says of its save, its copy-on-write, its pre-copy and its pages is said as span attributes, a nested map's keys one level down, every number, boolean and string but what it says null, empty or of its lists, whatever keys runsc adds", () => {
+  assert.deepEqual(summaryAttributes({
+    schema: 1,
+    image: { digest: "d", layers: ["a"] },
+    save: { pause_ms: 2.5, prepare_save_ms: { tmpfs: 0.5, "9p": 1 }, split_fs_ms: null, a_new_phase_ms: 0.25 },
+    cow: { fallback: "", freeze_ms: 0.75, staging_peak_bytes: 8388608, release: { aborted: true, resumed_after_abort_ms: 3 } },
+    precopy: { rounds: 2, stop: "converged", converged: true },
+    pages: { written_bytes: 4096, extents: [1, 2] },
+  }), {
+    "alasio.snapshot.summary.save.pause_ms": 2.5,
+    "alasio.snapshot.summary.save.prepare_save_ms.tmpfs": 0.5,
+    "alasio.snapshot.summary.save.prepare_save_ms.9p": 1,
+    "alasio.snapshot.summary.save.a_new_phase_ms": 0.25,
+    "alasio.snapshot.summary.cow.freeze_ms": 0.75,
+    "alasio.snapshot.summary.cow.staging_peak_bytes": 8388608,
+    "alasio.snapshot.summary.cow.release.aborted": true,
+    "alasio.snapshot.summary.cow.release.resumed_after_abort_ms": 3,
+    "alasio.snapshot.summary.precopy.rounds": 2,
+    "alasio.snapshot.summary.precopy.stop": "converged",
+    "alasio.snapshot.summary.precopy.converged": true,
+    "alasio.snapshot.summary.pages.written_bytes": 4096,
+  });
+  assert.deepEqual(summaryAttributes(null), {});
+  assert.deepEqual(summaryAttributes({ save: null, cow: [1] }), {});
+});

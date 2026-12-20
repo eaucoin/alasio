@@ -17,7 +17,17 @@
  *   `summary-cpu-features` where there is one, none while a file `no-summary` is beside it.
  *   Or it fails, saying so, or what the file says where it says anything, while
  *   a file `fail-checkpoint` is beside it, or takes a
- *   minute while one `hang-checkpoint` is, or waits while one `hold-checkpoint` is;
+ *   minute while one `hang-checkpoint` is, or waits while one `hold-checkpoint` is. One that
+ *   takes copy-on-write checkpoints (its shim's flags say --cow=on) and does not leave the
+ *   sandbox running is a release, which, while it waits, marks itself `releasing` beside it,
+ *   and is aborted once a file `abort-release` is beside it: it then writes its image and
+ *   exits with 3, or as a file `aborted-status` says, 5, or 4 without writing it, its error
+ *   saying its staging filled, as the fork's runsc does (runsc/cmd/checkpoint.go); any other,
+ *   once written, exits as a file `checkpoint-status` beside it says, where there is one;
+ * - `checkpoint --abort-release ID`: aborts the release under way, as `abort-release`
+ *   beside it says, or fails, saying no release of ID is under way, while none is `releasing`;
+ *   or, while a file `abort-status` is beside it, exits as it says, saying of 6 that the
+ *   sandbox takes no copy-on-write checkpoints, as the fork's runsc does of one started so;
  * - `image inspect --json DIR`: describes the image, as saved by the release's runsc, whose
  *   version is `release-RELEASE` (or what a file `saved-by` beside it says), with the CPU
  *   features of `image-cpu-features`, its digest that of its pages metadata but for the page
@@ -79,14 +89,17 @@ import { gvisorHandler } from "../../src/node-agent/names.ts";
 const INSPECTED = readFileSync(new URL("./runsc-image-inspect.json", import.meta.url), "utf8");
 
 const SCRIPT = `#!/usr/bin/env node
-const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { basename, join } = require("node:path");
 const here = __dirname;
 const args = process.argv.slice(2);
 appendFileSync(join(here, "calls.jsonl"), JSON.stringify(args) + "\\n");
 const read = (name, otherwise) => (existsSync(join(here, name)) ? readFileSync(join(here, name), "utf8").trim() : otherwise);
-const rest = args.filter((arg) => !arg.startsWith("--root=") && !arg.startsWith("--systemd-cgroup="));
+// The shim's flags (its options file's, --root=, --systemd-cgroup=, --cow=) come before the command, and rest from it on.
+const commandAt = args.findIndex((arg) => !arg.startsWith("--"));
+const globals = commandAt < 0 ? args : args.slice(0, commandAt);
+const rest = commandAt < 0 ? [] : args.slice(commandAt);
 const flag = (name) => rest.find((arg) => arg.startsWith("--" + name + "="))?.slice(name.length + 3);
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 // An image's pages metadata, as runsc writes it: its metadata, the image's digest the SHA-256 of it alone, then its page
@@ -125,20 +138,43 @@ const checkpoint = () => {
     writeFileSync(summary, JSON.stringify({
       schema: 1,
       image: { digest: digestOf(meta), version: read("saved-by", "release-" + basename(here)), cpu_features: read("summary-cpu-features", read("image-cpu-features", "sse,avx")), layers, memory_files: [{ layer_bytes: [4096] }], files: [] },
-      save: { pause_ms: 1.5 },
+      // As the fork's release says a save's phases (pkg/sentry/state/summary): its pause and what it took, by part.
+      save: { pause_ms: 1.5, prepare_save_ms: { unsavable_mappings: 0.1, tmpfs: 0.2 }, cpuid_ms: 0.01, network_pause_ms: 0.3, kernel_ms: 0.7, split_fs_ms: null, memory_files_ms: 0.4, overall_ms: 1.4, gc_ms: null, gc_world_stopped_ms: null, kernel_objects: 1200, kernel_bytes: 65536 },
       precopy: null,
-      pages: null,
+      pages: { written_bytes: 4096, precopied_bytes: 0, base_bytes: 0, unchanged_by_hash_bytes: 0, zero_bytes: 0, extents: 1 },
+      cow: null,
     }));
   }
 };
-if (rest[0] === "checkpoint") {
+if (rest[0] === "checkpoint" && rest.includes("--abort-release")) {
+  if (existsSync(join(here, "abort-status"))) { process.stderr.write("aborting the release: the sandbox of " + rest[rest.length - 1] + " takes no copy-on-write checkpoints\\n"); process.exit(Number(read("abort-status", "6"))); }
+  if (!existsSync(join(here, "releasing"))) { process.stderr.write("aborting the release: no copy-on-write release of " + rest[rest.length - 1] + " is under way\\n"); process.exit(1); }
+  writeFileSync(join(here, "abort-release"), "");
+} else if (rest[0] === "checkpoint") {
   if (existsSync(join(here, "fail-checkpoint"))) { process.stderr.write((readFileSync(join(here, "fail-checkpoint"), "utf8") || "checkpoint failed: the sandbox is gone") + "\\n"); process.exit(128); }
   if (existsSync(join(here, "hang-checkpoint"))) { setTimeout(() => {}, 60000); return; }
+  // A copy-on-write release, which an abort ends while it waits, as runsc's does.
+  const release = globals.includes("--cow=on") && !rest.includes("--leave-running");
   if (existsSync(join(here, "hold-checkpoint"))) {
-    const held = setInterval(() => { if (!existsSync(join(here, "hold-checkpoint"))) { clearInterval(held); checkpoint(); } }, 20);
+    if (release) writeFileSync(join(here, "releasing"), "");
+    const held = setInterval(() => {
+      if (release && existsSync(join(here, "abort-release"))) {
+        clearInterval(held);
+        rmSync(join(here, "abort-release"), { force: true });
+        rmSync(join(here, "releasing"), { force: true });
+        const status = Number(read("aborted-status", "3"));
+        if (status === 4) { process.stderr.write("checkpoint failed, but its release was aborted: the container runs on: a write waited 10ms for captured pages to be written: copy-on-write staging and its reserve are full\\n"); process.exit(4); }
+        checkpoint();
+        process.stdout.write("checkpoint written; its release was aborted: the container runs on\\n");
+        process.exit(status);
+      }
+      if (!existsSync(join(here, "hold-checkpoint"))) { clearInterval(held); rmSync(join(here, "releasing"), { force: true }); checkpoint(); }
+    }, 20);
     return;
   }
   checkpoint();
+  // Written, then exiting as a file checkpoint-status says, as a runsc of another contract might.
+  if (existsSync(join(here, "checkpoint-status"))) process.exit(Number(read("checkpoint-status", "0")));
 } else if (rest[0] === "image" && rest[1] === "inspect") {
   const image = rest[rest.length - 1];
   const inspect = () => {

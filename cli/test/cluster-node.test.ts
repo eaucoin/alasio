@@ -204,6 +204,16 @@ test("stargz-snapshotter's daemon serves the session image's files through FUSE 
   assert.deepEqual([configured(true), configured(false)], [stargzConfig(undefined, true), stargzConfig(undefined, false)]);
 });
 
+test("a node's gVisor releases take copy-on-write checkpoints, from the first pinned that does, only where its config asks", () => {
+  const release = "20261102.0-eaucoin.13";
+  const options = (copyOnWriteSaves?: boolean) =>
+    nodeFiles({ role: "server", storagePath: "/var/lib/alasio", gvisor: [release], imagePassthrough: true, ...(copyOnWriteSaves === undefined ? {} : { copyOnWriteSaves }) }).get(`/var/lib/rancher/k3s/agent/etc/containerd/runsc-${release.replaceAll(".", "-")}.toml`) ?? "";
+  assert.match(options(true), /\n {2}cow = "on"\n/u);
+  assert.doesNotMatch(options(false), /cow =/u);
+  assert.doesNotMatch(options(), /cow =/u);
+  assert.notEqual(options(true), "");
+});
+
 /** The archive of gVisor's `release`, downloaded into `directory`, as the operator's command leaves it for root. */
 function downloaded(directory: string, release = "20990101.0", releases: FakeReleases = fakeReleases({ gvisor: [release] })): Artifact {
   const download = downloads(releases.pins).gvisor.get(release);
