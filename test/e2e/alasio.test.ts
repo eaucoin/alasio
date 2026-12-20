@@ -3575,7 +3575,13 @@ if (inShard("tiers")) {
       assert.ok(outcome.outcome === "reclaimed" || outcome.outcome === "partial", said);
       assert.ok(outcome.movedBytes > 128 * 1024 ** 2, said);
       const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
-      const only = (lines: readonly string[]) => assert.ok(lines.every((line) => line.startsWith(slice)), `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")}`);
+      // memory.stat counts a cgroup's descendants: the pod's slice's ancestors say what it holds, and no more where it alone holds any.
+      const only = (lines: readonly string[]) => {
+        const held = new Map(lines.map((line) => [line.slice(0, line.lastIndexOf(" ")), Number(line.slice(line.lastIndexOf(" ") + 1))] as const));
+        const ofSlice = held.get(slice);
+        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && bytes === ofSlice)));
+        assert.deepEqual(others, [], `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")}`);
+      };
       only(await zswapped());
       assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
       // Pressure: the host's own memory taken down to 512 MiB above kubelet's soft eviction threshold, held 15 s, off swap.
