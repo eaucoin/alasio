@@ -902,6 +902,35 @@ test("a frozen session idle past the policy's point for its reclaim is reclaimed
   }
 });
 
+test("where the gateway reclaims none, a frozen session whose Lease says it was reclaimed, before reclaims were turned off, is released as any frozen one: thawed and saved", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  try {
+    const node = { availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0 };
+    const nodeAgents: NodeAgents = {
+      ...recorded.agents,
+      memory: () => Effect.sync(() => ({ ...node, sandboxes: [{ namespace: env.namespace, pod: "none-0", bytes: 512 * 1024 ** 2 }] })),
+      current: () => Effect.succeed({ snapshot: "s-live", release: "r1", durability: "store", live: { stateDir: "/state", generation: 1, running: [] } } as unknown as Manifest),
+    };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, memoryFreshMs: 0 };
+    const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
+    const { key, pod } = await frozenSession(env, of, stand, recorded, "fs-was-reclaimed");
+    const lease = await run(readLease(env.none, key));
+    assert.ok(lease);
+    await run(markReclaimed(lease, { movedBytes: 512 * 1024 ** 2, zswapBytes: 128 * 1024 ** 2 }));
+    const sweep = async () => Effect.runPromise(Effect.provide((await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents)).sessions.sweep, Layer.fresh(KubeClient.layer)));
+    node.budgetedBytes = node.budgetBytes + 1;
+    recorded.asked.splice(0);
+    assert.deepEqual(await sweep(), [key]);
+    await letGo(env.none, key);
+    assert.ok(recorded.asked.some((each) => each.startsWith(`thaw node-a ${env.namespace}/${pod}`)), recorded.asked.join("\n"));
+    assert.ok(!recorded.asked.includes(`record ${env.namespace}/fs-was-reclaimed released into s-live`), recorded.asked.join("\n"));
+  } finally {
+    stand.close();
+  }
+});
+
 test("a reclaimed session thawed on a node whose memory would fall short of the policy's trigger once its pages come back has the oldest other frozen session there released for room, in the background, its thaw waiting on none of it", async () => {
   const env = await environment(2, { gvisor: true });
   const stand = await bayma();

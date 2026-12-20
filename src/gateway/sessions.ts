@@ -503,7 +503,8 @@ export const makeSessions = Effect.fnUntraced(function*(
             saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
             return yield* through;
           }
-          // A frozen one thawed first, as its save runs in it.
+          // A frozen one thawed first, as its save runs in it: one reclaimed whose idle save is no longer its snapshot among
+          // them, room made first for its pages coming back as a bind's thaw makes it (thawed, roomToThaw).
           yield* thawed(pool, sessionKey(volumeId), name);
           saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
           if (saved && (yield* snapshots.save(pool, volumeId, name)) === "keep") return yield* new BindStepFailed({ reason: `its sandbox was not saved, and runs on` });
@@ -516,9 +517,12 @@ export const makeSessions = Effect.fnUntraced(function*(
   /**
    * Where `volumeId` of `pool` is frozen, reclaimed, and its idle save, taken live as it idled, is its snapshot still, as its
    * freeze required: its release recorded into that save, and true; false otherwise, its release to thaw and save it as any.
+   * Where the gateway reclaims none, false at once, its Lease not read: a session reclaimed before reclaims were turned off is
+   * thawed and saved as any frozen one, its pages faulted back as its save reads them, as the swap's removal would.
    */
   const releasedReclaimed = (pool: Pool, volumeId: string, name: string): Effect.Effect<boolean, KubeApiError | NodeAgentError> =>
     Effect.gen(function*() {
+      if (!freeze?.reclaim) return false;
       const lease = yield* Effect.provideService(readLease(pool, sessionKey(volumeId)), KubeClient, kube);
       if (!lease || !frozen(lease) || reclaimedOf(lease) === null || lease.spec?.holderIdentity !== name) return false;
       if ((yield* snapshots.liveSnapshotOf(pool, volumeId)) === null) return false;

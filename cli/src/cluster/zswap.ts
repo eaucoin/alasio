@@ -130,6 +130,13 @@ export class ZswapRefused extends Schema.TaggedError<ZswapRefused>()("ZswapRefus
   }
 }
 
+/** The swap was turned on, but the checks of its gate (the script's verify) did not hold, so it was turned off and removed again. */
+export class ZswapUnverified extends Schema.TaggedError<ZswapUnverified>()("ZswapUnverified", { reason: Schema.String }) {
+  override get message(): string {
+    return `alasio's swap for frozen sessions was turned on, but its checks did not hold, so it was turned off and removed again: ${this.reason}`;
+  }
+}
+
 /** The value, in bytes, of `key` in /proc/meminfo's `text`, or 0. */
 const meminfo = (text: string, key: string): number => Number(new RegExp(`^${key}:\\s+([0-9]+) kB$`, "mu").exec(text)?.[1] ?? 0) * 1024;
 
@@ -160,10 +167,14 @@ const systemdVersion = Effect.flatMap(RootSystem, (system) => system.ask("system
 );
 
 /** How a step of the swap fails. */
-export type ZswapStepError = PlatformError.PlatformError | RootCommandFailed | ZswapRefused | ZswapNoRoom;
+export type ZswapStepError = PlatformError.PlatformError | RootCommandFailed | ZswapRefused | ZswapUnverified | ZswapNoRoom;
 
-/** Configures the swap and turns it on, as ConfigureZswap says: what its stamp records. */
-export const configureZswap = (masked: readonly string[]): Effect.Effect<ZswapStamp, ZswapStepError, FileSystem.FileSystem | Machine | RootSystem> =>
+/**
+ * Configures the swap and turns it on, as ConfigureZswap says: what its stamp records, `recorded` before anything of it is
+ * written or masked, so that a start refused after, or cut short, leaves a stamp its removal works from, the targets it
+ * masks among it; `masked`, what an earlier one recorded it masked.
+ */
+export const configureZswap = <E, R>(masked: readonly string[], recorded: (stamp: ZswapStamp | null) => Effect.Effect<void, E, R>): Effect.Effect<ZswapStamp, ZswapStepError | E, FileSystem.FileSystem | Machine | RootSystem | R> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem;
     const { root } = yield* Machine;
@@ -176,20 +187,31 @@ export const configureZswap = (masked: readonly string[]): Effect.Effect<ZswapSt
       return exitCode === 0 ? null : stdout.trim() || `its check exited with ${exitCode}`;
     }));
     if (refused !== null) return yield* new ZswapRefused({ reason: refused });
-    const files = zswapFiles(yield* systemdVersion);
-    for (const [path, content] of files) yield* writeWhole(under(root, path), content, path === ZSWAP_SCRIPT ? 0o755 : 0o644);
-    // The targets that hibernate masked, those masked already left to whoever masked them.
+    // The targets that hibernate masked, those masked already left to whoever masked them, but those an earlier one masked.
     const masking: string[] = [];
     for (const target of HIBERNATE_TARGETS) {
       const { stdout } = yield* system.ask("systemctl", ["is-enabled", target]);
       if (stdout.trim() !== "masked") masking.push(target);
     }
+    const stamp = { digest: zswapDigest(), masked: [...new Set([...masked, ...masking])] };
+    yield* recorded(stamp);
+    const files = zswapFiles(yield* systemdVersion);
+    for (const [path, content] of files) yield* writeWhole(under(root, path), content, path === ZSWAP_SCRIPT ? 0o755 : 0o644);
     if (masking.length > 0) yield* system.run("systemctl", ["mask", ...masking]);
     yield* system.run("systemctl", ["daemon-reload"]);
     yield* system.run("systemctl", ["enable", `${ZSWAP_SERVICE}.service`]);
     yield* system.run("systemctl", ["start", `${ZSWAP_SERVICE}.service`]);
-    yield* Effect.logInfo(`turned on alasio's swap for frozen sessions, the service ${ZSWAP_SERVICE}`);
-    return { digest: zswapDigest(), masked: [...new Set([...masked, ...masking])] };
+    // Its gate: the runbook's host checks, read as root (the script's verify); where any does not hold, turned off and removed
+    // again at once, its stamp forgotten, before any agent may reclaim to it.
+    const verified = yield* system.ask("bash", [ZSWAP_SCRIPT, "verify"]);
+    if (verified.exitCode !== 0) {
+      const said = verified.stdout.trim() || `its verify exited with ${verified.exitCode}`;
+      yield* removeZswap({ _tag: "RemoveZswap", force: true }, stamp.masked);
+      yield* recorded(null);
+      return yield* new ZswapUnverified({ reason: said });
+    }
+    yield* Effect.logInfo(`turned on alasio's swap for frozen sessions, the service ${ZSWAP_SERVICE}, its checks holding`);
+    return stamp;
   });
 
 /** Turns the swap off and removes it, as RemoveZswap says, unmasking the targets `masked`, those it masked. */

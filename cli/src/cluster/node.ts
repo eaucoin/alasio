@@ -594,7 +594,8 @@ export const performNodeStep = (step: NodeStep): Effect.Effect<string | void, No
         return;
       }
       case "ConfigureZswap": {
-        const stamp = yield* configureZswap((yield* readStamp)?.zswap?.masked ?? []);
+        // Its stamp recorded before anything of it is written, and again once it is on.
+        const stamp = yield* configureZswap((yield* readStamp)?.zswap?.masked ?? [], (zswap) => (zswap ? recordStamp({ zswap }) : recordStamp({}, ["zswap"])));
         return yield* recordStamp({ zswap: stamp });
       }
       case "RemoveZswap": {

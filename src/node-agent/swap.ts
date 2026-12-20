@@ -191,6 +191,8 @@ export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namesp
       const open = yield* Effect.promise(() => swapOpen(cgroup.path));
       if (open === null) return "gone";
       if (!open.swap && !open.writeback) return "already";
+      // Opened by a reclaim since the sweep began, its record written before it opened it: read again now, as it is found open.
+      if ((yield* Effect.promise(opened)).has(cgroup.unit)) return "already";
       if (driver === "systemd" && open.writeback && systemdWriteback === null) {
         const said = yield* host.run(["systemctl", "--version"]).pipe(Effect.map((ran) => ran.stdout), Effect.orElseSucceed(() => ""));
         systemdWriteback = (systemdVersion(said) ?? 0) >= SYSTEMD_ZSWAP_WRITEBACK_SINCE;

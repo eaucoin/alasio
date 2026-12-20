@@ -10,9 +10,11 @@
 
 /** The swap device's name, as device-mapper maps it, /dev/mapper/<name>. */
 export const SWAP_NAME = "alasio-swap";
+/** Its mapping's uuid, a crypt mapping's as cryptsetup names a plain one's, which the node agent checks before a reclaim (src/node-agent/reclaim.ts). */
+export const SWAP_UUID = `CRYPT-PLAIN-${SWAP_NAME}`;
 /** The file the device is made over. */
 export const SWAP_FILE = "/var/lib/alasio/swap";
-/** The device's size: 2 GiB, as the owner approved, which caps what a node reclaims at 2 GiB of pages, uncompressed. */
+/** The device's size, a constant 2 GiB, which caps what a node reclaims at 2 GiB of pages, uncompressed. */
 export const SWAP_BYTES = 2 * 1024 ** 3;
 /** What must be free on the device's filesystem beside it as it is made. */
 export const SWAP_FREE_MARGIN_BYTES = 10 * 1024 ** 3;
@@ -32,10 +34,11 @@ export const ZSWAP_MAX_POOL_PERCENT = 20;
 /** The script, as the module says. */
 export const zswapScript = (): string => `#!/bin/bash
 # The swap device frozen sessions are reclaimed to through zswap, compressed in RAM, never written to it: alasio up writes
-# this file (cli/src/cluster/zswap-script.ts). check | start | stop.
+# this file (cli/src/cluster/zswap-script.ts). check | start | stop | verify.
 set -euo pipefail
 R="\${ALASIO_ZSWAP_ROOT:-}"
 NAME=${SWAP_NAME}
+UUID=${SWAP_UUID}
 FILE="$R${SWAP_FILE}"
 SIZE=${SWAP_BYTES}
 MARGIN=${SWAP_FREE_MARGIN_BYTES}
@@ -74,7 +77,10 @@ on() {
 }
 
 # Whether the kernel's zswap writeback holds of a cgroup's descendants, as a throwaway cgroup made under \$1, at 0, reads 1 as
-# the kernel makes it (${HIERARCHICAL_WRITEBACK_CHANGE}); refused otherwise. The throwaway removed whatever it read.
+# the kernel makes it (${HIERARCHICAL_WRITEBACK_CHANGE}); refused otherwise. The throwaway removed whatever it read. An
+# indirect proof, and enough: the one change made a new cgroup start at 1 and the kernel check every cgroup above it, so a
+# kernel whose new cgroup reads 1 has both, as mainline and its stable releases do; one carrying half of it, a vendor's
+# own, would pass, and is what verify's device writes, held to mkswap's header page, and the runbook's watch would show.
 hierarchical() {
   local proof="$1/alasio-zswap-proof" got
   [ ! -d "$proof" ] || rmdir "$proof"
@@ -178,13 +184,41 @@ start() {
     fi
     sectors=$(( $(stat -c %s "$FILE") / 512 ))
     key=$(od -An -tx1 -N64 /dev/urandom | tr -d ' \\n')
-    printf '0 %s crypt aes-xts-plain64 %s 0 %s 0\\n' "$sectors" "$key" "$loop" | dmsetup create "$NAME"
+    printf '0 %s crypt aes-xts-plain64 %s 0 %s 0\\n' "$sectors" "$key" "$loop" | dmsetup create "$NAME" --uuid "$UUID"
     key=
-    mkswap "/dev/mapper/$NAME" >/dev/null
   fi
-  # On last.
-  on || swapon --priority -2 "/dev/mapper/$NAME"
+  # On last, its swap made on the mapping first, whenever it is not on: a start cut short after the mapping but before its
+  # swap was made, or before it was on, is carried through by the next.
+  if ! on; then
+    mkswap "/dev/mapper/$NAME" >/dev/null
+    swapon --priority -2 "/dev/mapper/$NAME"
+  fi
   echo "on: /dev/mapper/$NAME, $(mapped), zswap $(cat "$ZSWAP/compressor") at most $(cat "$ZSWAP/max_pool_percent") %"
+}
+
+# What the runbook's host checks read, alasio up's gate once the service is on (./zswap.ts configureZswap): zswap on with
+# lz4; alasio's swap on, the only swap, its mapping alasio's crypt one, whose table shows no key; the guard's controls at 0
+# through a daemon-reload, which writes every unit's cgroup anew; the pods' slice's writeback holding of what kubelet makes
+# under it; and the device written nothing but mkswap's header page. Refused, saying which, otherwise.
+verify() {
+  local device other key at dm=""
+  [ "$(cat "$ZSWAP/enabled")" = Y ] && [ "$(cat "$ZSWAP/compressor")" = lz4 ] || refuse "zswap is not on with lz4"
+  on || refuse "alasio's swap is not on"
+  device=$(mapped)
+  other=$(swaps | grep -vx "$device" || true)
+  [ -z "$other" ] || refuse "another swap is active beside alasio's (/proc/swaps)"
+  [ "$(dmsetup info -c --noheadings -o uuid "$NAME" | tr -d ' ')" = "$UUID" ] || refuse "the mapping $NAME is not alasio's encrypted one"
+  key=$(dmsetup table "$NAME" | awk '{ print $5 }')
+  [[ "$key" =~ ^0+$ ]] || refuse "dmsetup's table of $NAME shows its key"
+  systemctl daemon-reload
+  for control in kubepods.slice/memory.zswap.writeback system.slice/memory.zswap.writeback user.slice/memory.zswap.writeback \\
+    init.scope/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max init.scope/memory.swap.max; do
+    [ ! -e "$CGROUPS/$control" ] || zeroed "$CGROUPS/$control" || refuse "$control is not 0 after a daemon-reload"
+  done
+  hierarchical "$CGROUPS/kubepods.slice"
+  for at in "$R"/sys/block/dm-*; do [ "$(cat "$at/dm/name" 2>/dev/null)" = "$NAME" ] && dm=$at; done
+  [ -n "$dm" ] || refuse "the mapping $NAME has no block device"
+  [ "$(awk '{ print $7 }' "$dm/stat")" -le 8 ] || refuse "alasio's swap was written $(awk '{ print $7 }' "$dm/stat") sectors, more than mkswap's header page"
 }
 
 stop() {
@@ -204,6 +238,7 @@ case "\${1:-}" in
   check) check ;;
   start) start ;;
   stop) stop ;;
-  *) refuse "usage: $0 check | start | stop" ;;
+  verify) verify ;;
+  *) refuse "usage: $0 check | start | stop | verify" ;;
 esac
 `;

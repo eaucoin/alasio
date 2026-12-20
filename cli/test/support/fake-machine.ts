@@ -48,6 +48,8 @@ export class FakeMachine {
   /** alasio's swap's service (cli/src/cluster/zswap.ts), as systemd says it is, and what its script's check answers. */
   zswap: UnitState = { loaded: false, active: "inactive", enabled: false };
   zswapCheck: Answer = { exitCode: 0, stdout: "" };
+  /** What its script's verify, the gate once it is on, answers. */
+  zswapVerify: Answer = { exitCode: 0, stdout: "" };
   /** The targets masked, as systemctl says of each. */
   readonly masked = new Set<string>();
   /** What happens as k3s starts, beside its kubeconfig written. */
@@ -160,6 +162,7 @@ export class FakeMachine {
       return { exitCode: 0, stdout: ["Added user rules (see 'ufw status' for running firewall):", ...[...this.ufwRules].map((network) => `ufw allow from ${network}`), ""].join("\n") };
     }
     if (command === "bash" && args[1] === "check" && (args[0] ?? "").endsWith("/alasio-zswap")) return this.zswapCheck;
+    if (command === "bash" && args[1] === "verify" && (args[0] ?? "").endsWith("/alasio-zswap")) return this.zswapVerify;
     if (command === "systemctl" && args[0] === "--version") return { exitCode: 0, stdout: "systemd 257 (257.9-1~deb13u1)\n+PAM +AUDIT\n" };
     if (command === "systemctl" && args[0] === "is-enabled") return { exitCode: 0, stdout: this.masked.has(args[1] ?? "") ? "masked\n" : "static\n" };
     const query = /^--query-source=(.+)$/u.exec(args.at(-1) ?? "");

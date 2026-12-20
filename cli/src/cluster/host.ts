@@ -273,7 +273,9 @@ export function planZswap({ reclaim, stamp, digest, unit }: {
   readonly unit: UnitState;
 }): readonly (typeof ConfigureZswap.Type | typeof RemoveZswap.Type)[] {
   const installed = stamp?.zswap;
-  if (!reclaim) return installed ? [RemoveZswap.make({ force: false })] : [];
+  // Removed where its stamp says it is installed, or its service is there with no stamp, as one whose stamp went: what is on
+  // the machine, not the stamp alone.
+  if (!reclaim) return installed || unit.loaded ? [RemoveZswap.make({ force: false })] : [];
   if (!installed) return [ConfigureZswap.make({})];
   if (installed.digest !== digest) return [RemoveZswap.make({ force: false }), ConfigureZswap.make({})];
   return unit.active === "active" ? [] : [ConfigureZswap.make({})];

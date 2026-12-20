@@ -504,6 +504,7 @@ function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
   };
   write("sys/module/zswap/parameters/enabled", "Y\n");
   write("sys/block/dm-0/dm/name", "alasio-swap\n");
+  write("sys/block/dm-0/dm/uuid", "CRYPT-PLAIN-alasio-swap\n");
   write("sys/block/dm-0/dev", "253:0\n");
   mkdirSync(join(root, "sys/block/dm-0/slaves/loop7"), { recursive: true });
   write("sys/block/loop7/loop/dio", "1\n");
@@ -568,11 +569,42 @@ test("a frozen sandbox reclaimed: the node checked first, its record written, it
   assert.deepEqual([...(await openedUnits(node.dir))], []);
 });
 
+test("a reclaimed sandbox's cgroups are closed to swap again at the next sweep where zswap is turned off or another swap is turned on, counted and recorded, what zswap holds of it left there; while it all holds, the sweep leaves them open", async () => {
+  for (const [what, make] of [
+    ["zswap off", (at: ReturnType<typeof reclaimNode>) => at.write("sys/module/zswap/parameters/enabled", "N\n")],
+    ["another swap", (at: ReturnType<typeof reclaimNode>) => at.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n/swap.img\tfile\t4194300\t0\t-1\n")],
+  ] as const) {
+    const at = reclaimNode();
+    const node = await freezingNode({ reclaims: at.reclaims });
+    await Effect.runPromise(node.freezes.freeze(asked));
+    assert.equal((await Effect.runPromise(node.freezes.reclaim(asked))).outcome, "reclaimed", what);
+    const unit = `kubepods-burstable-pod${POD_UID.replaceAll("-", "_")}.slice`;
+    // All as it was: left open.
+    await Effect.runPromise(node.freezes.sweep);
+    assert.deepEqual([...(await openedUnits(node.dir))], [unit, "cri-containerd-pause.scope"], what);
+    make(at);
+    at.ran.splice(0);
+    const counted = await added(RECLAIMS, () => Effect.runPromise(node.freezes.sweep).then(() => undefined));
+    assert.deepEqual(counted, { "alasio.node_agent.reclaim.outcome=closed": 1 }, what);
+    assert.deepEqual(at.ran, [`systemctl set-property --runtime ${unit} MemorySwapMax=0`, "systemctl set-property --runtime cri-containerd-pause.scope MemorySwapMax=0"], what);
+    assert.deepEqual([at.read(`${at.slice}/memory.swap.max`), at.read(`${at.scope}/memory.swap.max`)], ["0", "0"], what);
+    assert.deepEqual([...(await openedUnits(node.dir))], [], what);
+    // Reclaimed still, as zswap holds what it took; its thaw resumes it, nothing to close.
+    assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true, what);
+    at.ran.splice(0);
+    await Effect.runPromise(node.freezes.thaw(asked));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(at.ran, [], what);
+  }
+});
+
 test("a reclaim is refused, nothing opened and its record as it was, where the agent reclaims none, has not frozen the pod, zswap is off, another swap is on, the loop is not by direct I/O, or a cgroup it would open writes back; and where systemd does not open one, both are closed again", async () => {
   const refusals: [string, (at: ReturnType<typeof reclaimNode>) => void, RegExp][] = [
     ["zswap off", (at) => at.write("sys/module/zswap/parameters/enabled", "N\n"), /zswap is not on$/u],
     ["another swap", (at) => at.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n/swap.img\tfile\t4194300\t0\t-3\n"), /another swap is on, \/swap\.img/u],
     ["buffered", (at) => at.write("sys/block/loop7/loop/dio", "0\n"), /loop7, under alasio's swap, does not do direct I\/O$/u],
+    ["crash kernel", (at) => at.write("sys/kernel/kexec_crash_loaded", "1\n"), /a crash kernel is loaded/u],
+    ["not crypt", (at) => at.write("sys/block/dm-0/dm/uuid", "LVM-abc\n"), /the mapping named alasio-swap is not alasio's encrypted one: its uuid is LVM-abc/u],
     ["writeback", (at) => at.write("sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "1\n"), /the zswap writeback of kubepods\.slice\/.* is not off/u],
   ];
   for (const [what, make, said] of refusals) {

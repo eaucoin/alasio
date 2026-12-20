@@ -252,6 +252,27 @@ test("a pod's cgroups a reclaim of its frozen sandbox holds open to swap are lef
   }
 });
 
+test("a pod's cgroup a reclaim opens as the sweep runs, its record written after the sweep began, is left be: what is open is read again just before each cgroup is limited", async () => {
+  const at = node();
+  try {
+    const pod = `kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod${UID}.slice`;
+    at.cgroup(pod, { writeback: null });
+    at.logs("alasio-sessions", UID);
+    const { host, ran } = systemd(at.cgroups);
+    // Open to the sweep's first look none; then, as a reclaim records it and opens it, the pod's slice.
+    let looks = 0;
+    const opened = async () => (looks++ === 0 ? new Set<string>() : new Set([`kubepods-burstable-pod${UID}.slice`]));
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const swapless = yield* makeSwapless({ nodeRoot: at.root, host, namespaces: NAMESPACES, sweeping: false, opened });
+      yield* swapless.sweep;
+    })));
+    assert.deepEqual(ran(), []);
+    assert.equal(at.read(pod, "memory.swap.max"), "max");
+  } finally {
+    at.remove();
+  }
+});
+
 test("a device's major:minor is read from a stat's rdev as Linux packs it", () => {
   assert.equal(majorMinor((253 << 8) | 0), "253:0");
   assert.equal(majorMinor((8 << 8) | 17), "8:17");

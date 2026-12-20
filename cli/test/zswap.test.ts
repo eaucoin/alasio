@@ -17,7 +17,8 @@ import { planZswap } from "../src/cluster/host.ts";
 import { Machine } from "../src/cluster/machine.ts";
 import { type NodeStep, performNodeStep, RemoveNode } from "../src/cluster/node.ts";
 import { HIBERNATE_TARGETS, roomToRemove, ZSWAP_PATHS, ZSWAP_SCRIPT, zswapDigest, zswapFiles } from "../src/cluster/zswap.ts";
-import { SWAP_FILE, zswapScript } from "../src/cluster/zswap-script.ts";
+import { SWAP_FILE, SWAP_UUID, zswapScript } from "../src/cluster/zswap-script.ts";
+import { SWAP_UUID as AGENT_SWAP_UUID } from "../../src/node-agent/reclaim.ts";
 import { installConfigOf } from "../src/config.ts";
 import { FakeMachine } from "./support/fake-machine.ts";
 
@@ -71,11 +72,12 @@ esac`,
       MemorySwapMax=0) echo 0 > "${root}/sys/fs/cgroup/$unit/memory.swap.max" ;;
       MemoryZSwapWriteback=no) echo 0 > "${root}/sys/fs/cgroup/$unit/memory.zswap.writeback" ;;
     esac; done ;;
-  start) [ "$2" != kubepods.slice ] || { [ -e ${fake}/systemd-old ] || echo 0 > "${root}/sys/fs/cgroup/kubepods.slice/memory.zswap.writeback"; } ;;
+  start) [ "$2" != kubepods.slice ] || [ -e ${fake}/systemd-old ] || [ -e ${fake}/drop-in-not-taken ] || echo 0 > "${root}/sys/fs/cgroup/kubepods.slice/memory.zswap.writeback" ;;
 esac`,
     modprobe: `[ ! -e ${fake}/no-modules ] && { [ "$1" != zsmalloc ] || [ ! -e ${fake}/no-zsmalloc ]; }`,
     dmsetup: `case "$1" in
-  info) [ -e ${fake}/mapped ] && echo " 253:0" || exit 1 ;;
+  info) [ -e ${fake}/mapped ] || exit 1; case "$*" in *uuid*) echo " $(cat ${fake}/uuid 2>/dev/null || echo CRYPT-PLAIN-alasio-swap)" ;; *) echo " 253:0" ;; esac ;;
+  table) echo "0 4194304 crypt aes-xts-plain64 $(cat ${fake}/shown-key 2>/dev/null || printf '0%.0s' $(seq 128)) 0 7:0 0" ;;
   create) cat > ${fake}/table; touch ${fake}/mapped ;;
   # As a mapping udev still probes after the swap's close: busy until udev has settled, unless retried.
   remove) if [ -e ${fake}/settled ] || [ "$2" = --retry ]; then rm -f ${fake}/mapped; else echo "device-mapper: remove ioctl on $2  failed: Device or resource busy" >&2; exit 1; fi ;;
@@ -117,6 +119,10 @@ esac; else exec /usr/bin/stat "$@"; fi`,
   const read = (path: string) => readFileSync(join(root, path), "utf8").trim();
   return { root, run, ran, set, write, read, table: () => readFileSync(join(fake, "table"), "utf8") };
 }
+
+test("the mapping the script makes is the one the node agent takes for alasio's swap, by its uuid", () => {
+  assert.equal(SWAP_UUID, AGENT_SWAP_UUID);
+});
 
 test("the script's check refuses, saying why and changing nothing, a kernel whose writeback is not of the hierarchy, as a throwaway cgroup made under one at 0 reads 0, no zswap, a missing tool or module, another swap, a crash kernel, a filesystem not ext4 or xfs, or too little room; and passes a machine that has all it needs", (t) => {
   const refusals: [string, (at: ReturnType<typeof scriptMachine>) => void, RegExp][] = [
@@ -173,7 +179,7 @@ test("the script's start sets zswap, then the writeback guard on the pods' and h
   assert.ok(index(/^systemctl start kubepods\.slice$/u) >= 0, ran.join("\n"));
   assert.ok(index(/^systemctl set-property --runtime init\.scope MemorySwapMax=0 MemoryZSwapWriteback=no$/u) >= 0, ran.join("\n"));
   assert.ok(index(/^losetup --find --show --direct-io=on --nooverlap /u) > index(/^systemctl start kubepods\.slice$/u));
-  assert.ok(index(/^dmsetup create alasio-swap$/u) > index(/^losetup --find/u));
+  assert.ok(index(/^dmsetup create alasio-swap --uuid CRYPT-PLAIN-alasio-swap$/u) > index(/^losetup --find/u), ran.join("\n"));
   assert.ok(index(/^swapon --priority -2 \/dev\/mapper\/alasio-swap$/u) === ran.length - 1 || index(/^swapon/u) > index(/^mkswap/u), ran.join("\n"));
   // The table on dmsetup's standard input, its key of 64 random bytes in hex; no command was given it as an argument.
   const table = /^0 (\d+) crypt aes-xts-plain64 ([0-9a-f]{128}) 0 \/dev\/loop7 0\n$/u.exec(at.table());
@@ -183,6 +189,65 @@ test("the script's start sets zswap, then the writeback guard on the pods' and h
   const again = at.run("start");
   assert.equal(again.code, 0, again.stdout + again.stderr);
   assert.equal(at.ran().filter((line) => /^(dmsetup create|swapon)/u.test(line)).length, 2, at.ran().join("\n"));
+});
+
+test("the script's start refuses, turning no swap on and mapping nothing, where kubepods.slice's writeback does not read 0 once systemd has started it, as where its drop-in was not taken", (t) => {
+  const at = scriptMachine(t);
+  at.set("drop-in-not-taken");
+  const started = at.run("start");
+  assert.equal(started.code, 1, started.stdout + started.stderr);
+  assert.match(started.stdout, /kubepods\.slice\/memory\.zswap\.writeback is not 0/u);
+  assert.ok(!at.ran().some((line) => /^(losetup --find|dmsetup create|mkswap|swapon)/u.test(line)), at.ran().join("\n"));
+});
+
+test("a start cut short once its mapping was made, before its swap was made or turned on, is carried through by the next: its swap made on the mapping and turned on, no mapping made again", (t) => {
+  const at = scriptMachine(t);
+  at.set("mapped");
+  at.set("looped");
+  const started = at.run("start");
+  assert.equal(started.code, 0, started.stdout + started.stderr);
+  const ran = at.ran();
+  assert.ok(!ran.some((line) => line.startsWith("dmsetup create")), ran.join("\n"));
+  const made = ran.indexOf("mkswap /dev/mapper/alasio-swap");
+  assert.ok(made >= 0 && ran.indexOf("swapon --priority -2 /dev/mapper/alasio-swap") > made, ran.join("\n"));
+});
+
+test("the script's verify, the gate once the swap is on, passes where the runbook's host checks hold, and refuses, saying which, where zswap is off, the key shows, the mapping is not alasio's, a control is not 0 after a daemon-reload, or the device was written more than its header page", (t) => {
+  const on = () => {
+    const at = scriptMachine(t);
+    assert.equal(at.run("start").code, 0);
+    at.write("/sys/block/dm-0/dm/name", "alasio-swap\n");
+    at.write("/sys/block/dm-0/stat", "0 0 0 0 1 0 8 0 0 0 0\n");
+    return at;
+  };
+  const passing = on();
+  const verified = passing.run("verify");
+  assert.equal(verified.code, 0, verified.stdout + verified.stderr);
+  assert.ok(passing.ran().includes("systemctl daemon-reload"), passing.ran().join("\n"));
+  const refusals: [string, (at: ReturnType<typeof scriptMachine>) => void, RegExp][] = [
+    ["zswap off", (at) => at.write("/sys/module/zswap/parameters/enabled", "N\n"), /^zswap is not on with lz4$/u],
+    ["key shown", (at) => at.set("shown-key", "ab".repeat(64)), /shows its key$/u],
+    ["not alasio's", (at) => at.set("uuid", "LVM-other"), /is not alasio's encrypted one$/u],
+    ["writeback", (at) => at.write("/sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "1\n"), /^kubepods\.slice\/memory\.zswap\.writeback is not 0 after a daemon-reload$/u],
+    ["written", (at) => at.write("/sys/block/dm-0/stat", "0 0 0 0 9 0 72 0 0 0 0\n"), /was written 72 sectors, more than mkswap's header page$/u],
+  ];
+  for (const [what, make, said] of refusals) {
+    const at = on();
+    make(at);
+    const refused = at.run("verify");
+    assert.equal(refused.code, 1, what);
+    assert.match(refused.stdout.trim(), said, what);
+  }
+});
+
+test("a swap turned on whose gate does not hold is turned off and removed again at once, its files, masks and stamp with it, saying why", async (t) => {
+  const { machine, perform } = rig(t);
+  machine.zswapVerify = { exitCode: 1, stdout: "kubepods.slice/memory.zswap.writeback is not 0 after a daemon-reload\n" };
+  assert.equal(await perform({ _tag: "ConfigureZswap" }), "alasio's swap for frozen sessions was turned on, but its checks did not hold, so it was turned off and removed again: kubepods.slice/memory.zswap.writeback is not 0 after a daemon-reload");
+  for (const path of ZSWAP_PATHS) assert.ok(!machine.has(path), path);
+  assert.deepEqual([...machine.masked], []);
+  assert.equal(JSON.parse(machine.read("/etc/rancher/k3s/alasio.json") ?? "{}").zswap, undefined);
+  assert.notEqual(machine.zswap.active, "active");
 });
 
 test("the script's stop turns the swap off, removes its mapping once udev has settled from the swap's close, and while it is busy, then lets its loop go and turns zswap off", (t) => {
@@ -259,6 +324,34 @@ test("configuring the swap is refused, nothing written, as its check refuses; el
   assert.equal(machine.zswap.active, "active");
 });
 
+test("a swap whose service does not start leaves a stamp recording what it masked: turned off after, nothing of it is left, no file and no mask; turned on again after, the stamp still records the masks it made, which its removal then unmasks", async (t) => {
+  const refusing = (machine: FakeMachine) => (ran: { command: string; args: readonly string[] }) =>
+    ran.command === "systemctl" && ran.args[0] === "start" && ran.args[1] === "alasio-zswap.service" ? "Job for alasio-zswap.service failed: the loop device does not do direct I/O" : machine.act(ran as never);
+  const stampOf = (machine: FakeMachine) => JSON.parse(machine.read("/etc/rancher/k3s/alasio.json") ?? "{}");
+  const ALL = ["hibernate.target", "hybrid-sleep.target", "suspend-then-hibernate.target"];
+  // Then turned off.
+  const off = rig(t);
+  off.machine.onRun = refusing(off.machine);
+  assert.match(await off.perform({ _tag: "ConfigureZswap" }) ?? "", /failed/u);
+  assert.deepEqual(stampOf(off.machine).zswap, { digest: zswapDigest(), masked: ALL });
+  off.machine.onRun = (ran) => off.machine.act(ran);
+  const removal = planZswap({ reclaim: false, stamp: stampOf(off.machine), digest: zswapDigest(), unit: off.machine.zswap });
+  assert.deepEqual(removal, [{ _tag: "RemoveZswap", force: false }]);
+  for (const step of removal) assert.equal(await off.perform(step), null);
+  for (const path of ZSWAP_PATHS) assert.ok(!off.machine.has(path), path);
+  assert.deepEqual([...off.machine.masked], []);
+  assert.equal(stampOf(off.machine).zswap, undefined);
+  // Then turned on again: its masks still its own.
+  const on = rig(t);
+  on.machine.onRun = refusing(on.machine);
+  assert.match(await on.perform({ _tag: "ConfigureZswap" }) ?? "", /failed/u);
+  on.machine.onRun = (ran) => on.machine.act(ran);
+  assert.equal(await on.perform({ _tag: "ConfigureZswap" }), null);
+  assert.deepEqual(stampOf(on.machine).zswap, { digest: zswapDigest(), masked: ALL });
+  assert.equal(await on.perform({ _tag: "RemoveZswap", force: false }), null);
+  assert.deepEqual([...on.machine.masked], []);
+});
+
 test("removing the swap is refused, nothing removed, where its pages would not fit back in memory; else it is turned off by its script first, its files and drop-ins removed, the targets it masked alone unmasked, and the stamp forgets it; RemoveNode removes it first whatever the room", async (t) => {
   const { machine, perform } = rig(t);
   machine.masked.add("hibernate.target");
@@ -293,7 +386,9 @@ test("alasio up configures the swap where reclaims are on and it is not there or
   const digest = zswapDigest();
   const active = { loaded: true, active: "active", enabled: true };
   const stamp = { zswap: { digest, masked: [] } };
-  assert.deepEqual(planZswap({ reclaim: false, stamp: null, digest, unit: active }), []);
+  assert.deepEqual(planZswap({ reclaim: false, stamp: null, digest, unit: { loaded: false, active: "inactive", enabled: false } }), []);
+  // Its service there with no stamp, as one whose stamp went: removed all the same.
+  assert.deepEqual(planZswap({ reclaim: false, stamp: null, digest, unit: active }), [{ _tag: "RemoveZswap", force: false }]);
   assert.deepEqual(planZswap({ reclaim: false, stamp, digest, unit: active }), [{ _tag: "RemoveZswap", force: false }]);
   assert.deepEqual(planZswap({ reclaim: true, stamp: null, digest, unit: active }), [{ _tag: "ConfigureZswap" }]);
   assert.deepEqual(planZswap({ reclaim: true, stamp, digest, unit: active }), []);
