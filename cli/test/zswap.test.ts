@@ -250,6 +250,16 @@ test("a swap turned on whose gate does not hold is turned off and removed again 
   assert.notEqual(machine.zswap.active, "active");
 });
 
+test("the script's start refuses, turning no swap on, where systemd started kubepods.slice without its memory controller, so the guard cannot be set", (t) => {
+  const at = scriptMachine(t);
+  rmSync(join(at.root, "sys/fs/cgroup/kubepods.slice/memory.zswap.writeback"));
+  at.set("systemd-old");
+  const started = at.run("start");
+  assert.equal(started.code, 1, started.stdout + started.stderr);
+  assert.match(started.stdout, /^kubepods\.slice has no memory controller as systemd started it/mu);
+  assert.ok(!at.ran().some((line) => /^(losetup --find|dmsetup create|mkswap|swapon)/u.test(line)), at.ran().join("\n"));
+});
+
 test("the script's stop turns the swap off, removes its mapping once udev has settled from the swap's close, and while it is busy, then lets its loop go and turns zswap off", (t) => {
   const at = scriptMachine(t);
   assert.equal(at.run("start").code, 0);

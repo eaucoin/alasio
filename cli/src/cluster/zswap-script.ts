@@ -154,6 +154,7 @@ start() {
   # host's slices off swap and off writeback. systemd keeps what its drop-ins say; one before ${SYSTEMD_ZSWAP_WRITEBACK} knows no
   # MemoryZSwapWriteback=, and never writes memory.zswap.writeback, which is written here.
   systemctl start kubepods.slice
+  [ -e "$CGROUPS/kubepods.slice/memory.zswap.writeback" ] || refuse "kubepods.slice has no memory controller as systemd started it, so its zswap writeback, the guard, is not set"
   if [ "$systemd" -lt ${SYSTEMD_ZSWAP_WRITEBACK} ]; then
     for slice in kubepods.slice system.slice user.slice; do echo 0 > "$CGROUPS/$slice/memory.zswap.writeback"; done
   fi
@@ -211,6 +212,7 @@ verify() {
   key=$(dmsetup table "$NAME" | awk '{ print $5 }')
   [[ "$key" =~ ^0+$ ]] || refuse "dmsetup's table of $NAME shows its key"
   systemctl daemon-reload
+  [ -e "$CGROUPS/kubepods.slice/memory.zswap.writeback" ] || refuse "kubepods.slice has no memory controller as systemd started it, so its zswap writeback, the guard, is not set"
   for control in kubepods.slice/memory.zswap.writeback system.slice/memory.zswap.writeback user.slice/memory.zswap.writeback \\
     init.scope/memory.zswap.writeback system.slice/memory.swap.max user.slice/memory.swap.max init.scope/memory.swap.max; do
     [ ! -e "$CGROUPS/$control" ] || zeroed "$CGROUPS/$control" || refuse "$control is not 0 after a daemon-reload"

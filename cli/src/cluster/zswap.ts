@@ -76,7 +76,9 @@ export function zswapFiles(systemd: number): ReadonlyMap<string, string> {
     ].join("\n")],
     [SLICE_DROP_INS.system, slice(["MemorySwapMax=0", ...(writeback ? ["MemoryZSwapWriteback=no"] : [])])],
     [SLICE_DROP_INS.user, slice(["MemorySwapMax=0", ...(writeback ? ["MemoryZSwapWriteback=no"] : [])])],
-    ...(writeback ? [[SLICE_DROP_INS.kubepods, slice(["MemoryZSwapWriteback=no"])] as const] : []),
+    // The pods' slice's memory controller on as systemd starts it, before k3s and its first pod, which systemd enables for no
+    // zswap setting alone: its memory.zswap.writeback is there to be set only so.
+    [SLICE_DROP_INS.kubepods, slice(["MemoryAccounting=yes", ...(writeback ? ["MemoryZSwapWriteback=no"] : [])])],
     [SLEEP_DROP_IN, ["# alasio's swap for zswap: alasio up writes this file.", "[Sleep]", "AllowHibernation=no", "AllowHybridSleep=no", "AllowSuspendThenHibernate=no", ""].join("\n")],
     [MODULES, ["# alasio's swap for zswap: alasio up writes this file.", "loop", "dm_crypt", "lz4", ""].join("\n")],
   ]);
