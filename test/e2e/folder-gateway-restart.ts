@@ -158,6 +158,9 @@ async function claude(bayma: { readonly url: string; readonly headers: Readonly<
     ANTHROPIC_API_KEY: "sk-stand-in",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    // Tool search off: on behind a custom ANTHROPIC_BASE_URL, as Claude Code has it since 2.1.304, it offers bayma's tools
+    // only through ToolSearch, which the stand-in API does not speak, rather than with every request.
+    ENABLE_TOOL_SEARCH: "false",
   };
   // The options of a folder conversation's Claude Code, of no override of alasio's environment: the SDK's own CLI.
   const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, mcpServers: { bayma: { type: "http", ...bayma } }, controller, hooks: {}, env: {} });
