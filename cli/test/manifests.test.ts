@@ -2836,6 +2836,8 @@ describe("node agents", () => {
       ALASIO_GVISOR_SAVES_SYNC_SINCE: "20261102.0-eaucoin.12",
       // The first release that takes copy-on-write checkpoints, whose runsc says of a sandbox that takes none that it has none to abort.
       ALASIO_GVISOR_COPIES_ON_WRITE_SINCE: "20261102.0-eaucoin.13",
+      // alasio's namespaces of main, whose pods the agent keeps off swap.
+      ALASIO_SWAPLESS_NAMESPACES: "alasio,alasio-sessions",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",

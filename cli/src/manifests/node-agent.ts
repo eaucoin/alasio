@@ -41,6 +41,7 @@ import {
   HOOKS_OVER_SOCKET_SINCE_VARIABLE,
   SAVES_SYNC_SINCE_VARIABLE,
   COPIES_ON_WRITE_SINCE_VARIABLE,
+  SWAPLESS_NAMESPACES_VARIABLE,
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
@@ -101,6 +102,9 @@ function sizeBytes(size: string): number {
   const [, amount = "0", unit = ""] = /^([0-9.]+)([A-Za-z]*)$/u.exec(size) ?? [];
   return Math.floor(Number(amount) * (SIZE_UNITS[unit] ?? 1));
 }
+
+/** alasio's namespaces of main, whose pods the node agents keep off swap: its own, its sessions' and, under the host profile, its folders'. */
+export const swaplessNamespaces = (config: InstallConfig): readonly string[] => [NAMESPACE, config.sessions.namespace, ...(config.host.enabled ? [config.host.namespace] : [])];
 
 /** The node agents' DaemonSet. */
 function daemonSet(config: InstallConfig): V1DaemonSet {
@@ -182,6 +186,8 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               ...(nodesAdmittedToStore(config) ? [{ name: STORE_FROM_NODES_POLICY_VARIABLE, value: `${NAMESPACE}/${STORE_FROM_NODES_POLICY}` }] : []),
               { name: SAVES_SYNC_SINCE_VARIABLE, value: NODE_PINS.gvisor.savesSyncSince },
               { name: COPIES_ON_WRITE_SINCE_VARIABLE, value: NODE_PINS.gvisor.copiesOnWriteSince },
+              // alasio's namespaces, whose pods it keeps off swap, beside its branch environments' (src/node-agent/swap.ts).
+              { name: SWAPLESS_NAMESPACES_VARIABLE, value: swaplessNamespaces(config).join(",") },
               { name: BACKGROUND_READ_SECONDS_VARIABLE, value: String(backgroundReadSeconds(sandboxBytes)) },
               // How long a release's save of a sandbox its restore from the bucket still reads may see no byte of it served (src/node-agent/agent.ts).
               { name: LOADING_STALL_SECONDS_VARIABLE, value: String(durationSeconds(sessions.snapshots.loadingStallWait) ?? 0) },
