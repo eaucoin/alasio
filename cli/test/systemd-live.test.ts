@@ -51,6 +51,8 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
   // A process in the pods' slice, as kubelet's pods are, and one in user.slice, as a login's is: systemd enables a slice's
   // controllers as a unit under it runs, which the empty container's slices would otherwise never have.
   inside("systemd-run --unit=alasio-pod-stand-in --slice=kubepods-besteffort.slice sleep 3600 && systemd-run --unit=alasio-user-stand-in --slice=user.slice sleep 3600 && systemd-run --unit=alasio-system-stand-in sleep 3600");
+  // And a memory limit on a QoS slice under it, as kubelet sets one on each it makes.
+  inside("systemctl set-property --runtime kubepods-besteffort.slice MemoryMax=infinity");
   // What systemd made of them, said where a control is not there.
   const said = () => inside("systemctl show kubepods.slice -p MemoryAccounting -p MemoryZSwapWriteback -p DropInPaths -p ControlGroup; echo root: $(cat /sys/fs/cgroup/cgroup.controllers) / $(cat /sys/fs/cgroup/cgroup.subtree_control); echo kubepods: $(cat /sys/fs/cgroup/kubepods.slice/cgroup.controllers 2>&1); ls /sys/fs/cgroup/kubepods.slice | head -40 | tr '\\n' ' '; echo; cat /proc/self/cgroup");
   if (!inside("test -e /sys/fs/cgroup/kubepods.slice/memory.zswap.writeback && echo there || echo missing").includes("there")) assert.fail(`kubepods.slice has no memory.zswap.writeback: ${said()}`);
