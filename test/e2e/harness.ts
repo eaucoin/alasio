@@ -76,7 +76,7 @@ import { componentName, NAMESPACE, RELEASE, selectorLabels } from "../../cli/src
 import { RESTORE_READS_DEFAULT } from "../../cli/src/manifests/config.ts";
 import { LOG_COMPONENT } from "../../cli/src/manifests/log.ts";
 import { COMPONENTS as OBJECT_STORE_COMPONENTS } from "../../cli/src/manifests/object-store.ts";
-import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT } from "../../cli/src/manifests/sandbox-gateway.ts";
+import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, JUICEFS_METRICS_PORT, JUICEFS_STATE } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { WORKSPACES_ROOT } from "../../src/node-agent/names.ts";
 import { BINDING_LABEL, environmentKey, keyHash, POOL_LABEL } from "../../src/binder/names.ts";
 import { NO_BIND_HEADER } from "../../src/binder/names.ts";
@@ -1107,6 +1107,31 @@ export async function setUp(): Promise<void> {
   setup = { ...current(), env: { ...current().env, TELEGRAM_API_ROOT: botApi.base } };
   await alasioOk("up", "--timeout", "20m");
   await trustTelegramStandIn();
+  if (TARGET === "host") await sampleJuicefs();
+}
+
+/** Where the machine's sampler of its juicefs writes (sampleJuicefs), which dumpClusterState says. */
+const JUICEFS_SAMPLES = "/run/alasio-e2e-juicefs.samples";
+
+/**
+ * The node's juicefs sampled every second through the run, on the host target, a line each time what it says changes:
+ * how many files it holds open (juicefs_fuse_open_handlers), how long its mount process has run (juicefs_uptime, which
+ * falls where its supervisor starts it again) and the PIDs of its mount processes; so that a run whose workspaces' open
+ * files go bad says when, and whether a mount process was started again then.
+ */
+async function sampleJuicefs(): Promise<void> {
+  const sampler = String.raw`last=""
+while :; do
+  pids=$(pgrep -d, -f 'juicefs-[0-9a-f]* mount' || true)
+  # Its metrics as it serves them, in its pod's network, which it runs in, entered by a mount process's PID.
+  metrics=$(nsenter -t "${"$"}{pids##*,}" -n curl -s -m 2 localhost:${JUICEFS_METRICS_PORT}/metrics 2>/dev/null)
+  open=$(echo "$metrics" | awk '/^juicefs_fuse_open_handlers/ { print $2 }')
+  uptime=$(echo "$metrics" | awk '/^juicefs_uptime/ { printf "%d", $2 }')
+  now="open $open pids $pids"
+  if [ "$now" != "$last" ]; then echo "$(date -u +%T) $now uptime $uptime"; last=$now; fi
+  sleep 1
+done`;
+  await onNode("", `echo ${Buffer.from(sampler).toString("base64")} | base64 -d > /run/alasio-e2e-juicefs.sh; nohup setsid sh /run/alasio-e2e-juicefs.sh > ${JUICEFS_SAMPLES} 2>&1 &`);
 }
 
 /**
@@ -1315,6 +1340,7 @@ export async function dumpClusterState(): Promise<void> {
   // Said as it is read, so a dump cut short, as a hook that outlasts its timeout is, still says what it read.
   const say = (line: string) => void process.stderr.write(`${line}\n`);
   say("::group::cluster state");
+  if (TARGET === "host") say(`--- the node's juicefs, sampled each time it changed:\n${(await onNode("", `tail -n 300 ${JUICEFS_SAMPLES} 2>&1`).catch((error: unknown) => String(error))).trimEnd()}`);
   const ready = (conditions: readonly { readonly type: string; readonly status: string }[] | undefined) =>
     conditions?.find(({ type }) => type === "Ready")?.status === "True";
   try {
@@ -1432,6 +1458,14 @@ export async function dumpClusterState(): Promise<void> {
       const seen = await bounded(kube.exec(namespace, name, ["sh", "-c", view], { container }).then(({ stdout, stderr }) => `${stdout}${stderr}`));
       say(`--- alasio's directory of the node's as ${namespace}/${name} sees it:\n${seen.trimEnd()}`);
       if (pod.metadata?.labels?.["app.kubernetes.io/component"] === "workspace-mount") {
+        // What the node kept of every mount's juicefs log, its pods' gone among them (cli/src/manifests/sandbox-gateway.ts
+        // workspaceMountScript), of mount processes ending, started again or handing over, and the kernel's kills for memory.
+        const kept = [
+          `grep -HiE "restart|signal|exit|handles|killed|transfer|panic|fatal|error" ${JUICEFS_STATE}/logs/*.log 2>/dev/null | tail -n 120`,
+          "echo '--- the kernel on memory:'",
+          "dmesg -T 2>/dev/null | grep -iE 'out of memory|oom-kill|oom_reaper|killed process' | tail -n 40",
+        ].join("\n");
+        say(`--- what the node kept of its mounts' juicefs logs, and its kernel's kills for memory:\n${(await bounded(kube.exec(namespace, name, ["sh", "-c", kept], { container }).then(({ stdout, stderr }) => `${stdout}${stderr}`))).trimEnd()}`);
         const running = await bounded(kube.exec(namespace, name, ["sh", "-c", processes], { container }).then(({ stdout, stderr }) => `${stdout}${stderr}`));
         say(`--- the juicefs log of ${namespace}/${name}, then the node's juicefs processes and those waiting uninterruptibly:\n${running.trimEnd()}`);
         const stuck = await bounded(kube.exec(namespace, name, ["sh", "-c", goroutines], { container }).then(({ stdout, stderr }) => `${stdout}${stderr}`));

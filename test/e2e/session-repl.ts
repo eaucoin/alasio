@@ -14,6 +14,8 @@
  * - `fill <volumeId> <mebibytes> [random|compressible]`: a new Bun session holding that many
  *   bytes live, random or pages that compress (random by default), which no checkpoint of
  *   bayma's keeps; prints its id and their SHA-256.
+ * - `run <volumeId> <sessionId> <code>`: takes the session over and runs `code` in it; prints
+ *   what it printed, its error, if any, and bayma's notice to the exec.
  * - `sum <volumeId> <sessionId>`: takes the session over and prints the SHA-256 of the bytes
  *   it holds live, null where it holds none, and bayma's notice to the exec.
  *
@@ -59,10 +61,11 @@ export interface ReplSeen {
   readonly notice: string | null;
 }
 
-const [verb, volumeId, argument, bytes = "random"] = process.argv.slice(2);
-if (!volumeId || !argument || !["set", "hold", "read", "fill", "sum"].includes(verb ?? "") || !["random", "compressible"].includes(bytes)) {
+const [verb, volumeId, argument, last] = process.argv.slice(2);
+const bytes = last ?? "random";
+if (!volumeId || !argument || !["set", "hold", "read", "fill", "sum", "run"].includes(verb ?? "") || (verb === "fill" && !["random", "compressible"].includes(bytes)) || (verb === "run" && !last)) {
   throw new Error(
-    "usage: session-repl.ts set <volumeId> <value> | hold <volumeId> <path> | read <volumeId> <sessionId> | fill <volumeId> <mebibytes> [random|compressible] | sum <volumeId> <sessionId>",
+    "usage: session-repl.ts set <volumeId> <value> | hold <volumeId> <path> | read <volumeId> <sessionId> | fill <volumeId> <mebibytes> [random|compressible] | sum <volumeId> <sessionId> | run <volumeId> <sessionId> <code>",
   );
 }
 
@@ -131,6 +134,12 @@ try {
     await release(client, session.session_id);
     const filled: ReplFilled = { sessionId: session.session_id, sha256: JSON.parse(stdout) };
     console.log(JSON.stringify(filled));
+  } else if (verb === "run") {
+    // The session taken over and `code` run in it: what it printed, or its error, and bayma's notice.
+    await call(client, "session.acquire_controller", { session_id: argument });
+    const done = await call<BaymaExecResult>(client, "exec", { session_id: argument, code: last, yield_time_ms: 60_000 });
+    await release(client, argument);
+    console.log(JSON.stringify({ stdout: done.stdout_text ?? "", error: done.error_text ?? null, notice: done.notice ?? null }));
   } else if (verb === "sum") {
     await call(client, "session.acquire_controller", { session_id: argument });
     const { stdout, notice } = await exec(client, argument, SUM);

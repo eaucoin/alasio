@@ -61,6 +61,7 @@ import {
   LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
   LOADING_SAVE_TEST_TIMINGS_VARIABLE,
   NODE_AGENT_PORT,
+  MOUNT_RESTARTS,
   NODE_AGENT_RUN_DIR,
   NODE_AGENT_TOKEN_VARIABLE,
   restoresIntoStandby,
@@ -1909,6 +1910,7 @@ const repl = {
   fill: (volumeId: string, mebibytes: number, bytes: "random" | "compressible" = "random") =>
     inAlasio<ReplFilled>("./session-repl.ts", "fill", volumeId, String(mebibytes), bytes),
   sum: (volumeId: string, sessionId: string) => inAlasio<ReplSummed>("./session-repl.ts", "sum", volumeId, sessionId),
+  run: (volumeId: string, sessionId: string, code: string) => inAlasio<{ stdout: string; error: string | null; notice: string | null }>("./session-repl.ts", "run", volumeId, sessionId, code),
 };
 
 /** Code for a session's bayma that writes a MiB of random bytes at `path`, its directory made, and says their SHA-256. */
@@ -3076,6 +3078,65 @@ if (inShard("snapshots")) {
       // A session made now is on the new template.
       const made = await newSession("none");
       assert.equal(cpuOf((await sessionPod(made)).spec), after);
+    });
+  });
+}
+
+if (inShard("tiers")) {
+  // On the host target alone, whose node is the machine: its mount of workspace storage's mount process killed outright.
+  describe("sessions whose workspace's open files the node's mount process lost as it was started again", { skip: TARGET !== "host" && "the node's processes are the machine's on the host target alone" }, () => {
+    before(async () => {
+      telegram = await forward(TELEGRAM);
+      tg = operator(telegram.base);
+      await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      await tg.say("/service codex");
+      await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
+    });
+    after(() => telegram?.close());
+
+    test("a running session and a frozen one, holding their workspace's files open as the node's mount process is killed and its supervisor starts it again, are released as broken, into what was saved of them, and come back from it, their files as written, a held file of their REPLs written and read again", { timeout: 30 * 60_000 }, async (t) => {
+      const FILE = "/workspace/lost/kept";
+      const HOLD = 'const fs=require("node:fs"); globalThis.held=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"before\\n"); console.log("held")';
+      const CHECK = 'const fs=require("node:fs"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
+      const sessions = [await newSession("none"), await newSession("none")];
+      const of = new Map<string, { sessionId: string; value: string; digest: string; pod: string }>();
+      for (const session of sessions) {
+        const value = `kept by ${session} through its mount's restart`;
+        const { sessionId } = await repl.set(session, value);
+        const digest = await inSession(session, writeRandom(FILE));
+        assert.equal((await repl.run(session, sessionId, HOLD)).stdout.trim(), "held");
+        of.set(session, { sessionId, value, digest, pod: (await sessionPod(session)).metadata?.name ?? "" });
+      }
+      // The second frozen, as the gateway freezes an idle session.
+      const frozen = sessions[1] ?? "";
+      const pod = await sessionPod(frozen);
+      await kube.patch(ref("Lease", leaseName(sessionKey(frozen)), SESSIONS), { metadata: { annotations: { [TIER_ANNOTATION]: "T1", [FROZEN_BY_ANNOTATION]: `e2e:${Date.now()}` } } });
+      const token = await mainToken(frozen);
+      await until(`the gateway's watch to hear ${frozen} is frozen`, async () => ((await gatewayCall(token, "GET", "/status", undefined, { bind: false })).status === 409 ? true : undefined), 60_000);
+      assert.equal((await agentPost(pod.spec?.nodeName ?? "", "/freeze", { namespace: SESSIONS, pod: pod.metadata?.name ?? "" })).status, 204);
+      // The mount process, the child of a supervisor of the node's juicefs, killed as the kernel kills one for its memory.
+      const child = (await onNode("", "for p in $(pgrep -f 'juicefs-[0-9a-f]* mount'); do pgrep -f 'juicefs-[0-9a-f]* mount' | grep -qx \"$(awk '{ print $4 }' /proc/$p/stat)\" && echo $p; done")).trim();
+      assert.match(child, /^\d+$/u, `no one mount process of the node's juicefs: ${child}`);
+      await onNode("", `kill -9 ${child}`);
+      await until("its start again recorded on the node", async () => ((await onNode("", `cat ${MOUNT_RESTARTS} 2>/dev/null || true`)).includes("will restart in") ? true : undefined), 60_000);
+      // Each released as broken, as its node's agent says its open files were lost.
+      for (const session of sessions) {
+        const said = await until(`${session} released, its open files lost`, async () => (await gatewayLogs()).find((line) => line.includes(`${sessionKey(session)}'s workspace's open files were lost`)), 180_000);
+        t.diagnostic(said.slice(said.indexOf("message=")));
+      }
+      // Back from what was saved of each: its REPL, its file, and a file its REPL holds open written and read again.
+      for (const session of sessions) {
+        const { sessionId, value, digest, pod: before } = of.get(session) ?? { sessionId: "", value: "", digest: "", pod: "" };
+        // Its release through, its binding's Lease let go of its pod, which its bayma's stop holds a while for a save of it.
+        await until(`${session}'s binding let go of ${before}`, async () => ((await kube.get<V1Lease>(ref("Lease", leaseName(sessionKey(session)), SESSIONS)))?.spec?.holderIdentity !== before ? true : undefined), 180_000);
+        const seen = await repl.read(session, sessionId);
+        assert.ok(seen.live === value || seen.checkpointed === value, `${session}'s REPL holds ${JSON.stringify(seen)}`);
+        assert.equal(await inSession(session, digestOf(FILE)), digest);
+        assert.notEqual((await boundPodOf(session))?.name, before);
+        const checked = await repl.run(session, sessionId, CHECK);
+        t.diagnostic(`${session}: ${seen.notice?.split("\n")[0] ?? "no notice"}; its held file after: ${checked.stdout.trim()} ${checked.error ?? ""}`);
+        assert.equal(checked.error || null, null, checked.error ?? "");
+      }
     });
   });
 }

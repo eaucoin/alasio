@@ -106,7 +106,7 @@ const GuardedSandboxes = Schema.Struct({ sandboxes: Schema.Array(Guarded) });
 const Refusal = Schema.Struct({ error: Schema.String });
 
 /** What an agent answers a look at what is attached on its node with. */
-const Attachments = Schema.Struct({ attachments: Schema.Array(Schema.Struct({ namespace: Schema.String, pod: Schema.String, reachable: Schema.Boolean })) });
+const Attachments = Schema.Struct({ attachments: Schema.Array(Schema.Struct({ namespace: Schema.String, pod: Schema.String, reachable: Schema.Boolean, restarted: Schema.optionalKey(Schema.Literal(true)) })) });
 
 /** What an agent answers a workspace's quota with. */
 const Quota = Schema.Struct({ capacityBytes: Schema.Number, usedBytes: Schema.Number });
@@ -265,7 +265,7 @@ export interface NodeAgents {
    */
   readonly reclaim: (node: string, namespace: string, pod: string) => Effect.Effect<Reclaimed, NodeAgentError | KubeApiError>;
   /** The pods of `node` a workspace is attached into, each by whether what is attached is reachable still. */
-  readonly attachments: (node: string) => Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean }[], NodeAgentError | KubeApiError>;
+  readonly attachments: (node: string) => Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean; readonly restarted?: true }[], NodeAgentError | KubeApiError>;
   /** The snapshot the workspace was last released into, as any agent reads its record of it; null where none is recorded. */
   readonly released: (workspace: WorkspaceRef) => Effect.Effect<Released | null, NodeAgentError | KubeApiError>;
   /** Records the snapshot the workspace is released into, or none, through any agent. */

@@ -1137,14 +1137,14 @@ export const makeSessions = Effect.fnUntraced(function*(
     // The workspaces bound in each namespace, of all its pools.
     const boundIn = new Map<string, Set<string>>();
     // The pods each node says what is attached into is unreachable in, asked once a look.
-    const unreachableOn = new Map<string, ReadonlySet<string>>();
+    const unreachableOn = new Map<string, ReadonlyMap<string, "unreachable" | "restarted">>();
     const unreachable = (node: string) =>
       Effect.gen(function*() {
         const known = unreachableOn.get(node);
         if (known) return known;
         const pods = yield* agents.attachments(node).pipe(
-          Effect.map((attachments) => new Set(attachments.filter(({ reachable }) => !reachable).map(({ namespace, pod }) => `${namespace}/${pod}`))),
-          Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask ${node} what is attached on it: ${error.message}`), new Set<string>())),
+          Effect.map((attachments) => new Map(attachments.filter(({ reachable }) => !reachable).map(({ namespace, pod, restarted }) => [`${namespace}/${pod}`, restarted ? "restarted" as const : "unreachable" as const]))),
+          Effect.catch((error) => Effect.as(Effect.logWarning(`could not ask ${node} what is attached on it: ${error.message}`), new Map<string, "unreachable" | "restarted">())),
         );
         unreachableOn.set(node, pods);
         return pods;
@@ -1169,19 +1169,27 @@ export const makeSessions = Effect.fnUntraced(function*(
         bound.add(workspace);
         const bayma = pod.status?.containerStatuses?.find((status) => status.name === BAYMA_CONTAINER);
         const ended = bayma !== undefined && (bayma.restartCount > 0 || bayma.state?.terminated !== undefined);
-        if (ended || (yield* unreachable(pod.spec?.nodeName ?? "")).has(`${pool.namespace}/${pod.metadata?.name ?? ""}`)) {
+        const lost = (yield* unreachable(pod.spec?.nodeName ?? "")).get(`${pool.namespace}/${pod.metadata?.name ?? ""}`);
+        if (ended || lost !== undefined) {
           // Killed for its memory, the whole sandbox, as gVisor runs it as one process on the node: by the kernel, at its own
           // limit or the one its node's guard of its memory set; or by that guard, as its node had no more.
           const guarded = ended ? yield* guardedOf(pool.namespace, pod) : null;
           const killed = ended && (killedForMemory(pod, BAYMA_CONTAINER) || (guarded?.endedBytes ?? null) !== null);
           const memoryLimit = killed ? memoryRunOutOf(pod, BAYMA_CONTAINER, guarded) : null;
-          const why = killed ? `sandbox ran out of its memory (${memoryLimit ?? "its limit"}) in its pod` : ended ? "bayma ended in its pod" : "workspace is unreachable in its pod";
+          const why = killed ? `sandbox ran out of its memory (${memoryLimit ?? "its limit"}) in its pod` : ended ? "bayma ended in its pod" : lost === "restarted"
+            ? "workspace's open files were lost, as its node's mount of workspace storage started its mount process again, in its pod"
+            : "workspace is unreachable in its pod";
           yield* Effect.logWarning(`${key}'s ${why} ${pod.metadata?.name}, which serves its binding no more: it is released into the snapshot taken of it live, if any`);
           yield* Effect.forkDetach(releaseFor(pool, key, pod, killed ? "oom" : "broken", () =>
             Effect.andThen(
               // Of one killed for its memory, the limit kept with it, for its restore to tell its bayma; of one saved by a release
               // whose pod's end failed after, that snapshot kept.
-              snapshots.releasedUnsaved(pool, workspace, pod.metadata?.name ?? "", memoryLimit),
+              Effect.andThen(
+                snapshots.releasedUnsaved(pool, workspace, pod.metadata?.name ?? "", memoryLimit),
+                // Of one whose bayma runs still, its workspace lost to it, told to go on with the stop it holds for a save, as none
+                // is to come: its pod ends at once, so no request reaches it as it would stop.
+                ended ? Effect.void : snapshots.goOnWithStop(pool, workspace, pod.metadata?.name ?? ""),
+              ),
               endAndDetach(pool, pod),
             )));
           continue;

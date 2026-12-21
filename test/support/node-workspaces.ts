@@ -132,6 +132,7 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0, c
     },
     workspacesRoot,
     attachRoot,
+    mountRestarts: join(root, "mount-restarts"),
     agentUid: process.getuid?.() ?? 1000,
     quotaSettleMs: 0,
     own: {

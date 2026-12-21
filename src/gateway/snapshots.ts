@@ -418,6 +418,8 @@ export interface GatewaySnapshots {
   readonly durableNow: (pool: Pool, workspace: string, status: BaymaStatus) => Durable;
   /** Ends `pod`, bound to `workspace` of `pool`, which can be saved no more, as the module says: its bayma told to go on with its stop, released into none, and counted. Run while the gateway holds the binding's Lease. */
   readonly endUnsaveable: (pool: Pool, workspace: string, pod: string) => Effect.Effect<void, KubeApiError>;
+  /** Tells the bayma of `pod`, bound to `workspace` of `pool`, that holds its stop for a save of its sandbox, to go on with it, as no save is to come: its pod then ends at once. */
+  readonly goOnWithStop: (pool: Pool, workspace: string, pod: string) => Effect.Effect<void, KubeApiError>;
   /** The snapshot taken live of `workspace` of `pool`, where its current snapshot is one, as the binding that ends unsaved is released into; none otherwise. */
   readonly liveSnapshotOf: (pool: Pool, workspace: string) => Effect.Effect<SavedSnapshot | null>;
   /** Records the workspace, whose pod ended unsaved, released into the snapshot taken of it live, if any, unless a release's save of that pod took one already. */
@@ -1547,5 +1549,5 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     return releases;
   });
 
-  return { save, abortRelease, saveStopping, endUnsaveable, keepLive, durableNow, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
+  return { save, abortRelease, saveStopping, endUnsaveable, goOnWithStop, keepLive, durableNow, liveSnapshotOf, releasedUnsaved, forgetLive, restoring, spendRestored, forget: forgetDeleted, copy, collect, releasesNamed };
 });

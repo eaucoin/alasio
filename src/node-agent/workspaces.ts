@@ -88,7 +88,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants, type StatsFs } from "node:fs";
-import { chmod, chown, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, statfs, unlink, writeFile } from "node:fs/promises";
+import { chmod, chown, link, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, statfs, unlink, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -100,7 +100,7 @@ import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
 import type { Juicefs, JuicefsError, Quota } from "./juicefs.ts";
 import { BAYMA_CONTAINER, SNAPSHOT_ID } from "../kube/sandbox-shape.ts";
 import { Manifest } from "./agent.ts";
-import { ATTACH_ROOT, ATTACHED_FILES, BINDING_FILE, OPERATION_LIMIT_SECONDS, RESTORE_POD, WORKSPACES_ROOT } from "./names.ts";
+import { ATTACH_ROOT, ATTACHED_FILES, BINDING_FILE, MOUNT_RESTARTS, OPERATION_LIMIT_SECONDS, RESTORE_POD, WORKSPACES_ROOT } from "./names.ts";
 import type { Runsc } from "./runsc.ts";
 import { readUnder, writeUnder } from "./volume.ts";
 
@@ -269,9 +269,11 @@ export interface Workspaces {
   /**
    * The pods of this node a workspace is attached into, each by whether what is attached is
    * reachable still: one whose node's mount of workspace storage ended under it, as a mount's
-   * pod killed with no successor leaves it, is not, and its sandbox serves its workspace no more.
+   * pod killed with no successor leaves it, is not, and its sandbox serves its workspace no more; nor is one attached before
+   * the node's mount started its mount process again (MOUNT_RESTARTS, `restarted`), as the files its sandbox held open are
+   * known no more to the one started so, every read and write of them failing.
    */
-  readonly attachments: Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean }[], HostCommandError>;
+  readonly attachments: Effect.Effect<readonly { readonly namespace: string; readonly pod: string; readonly reachable: boolean; readonly restarted?: true }[], HostCommandError>;
   /** Has the bayma of a bound pod go on with the stop it holds, as the module says. */
   readonly stop: (request: StopRequest) => Effect.Effect<void, WorkspaceRefused>;
   /** Has the sandbox of a bound pod's bayma write what it holds of its files through, as the module says. */
@@ -326,6 +328,8 @@ export interface WorkspacesOptions {
   readonly juicefs: Juicefs | null;
   readonly workspacesRoot?: string;
   readonly attachRoot?: string;
+  /** Where the node's mount records each start again of its mount process, MOUNT_RESTARTS unless given. */
+  readonly mountRestarts?: string;
   readonly agentUid?: number;
   /** How long a fork's quota is left to settle after each repair before it is checked (QUOTA_SETTLE_MS), but for tests. */
   readonly quotaSettleMs?: number;
@@ -447,6 +451,12 @@ const FUSE_SUPER_MAGIC = 0x65735546;
 export const holdsQuota = (read: (path: string) => Promise<StatsFs> = statfs) => (directory: string, root: string): Promise<boolean> =>
   Promise.all([read(directory), read(root)]).then(([under, whole]) => under.blocks * under.bsize !== whole.blocks * whole.bsize, () => false);
 
+/** The last time, in ms since the epoch, the node's mount recorded at `path` (MOUNT_RESTARTS) it started its mount process again; null where it never did. */
+export async function lastMountRestart(path: string): Promise<number | null> {
+  const times = (await readFile(path, "utf8").catch(() => "")).split("\n").map((line) => Number(line.split(" ")[0])).filter((time) => Number.isFinite(time) && time > 0);
+  return times.length === 0 ? null : Math.max(...times);
+}
+
 /** Whether `root` is FUSE's, as its file system says. */
 const fuseAt = (root: string): Promise<boolean> => statfs(root).then(({ type }) => type === FUSE_SUPER_MAGIC, () => false);
 
@@ -501,7 +511,7 @@ async function writeRecord(file: string, text: string): Promise<void> {
 }
 
 export const makeWorkspaces = Effect.fnUntraced(function*(
-  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, cloneWithinMs = CLONE_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
+  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, mountRestarts = MOUNT_RESTARTS, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, cloneWithinMs = CLONE_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
 ): Effect.fn.Return<Workspaces, never, Scope.Scope> {
   /** Each pod directory's lock of its detaches, held while one is under way. */
   const detaching = yield* RcMap.make({ lookup: (_directory: string) => Semaphore.make(1) });
@@ -901,8 +911,16 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
 
     attachments: Effect.gen(function*() {
       const attached = (yield* mountsUnder(attachRoot)).filter((point) => point.endsWith("/ws") && point.split("/").length === attachRoot.split("/").length + 3);
+      // The last time the node's mount started its mount process again; one attached before it, by when its env was written
+      // beside it as it was attached, holds files the mount knows no more.
+      const restartedAt = yield* Effect.promise(() => lastMountRestart(mountRestarts));
       return yield* Effect.forEach(attached, (point) =>
-        Effect.promise(() => reaches(point)).pipe(Effect.map((reachable) => ({ namespace: point.split("/").at(-3) ?? "", pod: point.split("/").at(-2) ?? "", reachable }))), { concurrency: 8 });
+        Effect.promise(async () => {
+          const [namespace, pod] = [point.split("/").at(-3) ?? "", point.split("/").at(-2) ?? ""];
+          const attachedAt = restartedAt === null ? null : await stat(join(point, "..", "env")).then(({ mtimeMs }) => mtimeMs, () => null);
+          if (restartedAt !== null && attachedAt !== null && attachedAt < restartedAt) return { namespace, pod, reachable: false, restarted: true } as const;
+          return { namespace, pod, reachable: await reaches(point) };
+        }), { concurrency: 8 });
     }),
 
     stop: (request) =>
