@@ -3591,14 +3591,18 @@ if (inShard("tiers")) {
       // any. Each is read on its own, its counters flushed by the kernel in batches of each CPU's, and the slice's may fall
       // meanwhile (a page the sandbox's gofer touches comes back): an ancestor's is held to the slice's, read just before and just
       // after them all, give or take 4 MiB. Any other cgroup holding a page in zswap fails.
-      const sliceZswapped = async () => Number(/^zswapped (\d+)$/mu.exec(await onNode("", `cat ${slice}/memory.stat`))?.[1] ?? 0);
+      // Null where the pod is gone: released, as the gateway may release a frozen session for its node's room under the pressure below.
+      const sliceZswapped = async () => {
+        const stat = await onNode("", `cat ${slice}/memory.stat 2>/dev/null || true`);
+        return stat.trim() === "" ? null : Number(/^zswapped (\d+)$/mu.exec(stat)?.[1] ?? 0);
+      };
       const SLACK = 4 * 1024 ** 2;
       const only = async () => {
         const before = await sliceZswapped();
         const lines = await zswapped();
         const after = await sliceZswapped();
         const held = new Map(lines.map((line) => [line.slice(0, line.lastIndexOf(" ")), Number(line.slice(line.lastIndexOf(" ") + 1))] as const));
-        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && bytes >= after - SLACK && bytes <= before + SLACK)));
+        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && before !== null && after !== null && bytes >= after - SLACK && bytes <= before + SLACK)));
         assert.deepEqual(others, [], `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")} (the slice's ${before}, then ${after})`);
       };
       await only();
@@ -3617,7 +3621,9 @@ import time; time.sleep(15)
       // Its next turn: thawed, its pages back as it reads them, whole; its cgroups closed to swap again.
       const summed = await repl.sum(session, filled.sessionId);
       assert.equal(summed.sha256, filled.sha256);
-      assert.equal((await onNode("", `cat ${slice}/memory.swap.max`)).trim(), "0");
+      const swapMax = (await onNode("", `cat ${slice}/memory.swap.max 2>/dev/null || echo gone`)).trim();
+      t.diagnostic(`its pod's slice after its next turn: swap.max ${swapMax}`);
+      assert.ok(swapMax === "0" || swapMax === "gone", swapMax);
       assert.equal((await onNode("", `ls ${frozenDir(NODE_AGENT_RUN_DIR)} 2>/dev/null | grep -c . || true`)).trim(), "0");
       assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
     });
