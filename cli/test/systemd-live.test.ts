@@ -25,7 +25,7 @@ const docker = (args: readonly string[], input?: string): string => execFileSync
  * a process of its own can enable no controller for its children (cgroup v2's no internal processes), so systemd could
  * enable none for its slices while one ran there, as nothing runs in the root of a machine systemd booted.
  */
-const inside = (script: string): string => docker(["exec", "-i", NAME, "sh", "-c", `echo $ > /sys/fs/cgroup/init.scope/cgroup.procs; ${script}`]).trim();
+const inside = (script: string): string => docker(["exec", "-i", NAME, "sh", "-c", `echo $$ > /sys/fs/cgroup/init.scope/cgroup.procs || exit 1; ${script}`]).trim();
 /** The cgroup file `file` of the cgroup `path`, under the container's cgroup root. */
 const read = (path: string, file: string): string => inside(`cat /sys/fs/cgroup/${path}/${file}`);
 
@@ -45,7 +45,7 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
   assert.ok(version >= 256, `the container runs systemd ${version}, not one that knows MemoryZSwapWriteback=`);
   for (const [path, content] of zswapFiles(version)) {
     if (!(Object.values(SLICE_DROP_INS) as readonly string[]).includes(path)) continue;
-    docker(["exec", "-i", NAME, "sh", "-c", `echo $ > /sys/fs/cgroup/init.scope/cgroup.procs; mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
+    docker(["exec", "-i", NAME, "sh", "-c", `echo $$ > /sys/fs/cgroup/init.scope/cgroup.procs || exit 1; mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
   }
   inside("systemctl daemon-reload && systemctl start kubepods.slice user.slice");
   // A process in the pods' slice, as kubelet's pods are, and one in user.slice, as a login's is: systemd enables a slice's
@@ -62,9 +62,10 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
     user: [read("user.slice", "memory.swap.max"), read("user.slice", "memory.zswap.writeback")],
   });
   const off = { kubepods: "0", system: ["0", "0"], user: ["0", "0"] };
-  assert.deepEqual(controls(), off);
+  const slices = () => inside("for u in kubepods.slice system.slice user.slice; do systemctl show $u -p MemoryAccounting -p MemorySwapMax -p MemoryZSwapWriteback -p DropInPaths; done");
+  assert.deepEqual(controls(), off, `${said()}\n${slices()}`);
   inside("systemctl daemon-reload");
-  assert.deepEqual(controls(), off);
+  assert.deepEqual(controls(), off, `${said()}\n${slices()}`);
   // A cgroup made under it, as kubelet makes each pod's, reads its own 1, the slice's 0 holding of it.
   inside("mkdir /sys/fs/cgroup/kubepods.slice/alasio-proof");
   assert.equal(read("kubepods.slice/alasio-proof", "memory.zswap.writeback"), "1");
