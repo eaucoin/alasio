@@ -44,6 +44,9 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
     docker(["exec", "-i", NAME, "sh", "-c", `mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
   }
   inside("systemctl daemon-reload && systemctl start kubepods.slice user.slice");
+  // What systemd made of them, said where a control is not there.
+  const said = () => inside("systemctl show kubepods.slice -p MemoryAccounting -p MemoryZSwapWriteback -p DropInPaths -p ControlGroup; echo root: $(cat /sys/fs/cgroup/cgroup.controllers) / $(cat /sys/fs/cgroup/cgroup.subtree_control); echo kubepods: $(cat /sys/fs/cgroup/kubepods.slice/cgroup.controllers 2>&1); ls /sys/fs/cgroup/kubepods.slice | head -40 | tr '\\n' ' '; echo; cat /proc/self/cgroup");
+  if (!inside("test -e /sys/fs/cgroup/kubepods.slice/memory.zswap.writeback && echo there || echo missing").includes("there")) assert.fail(`kubepods.slice has no memory.zswap.writeback: ${said()}`);
   const controls = () => ({
     kubepods: read("kubepods.slice", "memory.zswap.writeback"),
     system: [read("system.slice", "memory.swap.max"), read("system.slice", "memory.zswap.writeback")],
