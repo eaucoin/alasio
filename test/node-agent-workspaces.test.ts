@@ -64,6 +64,29 @@ test("the pods a workspace is attached into are listed each by whether it is rea
   }
 });
 
+test("a pod attached before the node's mount started its mount process again is listed unreachable, as its sandbox's open files are known no more; one attached after it is not", async () => {
+  const at = workspacesNode();
+  try {
+    at.files("fs-a");
+    at.files("fs-b");
+    at.pod("pool-0");
+    at.pod("pool-1");
+    await Effect.runPromise(at.workspaces.attach({ environment: "main", workspace: "fs-a" }, "pool-0", "t", {}));
+    await Effect.runPromise(at.workspaces.attach({ environment: "main", workspace: "fs-b" }, "pool-1", "t", {}));
+    // Never started again: both reachable.
+    assert.deepEqual((await Effect.runPromise(at.workspaces.attachments)).map(({ reachable }) => reachable), [true, true]);
+    // pool-0 attached a minute ago, pool-1 a second after the start again, recorded as the mount's script records it.
+    const now = Date.now();
+    const minuteAgo = new Date(now - 60_000);
+    utimesSync(join(at.attachRoot, "main", "pool-0", "env"), minuteAgo, minuteAgo);
+    utimesSync(join(at.attachRoot, "main", "pool-1", "env"), new Date(now + 1_000), new Date(now + 1_000));
+    writeFileSync(join(at.root, "mount-restarts"), `${now - 120_000} juicefs[7] <ERROR>: mount process 8: signal: killed, will restart in 1 second\n${now} juicefs[7] <ERROR>: mount process 9: signal: killed, will restart in 1 second\n`);
+    assert.deepEqual(await Effect.runPromise(at.workspaces.attachments), [{ namespace: "main", pod: "pool-0", reachable: false, restarted: true }, { namespace: "main", pod: "pool-1", reachable: true }]);
+  } finally {
+    at.done();
+  }
+});
+
 test("pods of two namespaces sharing a name each have a directory of their own, each attached into and detached from apart", async () => {
   const at = workspacesNode();
   try {

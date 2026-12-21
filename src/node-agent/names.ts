@@ -184,6 +184,14 @@ export const WORKSPACES_ROOT = `${NODE_DIRECTORY}/workspaces`;
 /** Where a node keeps the directory of each pod of a sandbox pool, or of a harness pool, `<namespace>/<pod>`, which the pod mounts by `subPathExpr` of its namespace and its name. */
 export const ATTACH_ROOT = `${NODE_DIRECTORY}/attach`;
 
+/**
+ * Where the node's mount of workspace storage records each time its supervisor started its mount process again (as one
+ * killed for its memory, or ended otherwise, is): a line each, its time in ms since the epoch first. A mount process started
+ * so knows none of the files the one before held open, which every sandbox attached before it then fails to read or write
+ * by (cli/src/manifests/sandbox-gateway.ts workspaceMountScript, ./workspaces.ts attachments).
+ */
+export const MOUNT_RESTARTS = `${NODE_DIRECTORY}/juicefs-state/mount-restarts`;
+
 /** The file of a harness pool's pod's binding in its directory, which its node's agent writes as the gateway binds it, and the pod serves once it is there (src/harness/program.ts). */
 export const BINDING_FILE = "binding.json";
 

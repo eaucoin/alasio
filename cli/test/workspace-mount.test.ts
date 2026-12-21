@@ -19,11 +19,12 @@ import { Effect } from "effect";
 
 import { readMountServices } from "../src/install.ts";
 import { KubeApi } from "../src/kube/api.ts";
-import { HANDED_OVER, type MountPaths, SERVING, workspaceMountReady, workspaceMountScript } from "../src/manifests/sandbox-gateway.ts";
+import { HANDED_OVER, JUICEFS_STATE, type MountPaths, SERVING, workspaceMountReady, workspaceMountScript } from "../src/manifests/sandbox-gateway.ts";
+import { MOUNT_RESTARTS } from "../../src/node-agent/names.ts";
 import { serveFakeKube } from "./support/fake-kube.ts";
 
 /** What juicefs's stand-in does: serve until it is ended, take a mount over once told to and serve it, hand its mount over, or fail. */
-type Juicefs = "serves" | "takes over" | "hands over" | "fails" | "never serves" | "dies on quit";
+type Juicefs = "serves" | "restarts" | "takes over" | "hands over" | "fails" | "never serves" | "dies on quit";
 
 interface Mount {
   readonly paths: MountPaths;
@@ -81,6 +82,8 @@ function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = f
   const serving = `echo 'juicefs[7] <INFO>: OK, workspaces ${SERVING} "${root}" [checkMountpoint@mount_unix.go:327]'`;
   const what: Record<Juicefs, string> = {
     serves: `printf %s "$META_PASSWORD" > ${join(directory, "meta-password")}; echo '${line}' >> ${mountinfo}; echo mounted; ${serving}; trap 'exit 0' TERM; while :; do sleep 0.1; done`,
+    // As a supervisor whose mount process was killed: it says so, and serves on with one started again.
+    restarts: `echo '${line}' >> ${mountinfo}; ${serving}; sleep 0.3; echo 'juicefs[7] <ERROR>: mount process 8: signal: killed, will restart in 1 second [launchMount@mount_unix.go:1060]'; trap 'exit 0' TERM; while :; do sleep 0.1; done`,
     "takes over": `trap 'exit 0' TERM; while [ ! -e ${told} ]; do sleep 0.05; done; ${serving}; while :; do sleep 0.1; done`,
     "hands over": `echo 'juicefs[7] <INFO>: ${HANDED_OVER} [launchMount@mount_unix.go:1057]'; exit 1`,
     fails: "echo 'juicefs[7] <FATAL>: the metadata engine refused us'; exit 3",
@@ -197,6 +200,16 @@ test("a mount's juicefs log is kept on the node too, in a file of its pod's that
   await until(() => readdirSync(logs).some((name) => name.endsWith("-alasio-workspace-mount-abcde.log") && readFileSync(join(logs, name), "utf8").includes("mounted")));
   assert.deepEqual(readdirSync(logs).filter((name) => name.includes("gone")), []);
   assert.match(readdirSync(logs)[0] ?? "", /^\d{8}T\d{6}Z-alasio-workspace-mount-abcde\.log$/u);
+});
+
+test("a mount whose supervisor starts its mount process again records it on the node, its time first, as the node agent reads it", async (t) => {
+  const restarting = mount(t, "restarts");
+  const restarts = join(restarting.paths.state, "mount-restarts");
+  await until(() => existsSync(restarts) && readFileSync(restarts, "utf8").includes("will restart in"));
+  const [line = ""] = readFileSync(restarts, "utf8").trim().split("\n");
+  const at = Number(line.split(" ")[0]);
+  assert.ok(Math.abs(Date.now() - at) < 60_000, line);
+  assert.equal(join(JUICEFS_STATE, "mount-restarts"), MOUNT_RESTARTS);
 });
 
 test("a mount whose juicefs runs is not ready while the node's table holds the mount of the pod it replaces, before its juicefs says it serves the mount point itself, as that pod is deleted, its mount with it, once it is", async (t) => {

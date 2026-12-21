@@ -125,8 +125,9 @@
  *   harness pool on this node, of `namespace`, its `binding`, the text of the file its host
  *   serves once it is there, its user's and group's (./workspaces.ts bindFree) (204); 404 where
  *   kubelet made it no directory, 409 where it has a binding already, or a mount.
- * - `GET /attachments`: `{ attachments: [{ namespace, pod, reachable }] }`, the pods of this node a
- *   workspace is attached into, each by whether what is attached is reachable still (./workspaces.ts).
+ * - `GET /attachments`: `{ attachments: [{ namespace, pod, reachable, restarted? }] }`, the pods of this node a
+ *   workspace is attached into, each by whether what is attached is reachable still, `restarted` where it is not as the
+ *   node's mount started its mount process again since it was attached (./workspaces.ts).
  * - `GET /memory`: what the node's memory holds (./memory.ts NodeMemory): its sandboxes', by their
  *   pods' state, the agent's own, split, and the budget of what is held ahead (200); 501 where the
  *   agent reads none.

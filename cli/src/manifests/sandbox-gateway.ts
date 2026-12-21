@@ -672,6 +672,9 @@ export interface MountPaths {
  */
 export const MOUNT_SERVE_WAIT_SECONDS = 180;
 
+/** What a JuiceFS supervisor says as it starts its mount process again (cmd/mount_unix.go launchMount). */
+export const MOUNT_RESTARTED = "will restart in";
+
 /** How long the node keeps a workspace mount's pod's log of its juicefs, in days (workspaceMountScript). */
 export const MOUNT_LOGS_KEPT_DAYS = 14;
 
@@ -813,6 +816,10 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     "tailer=$!",
     `tail -n +1 -f "$run/juicefs.log" >> "$node_log" &`,
     "keeper=$!",
+    // Each start again of its mount process by its supervisor recorded on the node, its time first, as the node agent reads it:
+    // the files every sandbox attached before held open are known no more to the one started so.
+    `tail -n +1 -f "$run/juicefs.log" | while IFS= read -r line; do case "$line" in *'${MOUNT_RESTARTED}'*) echo "$(date +%s%3N) $line" >> ${state}/mount-restarts;; esac; done &`,
+    "restarts=$!",
     // Ended where it serves nothing within its wait, its watcher's end awaited then (expired):
     // what each of its goroutines waits on said, into its log, as Go says it on QUIT, of it and
     // of each process it runs, while their main threads run still, as a KILLed process one of
@@ -838,7 +845,7 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     `while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done`,
     "sleep 1",
     `if [ -e "$run/expired" ]; then wait "$watcher"; fi`,
-    `kill "$tailer" "$keeper" "$watcher" 2>/dev/null`,
+    `kill "$tailer" "$keeper" "$restarts" "$watcher" 2>/dev/null`,
     `if grep -qF '${HANDED_OVER}' "$run/juicefs.log"; then`,
     `  touch "$run/handed-over"`,
     "  echo 'the mount is handed over to the pod that replaces this one, which is idle until it is deleted'",
