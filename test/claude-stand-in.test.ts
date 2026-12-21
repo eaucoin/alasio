@@ -81,7 +81,7 @@ test("the stand-in for Claude Code answers each prompt as the CLI does, naming i
   assert.deepEqual([...new Set(appended.map(([key]) => `${key.projectKey}/${key.sessionId}`))], [`${projectKey(root)}/${sessionId}`]);
 });
 
-test("the stand-in reports a background task's work as a turn of its own, answering no prompt, and says how it was started, the operator's memory and skills, and the files it edits and reads", async (t) => {
+test("the stand-in reports a background task's work as a turn of its own, answering no prompt, and says how it was started, the MCP servers the SDK sends among it, the operator's memory and skills, and the files it edits and reads", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "alasio-claude-stand-in-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const configDir = join(root, "claude-config");
@@ -90,7 +90,8 @@ test("the stand-in reports a background task's work as a turn of its own, answer
   const options = buildClaudeQueryOptions({
     workingDirectory: root,
     claudeEnv: { PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: configDir },
-    mcpServers: {},
+    // Sent in the SDK's initialize request, not on the command line, which the stand-in must take as the CLI does.
+    mcpServers: { bayma: { type: "http", url: "http://127.0.0.1:9/mcp/", headers: {} } },
     resumeSession: "22222222-2222-4222-8222-222222222222",
     resumeExists: false,
     controller: new AbortController(),
@@ -114,8 +115,9 @@ test("the stand-in reports a background task's work as a turn of its own, answer
   // Its report a turn of its own, answering no prompt, its task told live, then ended.
   assert.deepEqual(results.filter(([, uuids]) => uuids?.length === 0).map(([result]) => result), [BACKGROUND_REPORT]);
   assert.deepEqual(tasks, [1, 0]);
-  const started = JSON.parse((answerTo("options") ?? "").split("options: ")[1] ?? "{}") as { readonly disallowedTools?: readonly string[] };
+  const started = JSON.parse((answerTo("options") ?? "").split("options: ")[1] ?? "{}") as { readonly disallowedTools?: readonly string[]; readonly mcpServers?: readonly string[] };
   assert.ok(started.disallowedTools?.includes("Bash"), JSON.stringify(started));
+  assert.deepEqual(started.mcpServers, ["bayma"], JSON.stringify(started));
   assert.equal(answerTo("memory"), `${ANSWER}\n\nmemory: Remember the operator.; skills: review`);
   assert.equal(answerTo("edit note.txt written by the stand-in"), `${ANSWER}\n\nedited note.txt`);
   assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "written by the stand-in");

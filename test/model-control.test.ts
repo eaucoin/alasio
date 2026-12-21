@@ -5,7 +5,7 @@ import type { InlineKeyboardButton, InlineKeyboardMarkup } from "@grammyjs/types
 import { Effect, Layer } from "effect";
 
 import { choiceForLogin, resolveCodexModelChoice, ALASIO_CODEX_MODEL, ALASIO_CODEX_REASONING_EFFORT } from "../src/codex/model.ts";
-import { getClaudeEffort, getClaudeModel, ALASIO_CLAUDE_MODEL } from "../src/harness/claude/model.ts";
+import { getClaudeEffort, getClaudeModel, ALASIO_CLAUDE_EFFORT, ALASIO_CLAUDE_MODEL } from "../src/harness/claude/model.ts";
 import { buildClaudeQueryOptions } from "../src/harness/claude/runtime.ts";
 import { CLAUDE_HARNESS, CODEX_HARNESS } from "../src/harness/names.ts";
 import { parseCommand } from "../src/operator/command-parser.ts";
@@ -68,7 +68,7 @@ const claudeHarness: ModelControlHarness = {
       },
       { id: "haiku", label: "Haiku", description: "", resolvedModel: "haiku", efforts: [], defaultEffort: null, isDefault: false },
     ]),
-  defaultModelChoice: () => ({ model: ALASIO_CLAUDE_MODEL, effort: "high" }),
+  defaultModelChoice: () => ({ model: ALASIO_CLAUDE_MODEL, effort: ALASIO_CLAUDE_EFFORT }),
 };
 
 test("/model parses to the model command", () => {
@@ -88,8 +88,9 @@ test("a model choice is stored per conversation and per harness", async () => {
   assert.deepEqual(await run(store.getModelChoice(CONVERSATION, CODEX_HARNESS)), { model: "gpt-6-astra", effort: "ultra" });
 });
 
-test("the Claude pin is the 1M-context variant, and a choice overrides it for the turn", () => {
-  assert.equal(ALASIO_CLAUDE_MODEL, "claude-opus-5-5[1m]");
+test("the Claude pin is Opus 5.6's 1M-context variant at medium effort, and a choice overrides it for the turn", () => {
+  assert.equal(ALASIO_CLAUDE_MODEL, "claude-opus-5-6[1m]");
+  assert.equal(ALASIO_CLAUDE_EFFORT, "medium");
   assert.equal(getClaudeModel({}), ALASIO_CLAUDE_MODEL);
   assert.equal(getClaudeModel({}, { model: "sonnet", effort: "low" }), "sonnet");
   assert.equal(getClaudeEffort({}, { model: "sonnet", effort: "low" }), "low");
@@ -117,7 +118,7 @@ test("a Codex choice replaces the pinned model and effort for the turn", () => {
 test("/model walks model then effort, using the chosen model's own effort levels", async () => {
   const store = await storeOnClaude();
   const panel = await runControl(buildModelPanel({ harness: claudeHarness, conversationId: CONVERSATION }), store);
-  assert.match(panel.text, /Current: claude-opus-5-5\[1m\] at high effort \(default\)/);
+  assert.match(panel.text, /Current: claude-opus-5-6\[1m\] at medium effort \(default\)/);
   const pick = await consume(store, callbackData(panel.options.reply_markup, "Opus (1M context)"));
   assert.ok(isModelControlAction(pick.kind));
 

@@ -43,8 +43,8 @@ test("a Claude turn: the prompt goes into the conversation's Claude Code process
   assert.equal((await fetch(bayma.url, { method: "POST", headers: bayma.headers, body: "{}" })).status, 200);
   assert.deepEqual(options, {
     cwd: alasio.folder("alpha"),
-    model: "claude-opus-5-5[1m]",
-    effort: "high",
+    model: "claude-opus-5-6[1m]",
+    effort: "medium",
     disallowedTools: ["Bash", "Monitor", "Grep", "Glob"],
     permissionMode: "bypassPermissions",
     persistSession: true,

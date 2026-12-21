@@ -202,7 +202,9 @@ async function claudeProcess(bayma: BaymaEndpoint) {
     for (;;) yield prompts.shift() ?? (await new Promise<SDKUserMessage>((resolve) => waiting.push(resolve)));
   }
   const controller = new AbortController();
-  const claudeEnv = { PATH: process.env["PATH"] ?? "", HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), ANTHROPIC_BASE_URL: await listening(api), ANTHROPIC_API_KEY: "sk-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  // Tool search off: on behind a custom ANTHROPIC_BASE_URL, as Claude Code has it since 2.1.304, it offers bayma's tools
+  // only through ToolSearch, which the stand-in API does not speak, rather than with every request.
+  const claudeEnv = { PATH: process.env["PATH"] ?? "", HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), ANTHROPIC_BASE_URL: await listening(api), ANTHROPIC_API_KEY: "sk-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ENABLE_TOOL_SEARCH: "false" };
   const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, mcpServers: claudeMcpServers({ type: "http", ...bayma }), controller, hooks: {}, env: {} });
   const running = query({ prompt: channel(), options: { ...options, model: "claude-sonnet-4-5" } });
   const results: string[] = [];
