@@ -16,8 +16,8 @@ function isClaudeEffort(value: string): value is EffortLevel {
  * on its next turn instead of staying on whatever it started with.
  */
 // "[1m]" selects the 1M-token context variant; the bare id is a smaller window.
-export const ALASIO_CLAUDE_MODEL = "claude-opus-5-5[1m]";
-export const ALASIO_CLAUDE_EFFORT = "high";
+export const ALASIO_CLAUDE_MODEL = "claude-opus-5-6[1m]";
+export const ALASIO_CLAUDE_EFFORT = "medium";
 
 /** The model for a turn: the conversation's /model choice, then the env override, then the pin. */
 export function getClaudeModel(env: Readonly<NodeJS.ProcessEnv> = process.env, choice: ModelChoice | null = null): string {

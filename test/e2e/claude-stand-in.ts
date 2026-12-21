@@ -4,8 +4,8 @@
  * run's install has alasio run it as Claude Code (ALASIO_CLAUDE_BIN), which the Agent SDK
  * starts as it starts the CLI, from the image ./harness-stand-ins.Dockerfile builds. It
  * speaks the CLI's stream-json on stdio as the CLI does, as far as alasio's turns go: the
- * SDK's control requests are answered, `initialize` with what the CLI says of itself and
- * the rest with nothing; and each prompt is answered with ANSWER, after the session's
+ * SDK's control requests are answered, `initialize` with what the CLI says of itself, the MCP
+ * servers it sends taken as the CLI takes them (`--await-initialize`), and the rest with nothing; and each prompt is answered with ANSWER, after the session's
  * init: at once, or, for a prompt `wait N`, N seconds after it comes, as a turn whose
  * tools run that long, unless it is interrupted first; for a prompt `background N`, at once,
  * a background task of its own told live (background_tasks_changed), which N seconds on reports
@@ -61,7 +61,7 @@ interface Prompt {
 interface ControlRequest {
   readonly type: "control_request";
   readonly request_id: string;
-  readonly request: { readonly subtype: string };
+  readonly request: { readonly subtype: string; readonly mcpServers?: object };
 }
 
 const textOf = ({ message: { content } }: Prompt): string =>
@@ -70,18 +70,17 @@ const textOf = ({ message: { content } }: Prompt): string =>
 /** What its config directory is, as the CLI resolves it: CLAUDE_CONFIG_DIR, else ~/.claude. */
 const configDir = (): string => process.env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude");
 
-/** What answering `text` finds besides its answer, in the working directory `cwd`, the CLI started with `args`, as the module says; null for a prompt that finds nothing. */
-function found(text: string, cwd: string, args: readonly string[]): string | null {
+/** What answering `text` finds besides its answer, in the working directory `cwd`, the CLI started with `args` and given the MCP servers `mcpServers`, as the module says; null for a prompt that finds nothing. */
+function found(text: string, cwd: string, args: readonly string[], mcpServers: readonly string[]): string | null {
   if (text === "options") {
     const listed = (flag: string) => flagOf(args, flag)?.split(",").filter(Boolean) ?? null;
-    const mcp = flagOf(args, "--mcp-config");
     return `options: ${JSON.stringify({
       tools: listed("--tools"),
       allowedTools: listed("--allowedTools"),
       disallowedTools: listed("--disallowedTools"),
       settingSources: listed("--setting-sources"),
       strictMcpConfig: args.includes("--strict-mcp-config"),
-      mcpServers: mcp ? Object.keys((JSON.parse(mcp) as { readonly mcpServers?: object }).mcpServers ?? {}) : [],
+      mcpServers,
     })}`;
   }
   if (text === "memory") {
@@ -117,6 +116,9 @@ function serve(args: readonly string[]): void {
   const model = flagOf(args, "--model") ?? MODEL;
   const cwd = process.cwd();
   const transcript = join(configDir(), "projects", projectKey(cwd), `${sessionId}.jsonl`);
+  /** The MCP servers it is given: on its command line (`--mcp-config`), or in the SDK's `initialize`. */
+  const mcpConfig = flagOf(args, "--mcp-config");
+  let mcpServers: readonly string[] = mcpConfig ? Object.keys((JSON.parse(mcpConfig) as { readonly mcpServers?: object }).mcpServers ?? {}) : [];
   const write = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
   /** The last entry of the transcript, which the next names as its parent. */
   let parent: string | null = null;
@@ -167,7 +169,7 @@ function serve(args: readonly string[]): void {
     const text = textOf(prompt);
     record("user", { role: "user", content: text }, uuid);
     const seconds = Number(/^wait (\d+)$/u.exec(text.trim())?.[1] ?? 0);
-    const said = [ANSWER, ...[found(text.trim(), cwd, args)].filter((extra) => extra !== null)].join("\n\n");
+    const said = [ANSWER, ...[found(text.trim(), cwd, args, mcpServers)].filter((extra) => extra !== null)].join("\n\n");
     const answer = () => {
       running = null;
       say(said);
@@ -188,10 +190,12 @@ function serve(args: readonly string[]): void {
     else running = { uuid, timer: setTimeout(answer, seconds * 1000) };
   };
 
-  const control = ({ request_id, request: { subtype } }: ControlRequest) => {
+  const control = ({ request_id, request: { subtype, mcpServers: sent } }: ControlRequest) => {
     let response: object = {};
     if (subtype === "initialize") {
-      response = { commands: [], agents: [], output_style: "default", available_output_styles: ["default"], models: [{ value: model, displayName: model, description: "The end-to-end run's stand-in" }], account: {} };
+      if (sent !== undefined) mcpServers = Object.keys(sent);
+      // That it took the MCP servers sent, as the CLI says, without which the SDK ends the session as one too old to read them.
+      response = { commands: [], agents: [], output_style: "default", available_output_styles: ["default"], models: [{ value: model, displayName: model, description: "The end-to-end run's stand-in" }], account: {}, ...(sent === undefined ? {} : { mcp_servers_applied: true }) };
     } else if (subtype === "interrupt" && running) {
       clearTimeout(running.timer);
       result(running.uuid, null, Date.now());
