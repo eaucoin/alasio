@@ -22,7 +22,7 @@ const line = (run: number, ok: boolean, first: number | null): Result & Record<s
   failure: ok ? null : "the marker is not the run's",
   metrics: { first_exec_ms: first, resident_how: "signal" },
   correctness: { marker: ok, memory: true, children: null, file: null, socket: null, running: null, notice: null },
-  host: { cpu_model: "x", kernel: "6.8", cores: 4, memory_bytes: 1, copy_mib_s: 500, runner_image: "ubuntu24/1" },
+  host: { cpu_model: "x", kernel: "6.8", cores: 4, memory_bytes: 1, copy_mib_s: 500, read_mib_s: 600, fsync_ms: 1.2, runner_image: "ubuntu24/1" },
   store: { first_byte_ms: 1, get_one_mb_s: 1, put_one_mb_s: 1, get_eight_mb_s: 1 },
   versions: { system: "alasio 10.0.23, gVisor 20261102.0-eaucoin.9", bayma: "0.15.7", seaweedfs: "4.48", toxiproxy: "2.13.0" },
   ci: { run_id: 1, job: "j", sha: "s" },

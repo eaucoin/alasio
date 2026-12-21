@@ -181,12 +181,16 @@ const RESTORE_TABLES: readonly (readonly [string, readonly string[]])[] = [
 /** The tables of each phase, by their titles, and the metrics each shows, in order. */
 const SHOWN: Readonly<Record<string, readonly (readonly [string, readonly string[]])[]>> = {
   "exec-running": [["", ["exec_running_ms", "probe_exec_ms", "verify_ms"]]],
+  "working-set": [["", ["working_set_bytes", "working_set_window_ms", "first_exec_ms"]]],
   "save-live": [["", ["save_total_ms", "unavailable_ms", "pause_reported_ms", "slowdown", "precopy_passes", "precopy_bytes", "uploaded_bytes"]]],
   "save-stop": [["", ["save_total_ms", "pause_reported_ms", "precopy_passes", "uploaded_bytes"]]],
   "restore-warm": RESTORE_TABLES,
   "restore-cold": RESTORE_TABLES,
   "save-after-cold": [["", ["save_total_ms", "unavailable_ms", "pause_reported_ms", "uploaded_bytes", "image_bytes"]]],
-  "turn-replay": [["", ["turn_wait_ms", "added_latency_ms", "probe_exec_ms"]]],
+  "turn-replay": [
+    ["", ["added_session_wait_ms", "session_wait_ms", "session_requests", "session_unforwarded"]],
+    ["the turn's whole wait and the session's requests whole, for comparison", ["added_latency_ms", "turn_wait_ms", "session_path_ms", "session_rpc_ms", "probe_exec_ms"]],
+  ],
 };
 
 const shown = (name: string, value: number): string => {

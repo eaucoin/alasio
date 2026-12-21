@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { NODE_PINS } from "../../cli/src/cluster/node.ts";
 import { copiesOnWrite } from "../../src/node-agent/names.ts";
-import { COPY_ON_WRITE_SAVES, TARGET } from "../../test/e2e/harness.ts";
+import { BENCH_MEMORY, BENCH_MEMORY_DEFAULT, COPY_ON_WRITE_SAVES, TARGET } from "../../test/e2e/harness.ts";
 import type { Expected } from "./shaping.ts";
 import { type Span, spanLine } from "./spans.ts";
 import { ALASIO_UNDER_TEST, BAYMA_UNDER_TEST, BENCH_DIR, HOST, PROFILE, PROFILES, RELEASE_UNDER_TEST, TOXIPROXY, VARIANT } from "./settings.ts";
@@ -33,15 +33,25 @@ export const METRICS = [
   // (client); and as it was read before, of the probe's first exec, its own client's start and handshake with it.
   "orchestration_ms", "orchestration_how", "orchestration_with_client_ms",
   "loaded_bytes", "store_received_bytes", "disk_read_bytes", "read_amplification", "page_cache", "compaction_at_t0",
-  // The exec on the session running, which the first execs after a restore are reported net of; and a replayed turn's wait.
-  "exec_running_ms", "turn_wait_ms", "added_latency_ms", "t_llm_ms",
+  // The exec on the session running, which the first execs after a restore are reported net of.
+  "exec_running_ms",
+  // A replayed turn's: the gateway's hold of its session's requests on its path, and that less the run's T0 turn's, the bar's
+  // added latency; the session's requests whole, bayma's answers in them; how many there were, and how many of those the front
+  // passed on with no forward traced (./spans.ts sessionWait); the turn's whole wait, and that less the run's T0 turn's, which a
+  // control of the session running against itself measured past the bar with nothing added (./turns.ts); its model's T_llm;
+  // and the median of its round trips from the gateway to its bayma, less bayma's own spans (./spans.ts rpcTrips).
+  "session_wait_ms", "added_session_wait_ms", "session_path_ms", "session_requests", "session_unforwarded", "turn_wait_ms", "added_latency_ms", "t_llm_ms",
+  "session_rpc_ms",
+  // Of `restored`'s restore before its saves, W: the working set runsc recorded, and over how long, its recording ended at its
+  // first exec's answer, or by its window (./restore.ts restoreBefore).
+  "working_set_bytes", "working_set_window_ms",
 ] as const;
 export type Metrics = Partial<Record<(typeof METRICS)[number], number | string | null>>;
 
 /** The checks of a phase that restores nothing. */
 export const NO_CHECKS = { marker: null, memory: null, children: null, file: null, socket: null, running: null, notice: null };
 
-export type Phase = "exec-running" | "save-live" | "save-stop" | "restore-warm" | "restore-cold" | "save-after-cold" | "turn-replay";
+export type Phase = "exec-running" | "working-set" | "save-live" | "save-stop" | "restore-warm" | "restore-cold" | "save-after-cold" | "turn-replay";
 /**
  * A replayed turn's session's tier as its message came: running (T0), running again as a control of the measure (T0-control),
  * frozen (T1), released with its image on the node (T3), or in the store alone (T4); reclaimed (T2) is no tier alasio has.
@@ -92,7 +102,7 @@ export function emit({ fixture, sizeMib, run, phase, tier, ok, failure, metrics,
     correctness,
     host: HOST,
     store: store.probed,
-    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}${COPY_ON_WRITE_SAVES && copiesOnWrite(RELEASE_UNDER_TEST, NODE_PINS.gvisor.copiesOnWriteSince) ? ", copy-on-write saves" : ""}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
+    versions: { system: `alasio ${ALASIO_UNDER_TEST}, gVisor ${RELEASE_UNDER_TEST}${COPY_ON_WRITE_SAVES && copiesOnWrite(RELEASE_UNDER_TEST, NODE_PINS.gvisor.copiesOnWriteSince) ? ", copy-on-write saves" : ""}${BENCH_MEMORY === BENCH_MEMORY_DEFAULT ? "" : `, instances of ${BENCH_MEMORY}`}`, bayma: BAYMA_UNDER_TEST, seaweedfs: store.version, toxiproxy: TOXIPROXY },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "local", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details: { ...details, restore_reads: store.readPath },
