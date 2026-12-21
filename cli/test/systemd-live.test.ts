@@ -47,10 +47,10 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
     if (!(Object.values(SLICE_DROP_INS) as readonly string[]).includes(path)) continue;
     docker(["exec", "-i", NAME, "sh", "-c", `echo $ > /sys/fs/cgroup/init.scope/cgroup.procs; mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
   }
-  // As on a machine systemd booted, where its services account their memory, the root's memory controller enabled for its
-  // slices: here by one service that does, as nothing else in the container runs.
-  inside("systemd-run --unit=alasio-accounting -p MemoryAccounting=yes sleep 3600");
   inside("systemctl daemon-reload && systemctl start kubepods.slice user.slice");
+  // A process in the pods' slice, as kubelet's pods are, and one in user.slice, as a login's is: systemd enables a slice's
+  // controllers as a unit under it runs, which the empty container's slices would otherwise never have.
+  inside("systemd-run --unit=alasio-pod-stand-in --slice=kubepods-besteffort.slice sleep 3600 && systemd-run --unit=alasio-user-stand-in --slice=user.slice sleep 3600 && systemd-run --unit=alasio-system-stand-in sleep 3600");
   // What systemd made of them, said where a control is not there.
   const said = () => inside("systemctl show kubepods.slice -p MemoryAccounting -p MemoryZSwapWriteback -p DropInPaths -p ControlGroup; echo root: $(cat /sys/fs/cgroup/cgroup.controllers) / $(cat /sys/fs/cgroup/cgroup.subtree_control); echo kubepods: $(cat /sys/fs/cgroup/kubepods.slice/cgroup.controllers 2>&1); ls /sys/fs/cgroup/kubepods.slice | head -40 | tr '\\n' ' '; echo; cat /proc/self/cgroup");
   if (!inside("test -e /sys/fs/cgroup/kubepods.slice/memory.zswap.writeback && echo there || echo missing").includes("there")) assert.fail(`kubepods.slice has no memory.zswap.writeback: ${said()}`);
