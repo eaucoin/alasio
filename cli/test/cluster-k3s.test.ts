@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { KubeConfig } from "@kubernetes/client-node";
 
 import pins from "../../cluster/node/pins.json" with { type: "json" };
-import { NODE_MEMORY_HARD_EVICTION_BYTES, NODE_MEMORY_RESERVED_BYTES, NODE_MEMORY_SOFT_EVICTION_BYTES } from "../../src/node-agent/names.ts";
+import { NODE_MEMORY_HARD_EVICTION_BYTES, NODE_MEMORY_RESERVED_BYTES, NODE_MEMORY_SOFT_EVICTION_BYTES, copiesOnWrite } from "../../src/node-agent/names.ts";
 import { runscFlags } from "../../src/node-agent/runsc.ts";
 import { clusterKubeconfig, containerdFiles, gvisorRuntimeClasses, KUBELET_ARGS, nodeHostsWith, normalizedReference, readySince, registriesYaml, SANDBOX_IMAGE, staleRuntimeClasses, unservedPods } from "../src/cluster/k3s.ts";
 import { SNAPSHOTTER, STARGZ_ROOT, STARGZ_SOCKET } from "../src/cluster/stargz.ts";
@@ -156,10 +156,25 @@ test("a release at or past the first that takes copy-on-write checkpoints takes 
   for (const release of ["20261102.0-eaucoin.12", "20261102.0-eaucoin.11", "20990101.0"]) {
     assert.ok(!flags(release, since).some((flag) => flag.startsWith("--cow")), release);
   }
-  // As pinned: the first release that takes them is one alasio runs, and every one it runs takes them.
+  // As pinned: the first release that takes them is at or before the release alasio runs now, which takes them, pinned or not.
   assert.equal(pins.gvisor.copiesOnWriteSince, since);
-  assert.ok(pins.gvisor.releases.some(({ release }) => release === since), JSON.stringify(pins.gvisor.releases));
-  for (const { release } of pins.gvisor.releases) assert.ok(flags(release, since).includes("--cow=on"), release);
+  const [current] = pins.gvisor.releases;
+  assert.ok(current && copiesOnWrite(current.release, since), JSON.stringify(pins.gvisor.releases));
+  assert.ok(flags(current?.release ?? "", since).includes("--cow=on"), current?.release);
+  // A pinned release before it, the one installations run now, takes none.
+  for (const { release } of pins.gvisor.releases.filter(({ release }) => !copiesOnWrite(release, since))) {
+    assert.ok(!flags(release, since).some((flag) => flag.startsWith("--cow")), release);
+  }
+});
+
+test("a pinned release before the first that takes copy-on-write checkpoints, as the one installations run now is, is given no copy-on-write flag beside the release that takes them", () => {
+  const since = pins.gvisor.copiesOnWriteSince;
+  const before = pins.gvisor.releases.find(({ release }) => !copiesOnWrite(release, since))?.release;
+  assert.equal(before, "20261102.0-eaucoin.12");
+  const files = containerdFiles(pins.gvisor.releases.map(({ release }) => release), { systemd: false, copiesOnWriteSince: since });
+  const of = (release: string) => runscFlags(files.get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "");
+  assert.ok(!of(before ?? "").some((flag) => flag.startsWith("--cow")), before);
+  assert.ok(of(pins.gvisor.releases[0]?.release ?? "").includes("--cow=on"));
 });
 
 test("a release at or past the first that spares chosen files from a restore's checks has runsc check none of the files an attach writes, and one before it, which knows no such flag, checks every file", () => {
