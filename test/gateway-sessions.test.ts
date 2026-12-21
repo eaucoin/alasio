@@ -3129,6 +3129,43 @@ for (
   });
 }
 
+test("a bound pod whose workspace's open files its node's mount lost, as it started its mount process again, is released as broken, its bayma told to go on with the stop it holds as no save is to come, so its pod ends at once, then its workspace detached", async () => {
+  const env = await environment(1, { gvisor: true, holdsStop: true });
+  const recorded = agents();
+  let lostIn = "";
+  const live: NodeAgents = {
+    ...recorded.agents,
+    current: () => Effect.succeed({ snapshot: "s-live", release: "r1", live: { stateDir: "/attach/ws/home/.bayma", generation: 1, running: [] } } as unknown as Manifest),
+    attachments: (node) => Effect.sync(() => (recorded.asked.push(`attachments ${node}`), lostIn ? [{ namespace: env.namespace, pod: lostIn, reachable: false, restarted: true as const }] : [])),
+  };
+  const { binder, sessions } = await sessionsOf(options(env, 7292), live);
+  const key = sessionKey("fs-lost");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  lostIn = bound.pod;
+  const ending = (async () => {
+    for (;;) {
+      const pod = (await run(withKube((kube) => kube.read("v1", "Pod", env.namespace, bound.pod)))) as V1Pod | null;
+      if (pod?.metadata?.deletionTimestamp) {
+        await run(withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 0 } } }] } })));
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  })();
+  await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
+  await ending;
+  for (const deadline = Date.now() + 10_000; (await run(readLease(env.none, key))) !== null; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    assert.ok(Date.now() < deadline, "its binding was not let go");
+  }
+  assert.deepEqual(recorded.asked.filter((each) => !each.startsWith("discard ")), [
+    "attachments node-a",
+    `record ${env.namespace}/fs-lost released into s-live`,
+    `stop node-a ${bound.pod} node --no-memory-reducer --expose-gc /opt/bayma/bayma.js sandbox-hook stop --state-dir /attach/ws/home/.bayma`,
+    `detach node-a ${env.namespace}/${bound.pod}`,
+  ]);
+});
+
 test("a bound pod whose workspace its node can reach no more, as its node's mount of workspace storage ended under it, is released as broken, into the snapshot taken of it live; one whose workspace is reachable is kept", async () => {
   const env = await environment(2, { gvisor: true });
   const recorded = agents();

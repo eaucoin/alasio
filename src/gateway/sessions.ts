@@ -1068,7 +1068,12 @@ export const makeSessions = Effect.fnUntraced(function*(
             Effect.andThen(
               // Of one killed for its memory, the limit kept with it, for its restore to tell its bayma; of one saved by a release
               // whose pod's end failed after, that snapshot kept.
-              snapshots.releasedUnsaved(pool, workspace, pod.metadata?.name ?? "", memoryLimit),
+              Effect.andThen(
+                snapshots.releasedUnsaved(pool, workspace, pod.metadata?.name ?? "", memoryLimit),
+                // Of one whose bayma runs still, its workspace lost to it, told to go on with the stop it holds for a save, as none
+                // is to come: its pod ends at once, so no request reaches it as it would stop.
+                ended ? Effect.void : snapshots.goOnWithStop(pool, workspace, pod.metadata?.name ?? ""),
+              ),
               endAndDetach(pool, pod),
             )));
           continue;
