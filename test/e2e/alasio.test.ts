@@ -3113,6 +3113,8 @@ if (inShard("tiers")) {
       // Back from what was saved of each: its REPL, its file, and a file its REPL holds open written and read again.
       for (const session of sessions) {
         const { sessionId, value, digest, pod: before } = of.get(session) ?? { sessionId: "", value: "", digest: "", pod: "" };
+        // Its release through, its pod no longer holding its binding, which its bayma's stop holds a while for a save of it.
+        await until(`${session}'s binding let go of ${before}`, async () => ((await boundPodOf(session))?.name !== before ? true : undefined), 180_000);
         const seen = await repl.read(session, sessionId);
         assert.ok(seen.live === value || seen.checkpointed === value, `${session}'s REPL holds ${JSON.stringify(seen)}`);
         assert.equal(await inSession(session, digestOf(FILE)), digest);
