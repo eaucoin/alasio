@@ -25,5 +25,7 @@ trap 'sudo journalctl -u k3s -u stargz-snapshotter --since "$since" --utc --no-p
 # disk the store and the node's cache share with k3s, and the stall of the fsyncs behind them ended k3s ("Transaction
 # commit failed"). Said in logs/writeback.txt.
 sudo sysctl -w vm.dirty_bytes=268435456 vm.dirty_background_bytes=67108864 | tee "$BENCH_DIR/logs/writeback.txt"
+# The runner's own swap off where turns of reclaimed sessions are replayed (T2): alasio's refuses another beside it.
+[[ ",${BENCH_TIERS:-}," != *,T2,* ]] || sudo swapoff --all
 ALASIO_E2E_TARGET=host ALASIO_E2E_AGENTS=0 ALASIO_E2E_SHARD=bench \
   node --test --test-timeout=21600000 --test-force-exit --test-reporter=spec bench/alasio/bench.test.ts

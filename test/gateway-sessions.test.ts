@@ -135,7 +135,9 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       memory: () => Effect.succeed({ availableBytes: 8 * 1024 ** 3, budgetBytes: 4 * 1024 ** 3, budgetedBytes: 0, sandboxes: [] }),
       // The guard of each node's memory did nothing of its sandboxes, unless a test says otherwise.
       guarded: () => Effect.succeed([]),
-      readFile: unused, writeFile: unused, createWorkspace: unused, cloneWorkspace: unused, removeWorkspace: unused, listWorkspaces: unused, listEnvironments: unused(), quota: unused, sync: unused, bindFree: unused,
+      // bayma's state generation, that of every snapshot taken live here unless a test says another.
+      readFile: () => Effect.succeed(new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, generation: 1 }))),
+      writeFile: unused, createWorkspace: unused, cloneWorkspace: unused, removeWorkspace: unused, listWorkspaces: unused, listEnvironments: unused(), quota: unused, sync: unused, bindFree: unused,
       // A sandbox frozen and thawed by its node's agent.
       freeze: (node, namespace, pod) => Effect.sync(() => void asked.push(`freeze ${node} ${namespace}/${pod}`)),
       thaw: (node, namespace, pod) => Effect.sync(() => void asked.push(`thaw ${node} ${namespace}/${pod}`)),
@@ -3334,7 +3336,8 @@ test("a bound pod whose workspace's open files its node's mount lost, as it star
   ]);
 });
 
-test("a bound pod whose workspace its node can reach no more, as its node's mount of workspace storage ended under it, is released as broken, into the snapshot taken of it live; one whose workspace is reachable is kept", async () => {
+/** A session released as broken, a snapshot taken of it live at bayma's generation 1, its generation.json read as `generation` says: what it is released into. */
+async function releasedAsBroken(generation: () => Effect.Effect<Uint8Array, NodeAgentError>, into: string): Promise<void> {
   const env = await environment(2, { gvisor: true });
   const recorded = agents();
   let saved = false;
@@ -3342,6 +3345,7 @@ test("a bound pod whose workspace its node can reach no more, as its node's moun
   const live: NodeAgents = {
     ...recorded.agents,
     current: () => Effect.succeed(saved ? ({ snapshot: "s-live", release: "r1", live: { stateDir: "/attach/ws/home/.bayma", generation: 1, running: [] } } as unknown as Manifest) : null),
+    readFile: (workspace, path) => Effect.andThen(Effect.sync(() => void recorded.asked.push(`read ${workspace.workspace} ${path}`)), generation()),
     attachments: (node) => Effect.sync(() => (recorded.asked.push(`attachments ${node}`), [{ namespace: env.namespace, pod: unreachable, reachable: false }])),
   };
   const { binder, sessions } = await sessionsOf(options(env, 7291), live);
@@ -3371,12 +3375,22 @@ test("a bound pod whose workspace its node can reach no more, as its node's moun
     assert.ok(Date.now() < deadline, "its binding was not let go as broken");
   }
   // Its node was asked once, for both.
-  assert.deepEqual(recorded.asked, ["attachments node-a", `record ${env.namespace}/fs-unreachable released into s-live`, `detach node-a ${env.namespace}/${bound.pod}`]);
+  assert.deepEqual(recorded.asked, ["attachments node-a", "read fs-unreachable home/.bayma/generation.json", `record ${env.namespace}/fs-unreachable released into ${into}`, `detach node-a ${env.namespace}/${bound.pod}`]);
   assert.notEqual(await run(readLease(env.none, kept)), null);
   // That one alone.
   await countedReleased(env.namespace, "broken", brokenBefore);
   assert.notEqual(other.pod, bound.pod);
-});
+}
+
+/** bayma's generation.json at `generation`. */
+const generationFile = (generation: number) => Effect.succeed(new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, generation })));
+
+test("a bound pod whose workspace its node can reach no more, as its node's mount of workspace storage ended under it, is released as broken, into the snapshot taken of it live; one whose workspace is reachable is kept", () => releasedAsBroken(() => generationFile(1), "s-live"));
+
+test("a bound pod released as broken is released into none where its session has moved on from the snapshot taken of it live, as bayma's generation says, so its next bind starts from bayma's checkpoints at once", () => releasedAsBroken(() => generationFile(2), "none"));
+
+test("a bound pod released as broken is released into the snapshot taken of it live where bayma's generation cannot be read, which its restore then checks", () =>
+  releasedAsBroken(() => Effect.fail(new NodeAgentError({ node: "node-a", call: "read", status: 404, reason: "no such file" })), "s-live"));
 
 // The gateway's standbys (../src/gateway/standbys.ts) alone: none kept on a node cordoned, not Ready or gone, a claim whose
 // answer was lost read again, and a gateway that stops deleting its own alone.

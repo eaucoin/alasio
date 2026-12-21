@@ -142,6 +142,8 @@ const claudeEnv = {
   ANTHROPIC_API_KEY: "sk-stand-in",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+  // Tool search off, as this stand-in API does not speak it (./folder-gateway-restart.ts).
+  ENABLE_TOOL_SEARCH: "false",
 };
 // The options of a session conversation's Claude Code, of no override of alasio's environment: the SDK's own CLI.
 const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, sessionFsBayma: { url: bayma, headers: { Authorization: authorization } }, controller, hooks: {}, env: {} });

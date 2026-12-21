@@ -3097,7 +3097,8 @@ if (inShard("tiers")) {
     test("a running session and a frozen one, holding their workspace's files open as the node's mount process is killed and its supervisor starts it again, are released as broken, into what was saved of them, and come back from it, their files as written, a held file of their REPLs written and read again", { timeout: 30 * 60_000 }, async (t) => {
       const FILE = "/workspace/lost/kept";
       const HOLD = 'const fs=require("node:fs"); globalThis.held=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"before\\n"); console.log("held")';
-      const CHECK = 'const fs=require("node:fs"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
+      // Held still where it came back from what was saved of it live; opened again where an exec had moved it on from that save, so it came back from bayma's checkpoints.
+      const CHECK = 'const fs=require("node:fs"); globalThis.held??=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
       const sessions = [await newSession("none"), await newSession("none")];
       const of = new Map<string, { sessionId: string; value: string; digest: string; pod: string }>();
       for (const session of sessions) {
@@ -3136,6 +3137,7 @@ if (inShard("tiers")) {
         const checked = await repl.run(session, sessionId, CHECK);
         t.diagnostic(`${session}: ${seen.notice?.split("\n")[0] ?? "no notice"}; its held file after: ${checked.stdout.trim()} ${checked.error ?? ""}`);
         assert.equal(checked.error || null, null, checked.error ?? "");
+        assert.equal(JSON.parse(checked.stdout), "before\nafter\n");
       }
     });
   });
@@ -3510,6 +3512,31 @@ if (inShard("tiers")) {
   });
 }
 
+/** The dm device of alasio's swap, dm-N, as sysfs names it; null where it is not mapped. */
+const alasioSwapDevice = async (): Promise<string | null> => (await onNode("", "for d in /sys/block/dm-*; do [ \"$(cat $d/dm/name 2>/dev/null)\" = alasio-swap ] && basename $d; done; true")).trim() || null;
+/** What alasio's swap has written since it was mapped, in sectors, and what the kernel has swapped out to any device since it booted, in pages. */
+const swapCounters = async (): Promise<{ readonly sectors: number; readonly pswpout: number }> => {
+  const dm = await alasioSwapDevice();
+  const sectors = dm === null ? 0 : Number((await onNode("", `cat /sys/block/${dm}/stat`)).trim().split(/\s+/u)[6]);
+  const pswpout = Number(/^pswpout (\d+)$/mu.exec(await onNode("", "cat /proc/vmstat"))?.[1] ?? -1);
+  return { sectors, pswpout };
+};
+/** The swaps the machine has on, by their paths. */
+const swapsOn = async (): Promise<string[]> => (await onNode("", "tail -n +2 /proc/swaps | awk '{ print $1 }'")).trim().split("\n").filter(Boolean);
+/** Why the machine cannot reclaim sessions into zswap, a kernel before hierarchical zswap writeback; null where it can. */
+const reclaimUnable = async (): Promise<string | null> => {
+  const [major = 0, minor = 0] = (await onNode("", "uname -r")).trim().split(/[.-]/u).map(Number);
+  return major < 6 || (major === 6 && minor < 11) ? `the runner's kernel is ${major}.${minor}, before hierarchical zswap writeback (6.11)` : null;
+};
+/** Sets the installation's sessions as `reclaim` says, freezing them, and applies it. */
+const reclaiming = async (reclaim: boolean): Promise<void> => {
+  const { configFile } = paths();
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.install.sessions = { ...config.install.sessions, freeze: true, reclaim };
+  writeFileSync(configFile, JSON.stringify(config));
+  await alasioOk("up", "--timeout", "20m");
+};
+
 if (inShard("tiers")) {
   // On the host target alone, whose node is the machine, as alasio's swap is set up there as root (cli/src/cluster/zswap.ts).
   describe("frozen sessions reclaimed into zswap over alasio's swap, which is never written to", { skip: TARGET !== "host" && "alasio's swap is the host target's alone" }, () => {
@@ -3520,14 +3547,6 @@ if (inShard("tiers")) {
     /** The session reclaimed, its REPL's id and what it holds. */
     let session = "";
     let filled: ReplFilled | null = null;
-    /** Sets the installation's sessions as `reclaim` says, freezing them, and applies it. */
-    const reclaiming = async (reclaim: boolean) => {
-      const { configFile } = paths();
-      const config = JSON.parse(readFileSync(configFile, "utf8"));
-      config.install.sessions = { ...config.install.sessions, freeze: true, reclaim };
-      writeFileSync(configFile, JSON.stringify(config));
-      await alasioOk("up", "--timeout", "20m");
-    };
     /** What the machine says of alasio's swap: what /proc/swaps lists, the mapping's major:minor, and its loop's direct I/O. */
     const swapState = async () => {
       const said = await onNode("", [
@@ -3537,20 +3556,11 @@ if (inShard("tiers")) {
       ].join("; "));
       return said;
     };
-    /** The dm device of alasio's swap, dm-N, as sysfs names it; null where it is not mapped. */
-    const dmName = async () => (await onNode("", "for d in /sys/block/dm-*; do [ \"$(cat $d/dm/name 2>/dev/null)\" = alasio-swap ] && basename $d; done; true")).trim() || null;
-    /** What alasio's swap has written since it was mapped, in sectors, and what the kernel has swapped out to any device since it booted, in pages. */
-    const counters = async () => {
-      const dm = await dmName();
-      const sectors = dm === null ? 0 : Number((await onNode("", `cat /sys/block/${dm}/stat`)).trim().split(/\s+/u)[6]);
-      const pswpout = Number(/^pswpout (\d+)$/mu.exec(await onNode("", "cat /proc/vmstat"))?.[1] ?? -1);
-      return { sectors, pswpout };
-    };
     /** The counters as alasio's swap was turned on: mkswap's header page written, and whatever the runner swapped before. */
     let turnedOn: { readonly sectors: number; readonly pswpout: number } | null = null;
     /** What alasio's swap wrote, and what the kernel swapped out, since it was turned on: both 0 where nothing reached a device. */
     const written = async () => {
-      const now = await counters();
+      const now = await swapCounters();
       turnedOn ??= now;
       return { sectors: now.sectors - turnedOn.sectors, pswpout: now.pswpout - turnedOn.pswpout };
     };
@@ -3566,10 +3576,9 @@ if (inShard("tiers")) {
       await tg.say("/service codex");
       await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
       console.error(`# the runner's kernel and zswap: ${(await onNode("", "uname -r; grep -H . /sys/module/zswap/parameters/* 2>/dev/null; systemctl --version | head -n 1")).trim().replaceAll("\n", "; ")}`);
-      const [major = 0, minor = 0] = (await onNode("", "uname -r")).trim().split(/[.-]/u).map(Number);
-      if (major < 6 || (major === 6 && minor < 11)) unable = `the runner's kernel is ${major}.${minor}, before hierarchical zswap writeback (6.11)`;
+      unable = await reclaimUnable();
       // The runner's own swap, zram's, off: alasio's swap refuses another, which would write in the clear.
-      others = (await onNode("", "tail -n +2 /proc/swaps | awk '{ print $1 }'")).trim().split("\n").filter(Boolean);
+      others = await swapsOn();
       if (unable === null && others.length > 0) await onNode("", `swapoff ${others.join(" ")}`);
     });
 
@@ -3586,10 +3595,10 @@ if (inShard("tiers")) {
       assert.equal((await onNode("", "systemctl is-active alasio-zswap")).trim(), "active");
       const swaps = state.split("\n").slice(1, state.split("\n").indexOf("mapped"));
       assert.equal(swaps.length, 1, state);
-      const dm = await dmName();
+      const dm = await alasioSwapDevice();
       assert.ok(dm, "alasio-swap is not mapped");
       // Of the device, mkswap's header page alone written yet, a page of 8 sectors: the counts every later step is held to.
-      turnedOn = await counters();
+      turnedOn = await swapCounters();
       assert.ok(turnedOn.sectors <= 8, `alasio's swap was written ${turnedOn.sectors} sectors as it was turned on, more than mkswap's header page`);
       assert.equal((await onNode("", `stat -L -c '%t:%T' ${swaps[0]}`)).trim(), (await onNode("", `printf '%x:%x' $(cat /sys/block/${dm}/dev | tr ':' ' ')`)).trim());
       assert.ok(state.includes("alasio-swap"), state);
@@ -3616,7 +3625,7 @@ if (inShard("tiers")) {
 
     test("a frozen session's sandbox reclaimed by its node's agent moves its memory into zswap alone: nothing written to the device nor swapped out, no other cgroup's memory in zswap, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn faults it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
       if (unable) return t.skip(unable);
-      turnedOn ??= await counters();
+      turnedOn ??= await swapCounters();
       session = await newSession("none");
       // Pages that compress, as a session's mostly do: zswap refuses a page that does not, which stays in memory.
       filled = await repl.fill(session, 256, "compressible");
@@ -3693,7 +3702,7 @@ import time; time.sleep(15)
       if (unable) return t.skip(unable);
       await reclaiming(false);
       assert.equal((await onNode("", "tail -n +2 /proc/swaps")).trim(), "");
-      assert.equal(await dmName(), null);
+      assert.equal(await alasioSwapDevice(), null);
       assert.equal((await onNode("", "losetup -j /var/lib/alasio/swap 2>/dev/null; ls /var/lib/alasio/swap /etc/systemd/system/alasio-zswap.service /usr/local/libexec/alasio-zswap /etc/systemd/system/system.slice.d/alasio-zswap.conf /etc/systemd/system/kubepods.slice.d/alasio-zswap.conf /etc/systemd/sleep.conf.d/alasio-zswap.conf /etc/modules-load.d/alasio-zswap.conf 2>/dev/null; true")).trim(), "");
       assert.equal((await onNode("", "cat /sys/module/zswap/parameters/enabled")).trim(), "N");
       assert.notEqual((await onNode("", "systemctl is-enabled hibernate.target || true")).trim(), "masked");
@@ -3937,11 +3946,20 @@ if (inShard("hold")) {
 }
 
 if (inShard("soak")) {
-  describe("conversations soaked for hours, their turns coming as the sample's gaps come, compressed, on an installation that freezes and promotes sessions", () => {
+  describe("conversations soaked for hours, their turns coming as the sample's gaps come, compressed, on an installation that freezes and promotes sessions, and reclaims those frozen long", () => {
+    /** Alasio's swap's writes as it was turned on, where the installation reclaims frozen sessions: on the host target, its kernel able to. */
+    let turnedOn: { readonly sectors: number; readonly pswpout: number } | null = null;
+
     before(async () => {
       telegram = await forward(TELEGRAM);
       tg = operator(telegram.base);
       await tg.waitFor(asksWhoItsBotIs, 300_000).catch(() => {});
+      if (TARGET !== "host" || (await reclaimUnable()) !== null) return;
+      // The runner's own swap off, as alasio's refuses another; the runner ends with the job.
+      const others = await swapsOn();
+      if (others.length > 0) await onNode("", `swapoff ${others.join(" ")}`);
+      await reclaiming(true);
+      turnedOn = await swapCounters();
     });
 
     after(() => {
@@ -4095,6 +4113,9 @@ if (inShard("soak")) {
         ["T0 freeze", /froze \S+'s pod \S+, idle/u],
         ["T0 release", /releasing \S+, idle for its wait, rather than freezing it/u],
         ["T1 hold", /holding \S+ frozen: /u],
+        ["T1 reclaim", /reclaimed \S+ into zswap on /u],
+        ["T1 reclaim failed", /\S+ was not reclaimed, so it is held frozen/u],
+        ["T2 released unthawed", /released \S+, reclaimed, into its idle save, unthawed/u],
         ["T1 release", /releasing \S+, frozen past its hold/u],
         ["T1 budget", /releasing \S+, the oldest frozen session, .*(budget|available)/u],
         ["T1 room", /releasing \S+, the oldest frozen session, (?!.*(budget|available))/u],
@@ -4160,6 +4181,13 @@ if (inShard("soak")) {
       t.diagnostic(JSON.stringify(said));
       assert.deepEqual(lostState, [], "a session's state was lost");
       assert.deepEqual(arrivals.filter(({ failed }) => failed !== undefined), [], "a turn failed");
+      if (turnedOn !== null) {
+        // Sessions were reclaimed, and nothing of theirs reached the device.
+        const now = await swapCounters();
+        t.diagnostic(`alasio's swap written ${now.sectors - turnedOn.sectors} sectors, ${now.pswpout - turnedOn.pswpout} pages swapped out`);
+        assert.ok((decisions["T1 reclaim"] ?? 0) > 0, "no session was reclaimed");
+        assert.deepEqual({ sectors: now.sectors - turnedOn.sectors, pswpout: now.pswpout - turnedOn.pswpout }, { sectors: 0, pswpout: 0 });
+      }
       assert.ok(said.arrivals >= conversations.length, `the soak's conversations made ${said.arrivals} turns`);
     });
   });

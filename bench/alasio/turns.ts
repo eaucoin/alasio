@@ -7,8 +7,10 @@
  * the fixture is set up in a session of its bayma. Then, for each tier, the session is put in it
  * (T0: running; T0-control: running again, a control of the measure, whose added latency is its
  * spread alone; T1: frozen, its Lease marked so and its sandbox paused by its node's agent, as the
- * gateway freezes an idle one; T3: released, its image on the node, the node's page cache dropped;
- * T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
+ * gateway freezes an idle one; T2: frozen so, then its memory reclaimed into zswap by its node's
+ * agent, its Lease saying how much, as the gateway reclaims one frozen long; T2.5: released, its
+ * image on the node and what of it the node's page cache holds kept; T3: released, its image on the
+ * node, the node's page cache dropped; T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
  * conversation, through the Telegram stand-in and alasio's webhook, as an operator says one. Its
  * turn starts as alasio starts one, binding the session first, and its harness, the stand-in for
  * Codex (test/e2e/codex-stand-in.ts), waits T_llm from its turn's start, as the model's thinking
@@ -29,7 +31,7 @@
  */
 import { execFile } from "node:child_process";
 
-import { FROZEN_BY_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
+import { FROZEN_BY_ANNOTATION, RECLAIMED_ANNOTATION, TIER_ANNOTATION } from "../../src/binder/bindings.ts";
 import { leaseName } from "../../src/binder/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { bindSession, boundPodOf, gatewayCall, kube, mainToken, recordSession, ref, SESSIONS } from "../../test/e2e/harness.ts";
@@ -48,7 +50,7 @@ const TIERS: readonly Tier[] = tiersOf(process.env["BENCH_TIERS"] ?? "T0,T3,T4")
 
 function tiersOf(said: string): readonly Tier[] {
   const tiers = said.split(/[\s,]+/u).filter(Boolean);
-  const known: readonly string[] = ["T0", "T0-control", "T1", "T3", "T4"];
+  const known: readonly string[] = ["T0", "T0-control", "T1", "T2", "T2.5", "T3", "T4"];
   const unknown = tiers.filter((tier) => !known.includes(tier));
   if (unknown.length > 0 || tiers[0] !== "T0") throw new Error(`BENCH_TIERS says ${said}: T0 first, then any of ${known.slice(1).join(", ")}`);
   return tiers as Tier[];
@@ -108,6 +110,24 @@ async function frozen(workspace: string, pod: { readonly name: string; readonly 
   return Date.now() - began;
 }
 
+/** What a node's agent answers of a reclaim (../../src/node-agent/reclaim.ts). */
+interface Reclaimed {
+  readonly outcome: string;
+  readonly movedBytes: number;
+  readonly zswapBytes: number;
+}
+
+/**
+ * Reclaims the frozen session of `workspace`, in `pod`, into zswap as the gateway does one frozen long: by its node's agent, then
+ * its Lease marked with what moved. What the agent said, and how long it took.
+ */
+async function reclaimed(workspace: string, pod: { readonly name: string; readonly node: string }): Promise<Record<string, unknown>> {
+  const began = Date.now();
+  const said = JSON.parse(await agentOk(pod.node, "POST", "/reclaim", { namespace: SESSIONS, pod: pod.name })) as Reclaimed;
+  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [RECLAIMED_ANNOTATION]: `${said.movedBytes}/${said.zswapBytes}` } } });
+  return { reclaimed: said, reclaim_ms: Date.now() - began };
+}
+
 /** Puts the session of `workspace` in `tier`: running, bound; or released, and its caches then dropped or removed as the tier keeps them. */
 async function intoTier(workspace: string, tier: Tier): Promise<Record<string, unknown>> {
   const bound = await boundPodOf(workspace);
@@ -115,14 +135,16 @@ async function intoTier(workspace: string, tier: Tier): Promise<Record<string, u
     if (!bound) await bindSession(workspace);
     return { bound: (await boundPodOf(workspace))?.name ?? null };
   }
-  if (tier === "T1") {
+  if (tier === "T1" || tier === "T2") {
     const running = bound ?? (await bindSession(workspace));
-    return { frozen: running.name, frozen_ms: await frozen(workspace, running) };
+    const freeze = { frozen: running.name, frozen_ms: await frozen(workspace, running) };
+    return tier === "T1" ? freeze : { ...freeze, ...(await reclaimed(workspace, running)) };
   }
   if (!bound) throw new Error(`the session ${workspace} is not running, to be released into ${tier}`);
   const released = await release(workspace);
   if (released.status < 200 || released.status >= 300) throw new Error(`the gateway's release into ${tier} answered ${released.status}: ${released.said}`);
   await gone(bound.name);
+  if (tier === "T2.5") return { released_ms: released.ms, page_cache: "kept" };
   if (tier === "T3") {
     await dropPageCache(bound.node);
     return { released_ms: released.ms, page_cache: "dropped" };
