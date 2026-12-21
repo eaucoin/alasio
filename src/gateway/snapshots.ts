@@ -483,6 +483,13 @@ export interface GatewaySnapshots {
   readonly releasesNamed: Effect.Effect<ReadonlyMap<string, readonly string[]>, NodeAgentError | KubeApiError>;
 }
 
+/** Where a session's pod has its workspace, `home/` and `workspace/` under it, as the pools' templates say (cli/src/manifests/sandbox-gateway.ts). */
+const WORKSPACE_MOUNT = "/attach/ws";
+/** The most of bayma's generation.json that is read: far more than its two numbers. */
+const STATE_FILE_BYTES = 4_096;
+/** bayma's state generation, as its state directory's generation.json says it. */
+const GenerationFile = Schema.fromJsonString(Schema.Struct({ schemaVersion: Schema.Literal(1), generation: Schema.Number }));
+
 /** What bayma's /status says: its execs running and queued, since when none has run, if none does, and its state generation, which a snapshot taken of it live holds it at. */
 export const BaymaStatus = Schema.Struct({ execsRunning: Schema.Number, execsQueued: Schema.Number, idleSinceMs: Schema.NullOr(Schema.Number), generation: Schema.Number });
 export type BaymaStatus = typeof BaymaStatus.Type;
@@ -1457,11 +1464,33 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       if (yield* liveInBackground(pool, workspace, pod, liveEveryMs, null, ended)) savedLiveAt.set(it, now);
     });
 
+  /**
+   * Whether the session has moved on from `live`, the snapshot taken of it live: bayma's state generation, as its state
+   * directory in the workspace says it, is no longer the one the save caught, as where an exec ended after it. Said so where it
+   * has. What cannot be told is taken as not: its restore checks it, as its node's agent resumes it.
+   */
+  const outlived = (pool: Pool, workspace: string, live: SavedSnapshot): Effect.Effect<boolean> =>
+    Effect.gen(function*() {
+      const caught = live.manifest.live;
+      if (caught === undefined || !caught.stateDir.startsWith(`${WORKSPACE_MOUNT}/`)) return false;
+      const path = `${caught.stateDir.slice(WORKSPACE_MOUNT.length + 1)}/generation.json`;
+      const { generation } = yield* agents.readFile(ref(pool, workspace), path, STATE_FILE_BYTES).pipe(
+        Effect.flatMap((bytes) => Schema.decodeUnknownEffect(GenerationFile)(new TextDecoder().decode(bytes))),
+      );
+      if (generation === caught.generation) return false;
+      yield* Effect.logInfo(`${named(pool, workspace)} has moved on from its snapshot ${live.snapshot}, taken live at bayma's generation ${caught.generation}: bayma is at ${generation}, so it is released into none`);
+      return true;
+    }).pipe(
+      Effect.catch((error) => Effect.logWarning(`could not read bayma's generation in ${named(pool, workspace)}, so its snapshot taken live is taken as holding it: ${error.message}`).pipe(Effect.as(false))),
+    );
+
   const liveSnapshotOf = (pool: Pool, workspace: string): Effect.Effect<SavedSnapshot | null> =>
     !snapshots || pool.namespace !== mainNamespace
       ? Effect.succeed(null)
       : agents.current(ref(pool, workspace)).pipe(
         Effect.map((manifest): SavedSnapshot | null => (manifest?.live === undefined ? null : { snapshot: manifest.snapshot, release: manifest.release, manifest })),
+        // One the session has moved on from is none: restored, it would be refused, and the bind that asked for it with it.
+        Effect.flatMap((live) => (live === null ? Effect.succeed(null) : Effect.map(outlived(pool, workspace, live), (moved) => (moved ? null : live)))),
         // Its restore, or the fallback from it, the one to spend it, not the look as well.
         Effect.tap((live) => Effect.sync(() => (live !== null && takenLive.get(named(pool, workspace))?.snapshot === live.snapshot ? takenLive.delete(named(pool, workspace)) : undefined))),
         Effect.catch((error) => Effect.logWarning(`could not read whether ${named(pool, workspace)} has a snapshot taken live: ${error.message}`).pipe(Effect.as(null))),

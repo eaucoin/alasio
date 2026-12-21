@@ -3097,7 +3097,8 @@ if (inShard("tiers")) {
     test("a running session and a frozen one, holding their workspace's files open as the node's mount process is killed and its supervisor starts it again, are released as broken, into what was saved of them, and come back from it, their files as written, a held file of their REPLs written and read again", { timeout: 30 * 60_000 }, async (t) => {
       const FILE = "/workspace/lost/kept";
       const HOLD = 'const fs=require("node:fs"); globalThis.held=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"before\\n"); console.log("held")';
-      const CHECK = 'const fs=require("node:fs"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
+      // Held still where it came back from what was saved of it live; opened again where an exec had moved it on from that save, so it came back from bayma's checkpoints.
+      const CHECK = 'const fs=require("node:fs"); globalThis.held??=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
       const sessions = [await newSession("none"), await newSession("none")];
       const of = new Map<string, { sessionId: string; value: string; digest: string; pod: string }>();
       for (const session of sessions) {
@@ -3136,6 +3137,7 @@ if (inShard("tiers")) {
         const checked = await repl.run(session, sessionId, CHECK);
         t.diagnostic(`${session}: ${seen.notice?.split("\n")[0] ?? "no notice"}; its held file after: ${checked.stdout.trim()} ${checked.error ?? ""}`);
         assert.equal(checked.error || null, null, checked.error ?? "");
+        assert.equal(JSON.parse(checked.stdout), "before\nafter\n");
       }
     });
   });
