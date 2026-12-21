@@ -163,10 +163,12 @@ export interface Swapless {
  * forked into the scope, every `sweepMs` and as a pod's cgroup or its logs' directory is made,
  * unless `sweeping` is false, as the tests run its sweep themselves.
  */
-export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namespaces, sweepMs = SWAP_SWEEP_MS, sweeping = true }: {
+export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namespaces, opened = async () => new Set(), sweepMs = SWAP_SWEEP_MS, sweeping = true }: {
   readonly nodeRoot: string;
   readonly host: HostCommands;
   readonly namespaces: readonly string[];
+  /** The units a reclaim of a frozen sandbox holds open to swap (./freeze.ts openedUnits), left be: its thaw closes them. */
+  readonly opened?: () => Promise<ReadonlySet<string>>;
   readonly sweepMs?: number;
   readonly sweeping?: boolean;
 }): Effect.fn.Return<Swapless, never, Scope.Scope> {
@@ -192,6 +194,8 @@ export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namesp
       const open = yield* Effect.promise(() => swapOpen(cgroup.path));
       if (open === null) return "gone";
       if (!open.swap && !open.writeback) return "already";
+      // Opened by a reclaim since the sweep began, its record written before it opened it: read again now, as it is found open.
+      if ((yield* Effect.promise(opened)).has(cgroup.unit)) return "already";
       if (driver === "systemd" && open.writeback && systemdWriteback === null) {
         const said = yield* host.run(["systemctl", "--version"]).pipe(Effect.map((ran) => ran.stdout), Effect.orElseSucceed(() => ""));
         systemdWriteback = (systemdVersion(said) ?? 0) >= SYSTEMD_ZSWAP_WRITEBACK_SINCE;
@@ -214,7 +218,8 @@ export const makeSwapless = Effect.fnUntraced(function*({ nodeRoot, host, namesp
     const driver = yield* Effect.promise(() => cgroupDriver(cgroups));
     if (driver === null) return;
     const of = yield* Effect.promise(() => podNamespaces(nodeRoot));
-    const found = (yield* Effect.promise(() => podCgroups(cgroups, driver))).filter(({ uid }) => alasios(namespaces, of.get(uid) ?? ""));
+    const open = yield* Effect.promise(opened);
+    const found = (yield* Effect.promise(() => podCgroups(cgroups, driver))).filter(({ uid, unit }) => alasios(namespaces, of.get(uid) ?? "") && !open.has(unit));
     const failed = new Set<string>();
     let limited = 0;
     for (const cgroup of found) {

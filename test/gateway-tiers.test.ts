@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { gapBin, gapCounts, SAMPLE_IDLE_GAPS, SEED_GAPS, seeded } from "../src/gateway/gaps.ts";
-import { holdOf, type HoldInputs, makeTierInputs, MAX_PRESSURE, overBudget, pressureOf, SEED_WASTED_SHARE, T1_THAW_MS, T3_RESTORE_MS, TRIGGER_BYTES, WAIT_WORTH } from "../src/gateway/tiers.ts";
+import { EXPECTED_RATIO, holdOf, type HoldInputs, makeTierInputs, MAX_PRESSURE, overBudget, pressureOf, reclaimedHoldOf, reclaimOf, SEED_WASTED_SHARE, T1_THAW_MS, T3_RESTORE_MS, T4_RESTORE_MS, TRIGGER_BYTES, WAIT_WORTH, ZSWAP_FAULT_BYTES_PER_MS } from "../src/gateway/tiers.ts";
 
 // The gateway's tier policy, as numbers: what a frozen session's hold comes to of its memory, its conversation's gaps, its
 // node's memory and its promotes.
@@ -93,4 +93,27 @@ test("a wasted promote is charged to a session's release: the buy grows by the m
   tiers.setGaps("main", "fs-a", [0, 100, 0, 0, 0, 0, 0, 0]);
   assert.deepEqual(tiers.gapsOf("main", "fs-a"), seeded([0, 100, 0, 0, 0, 0, 0, 0]));
   assert.deepEqual(tiers.gapsOf("main", "fs-c"), seeded(null));
+});
+
+test("a frozen session is reclaimed once its idle time passes its next turn's faulting back, priced as a wait is, over the rent reclaiming saves: sooner under pressure and at a better ratio, whatever its size at a ratio held", () => {
+  const mib512 = reclaimOf({ bytes: 512 * 1024 ** 2, pressure: 1 });
+  assert.equal(Math.round(mib512.faultMs), Math.round((512 * 1024 ** 2) / ZSWAP_FAULT_BYTES_PER_MS));
+  // The rule: buy (its wait's worth) over rent saved (what it no longer holds, at its pressure).
+  assert.equal(mib512.reclaimAfterMs, ((WAIT_WORTH * mib512.faultMs) / ((512 * 1024 ** 2) * (1 - 1 / EXPECTED_RATIO))) * 1000);
+  // About 27 minutes for any size, at the expected ratio and no pressure.
+  assert.ok(Math.abs(reclaimOf({ bytes: 2 * 1024 ** 3, pressure: 1 }).reclaimAfterMs - mib512.reclaimAfterMs) < 1);
+  assert.ok(mib512.reclaimAfterMs > 26 * 60_000 && mib512.reclaimAfterMs < 28 * 60_000, String(mib512.reclaimAfterMs));
+  assert.ok(reclaimOf({ bytes: 512 * 1024 ** 2, pressure: 4 }).reclaimAfterMs < mib512.reclaimAfterMs / 3.9);
+  assert.ok(reclaimOf({ bytes: 512 * 1024 ** 2, pressure: 1, ratio: 4 }).reclaimAfterMs < mib512.reclaimAfterMs);
+});
+
+test("a reclaimed session is held as priced at what it holds compressed, its next turn's wait once released less its faulting back, and never shorter than were it not reclaimed", () => {
+  const inputs: HoldInputs = { bytes: 512 * 1024 ** 2, floorMs: 0, releasedWaitMs: T4_RESTORE_MS, pressure: 1, wastedShare: null, promoteHoldMs: 0 };
+  const unreclaimed = holdOf(inputs);
+  const reclaimed = reclaimedHoldOf(inputs, { movedBytes: 512 * 1024 ** 2, zswapBytes: 128 * 1024 ** 2 }, unreclaimed);
+  const priced = holdOf({ ...inputs, bytes: 128 * 1024 ** 2, releasedWaitMs: T4_RESTORE_MS - (512 * 1024 ** 2) / ZSWAP_FAULT_BYTES_PER_MS });
+  assert.deepEqual(reclaimed, priced);
+  assert.ok(reclaimed.holdMs > unreclaimed.holdMs);
+  // A reclaim that took almost nothing, its wait's faulting back all but its whole restore's: held as were it not.
+  assert.deepEqual(reclaimedHoldOf({ ...inputs, releasedWaitMs: 1_000 }, { movedBytes: 512 * 1024 ** 2, zswapBytes: 510 * 1024 ** 2 }, holdOf({ ...inputs, releasedWaitMs: 1_000 })), holdOf({ ...inputs, releasedWaitMs: 1_000 }));
 });

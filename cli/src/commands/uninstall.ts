@@ -14,6 +14,7 @@ import { removeInstallation } from "../kube/apply.ts";
 import { foldersRun } from "../manifests/folders.ts";
 import { describeTarget, dockerCluster, resolveTarget } from "../target.ts";
 import { onCluster, timeoutFlag, waitOptions } from "./common.ts";
+import { ensureZswap } from "./up.ts";
 
 /** alasio has branch environments, which run on what removing it removes. */
 export class BranchesRemain extends Schema.TaggedError<BranchesRemain>()("BranchesRemain", {
@@ -84,6 +85,8 @@ export const uninstall = Command.make(
           return removed;
         })
       );
+      // Its swap for frozen sessions too, where it made one on this machine, its node agents and their sessions gone.
+      yield* ensureZswap(target, false);
       yield* Console.log(
         removed.length === 0
           ? `alasio is not installed in ${where}.`
