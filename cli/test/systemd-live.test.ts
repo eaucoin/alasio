@@ -20,8 +20,12 @@ const IMAGE = "alasio-systemd-live:trixie";
 const DOCKERFILE = ["FROM debian:trixie", "RUN apt-get update && apt-get install -y --no-install-recommends systemd && rm -rf /var/lib/apt/lists/*", 'CMD ["/lib/systemd/systemd"]', ""].join("\n");
 
 const docker = (args: readonly string[], input?: string): string => execFileSync("docker", args, { encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
-/** A shell's output in the container. */
-const inside = (script: string): string => docker(["exec", "-i", NAME, "sh", "-c", script]).trim();
+/**
+ * A shell's output in the container, the shell moved out of the root cgroup first, where docker exec starts it: a cgroup with
+ * a process of its own can enable no controller for its children (cgroup v2's no internal processes), so systemd could
+ * enable none for its slices while one ran there, as nothing runs in the root of a machine systemd booted.
+ */
+const inside = (script: string): string => docker(["exec", "-i", NAME, "sh", "-c", `echo $ > /sys/fs/cgroup/init.scope/cgroup.procs; ${script}`]).trim();
 /** The cgroup file `file` of the cgroup `path`, under the container's cgroup root. */
 const read = (path: string, file: string): string => inside(`cat /sys/fs/cgroup/${path}/${file}`);
 
@@ -41,7 +45,7 @@ test("systemd 256 on keeps the slices' drop-ins as alasio up writes them: kubepo
   assert.ok(version >= 256, `the container runs systemd ${version}, not one that knows MemoryZSwapWriteback=`);
   for (const [path, content] of zswapFiles(version)) {
     if (!(Object.values(SLICE_DROP_INS) as readonly string[]).includes(path)) continue;
-    docker(["exec", "-i", NAME, "sh", "-c", `mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
+    docker(["exec", "-i", NAME, "sh", "-c", `echo $ > /sys/fs/cgroup/init.scope/cgroup.procs; mkdir -p "$(dirname "$0")" && cat > "$0"`, path], content);
   }
   inside("systemctl daemon-reload && systemctl start kubepods.slice user.slice");
   // What systemd made of them, said where a control is not there.
