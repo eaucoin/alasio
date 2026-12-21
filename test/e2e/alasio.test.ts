@@ -3096,7 +3096,7 @@ if (inShard("tiers")) {
 
     test("a running session and a frozen one, holding their workspace's files open as the node's mount process is killed and its supervisor starts it again, are released as broken, into what was saved of them, and come back from it, their files as written, a held file of their REPLs written and read again", { timeout: 30 * 60_000 }, async (t) => {
       const FILE = "/workspace/lost/kept";
-      const HOLD = 'const fs=require("node:fs"); globalThis.held=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"before\\n"); console.log("held")';
+      const HOLD = 'const fs=require("node:fs"); globalThis.held=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"before\\n"); fs.fsyncSync(held); console.log("held")';
       // Held still where it came back from what was saved of it live; opened again where an exec had moved it on from that save, so it came back from bayma's checkpoints.
       const CHECK = 'const fs=require("node:fs"); globalThis.held??=fs.openSync("/workspace/lost/held","a+"); fs.writeSync(held,"after\\n"); fs.fsyncSync(held); const b=Buffer.alloc(64); console.log(JSON.stringify(b.subarray(0,fs.readSync(held,b,0,64,0)).toString()))';
       const sessions = [await newSession("none"), await newSession("none")];
@@ -3657,23 +3657,23 @@ if (inShard("tiers")) {
       assert.ok(outcome.outcome === "reclaimed" || outcome.outcome === "partial", said);
       assert.ok(outcome.movedBytes > 128 * 1024 ** 2, said);
       const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
-      // memory.stat counts a cgroup's descendants: the pod's slice's ancestors say what it holds, and no more where it alone holds
-      // any. Each is read on its own, its counters flushed by the kernel in batches of each CPU's, and the slice's may fall
-      // meanwhile (a page the sandbox's gofer touches comes back): an ancestor's is held to the slice's, read just before and just
-      // after them all, give or take 4 MiB. Any other cgroup holding a page in zswap fails.
-      // Null where the pod is gone: released, as the gateway may release a frozen session for its node's room under the pressure below.
-      const sliceZswapped = async () => {
-        const stat = await onNode("", `cat ${slice}/memory.stat 2>/dev/null || true`);
-        return stat.trim() === "" ? null : Number(/^zswapped (\d+)$/mu.exec(stat)?.[1] ?? 0);
-      };
-      const SLACK = 4 * 1024 ** 2;
+      // No other pod of alasio's holds a page in zswap, as its node's agent keeps each off swap. Pods outside alasio's namespaces
+      // are none of its (k3s's own here): what the kernel swaps of theirs stays in zswap too, never written, as written() holds.
+      const POD_UID = /-pod([0-9a-f]{8}_[0-9a-f_]{27})\.slice/u;
       const only = async () => {
-        const before = await sliceZswapped();
+        const ours = new Set(
+          (await onNode("", "ls /var/log/pods")).split("\n")
+            .map((name) => name.trim().split("_"))
+            .filter(([namespace = ""]) => namespace === NAMESPACE || namespace === SESSIONS || namespace.startsWith(`${NAMESPACE}-`))
+            .map(([, , podUid = ""]) => podUid.replaceAll("-", "_")),
+        );
+        assert.ok(ours.has(uid), `no log directory names the pod ${uid}`);
         const lines = await zswapped();
-        const after = await sliceZswapped();
-        const held = new Map(lines.map((line) => [line.slice(0, line.lastIndexOf(" ")), Number(line.slice(line.lastIndexOf(" ") + 1))] as const));
-        const others = [...held].filter(([path, bytes]) => !(path === slice || path.startsWith(`${slice}/`) || (slice.startsWith(`${path}/`) && before !== null && after !== null && bytes >= after - SLACK && bytes <= before + SLACK)));
-        assert.deepEqual(others, [], `cgroups other than ${slice} hold memory in zswap: ${lines.join("; ")} (the slice's ${before}, then ${after})`);
+        const others = lines.filter((line) => {
+          const of = POD_UID.exec(line)?.[1];
+          return of !== undefined && of !== uid && ours.has(of);
+        });
+        assert.deepEqual(others, [], `pods of alasio's other than ${slice} hold memory in zswap: ${lines.join("; ")}`);
       };
       await only();
       assert.deepEqual(await written(), { sectors: 0, pswpout: 0 });
