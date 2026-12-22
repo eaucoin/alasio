@@ -98,7 +98,8 @@ jobs:
               if [ "$name" = alasio-node ]; then
                 mapfile -t args < <(node tooling/node-image.ts)
                 docker build "${args[@]}" --tag "$REGISTRY/$name:$VERSION" "${labels[@]}" "${image#*:}" &&
-                  docker push "$REGISTRY/$name:$VERSION"
+                  # Again where the registry refuses a layer it was just given ("unknown blob"), as it does now and then: each push keeps the layers of those before.
+                  for attempt in 1 2 3 4 5 6 7 8; do docker push "$REGISTRY/$name:$VERSION" && break; [ "$attempt" -lt 8 ] && sleep 15; done
               else
                 # alasio's own, with the commit it is built from, which its telemetry says.
                 revision=()

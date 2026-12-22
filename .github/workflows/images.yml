@@ -89,7 +89,8 @@ jobs:
               if [ "$name" = alasio-node ]; then
                 mapfile -t args < <(node tooling/node-image.ts)
                 docker build "${args[@]}" --tag "$PUSH_TO/$name:e2e" --label "org.opencontainers.image.source=$SOURCE" "${image#*:}" &&
-                  docker push "$PUSH_TO/$name:e2e"
+                  # Again where the registry refuses a layer it was just given ("unknown blob"), as it does now and then: each push keeps the layers of those before.
+                  for attempt in 1 2 3 4 5 6 7 8; do docker push "$PUSH_TO/$name:e2e" && break; [ "$attempt" -lt 8 ] && sleep 15; done
               elif [ "$name" = alasio-harness-stand-ins-previous ]; then
                 tooling/push-estargz.sh "$PUSH_TO/$name:e2e" test --file test/e2e/harness-stand-ins.Dockerfile \
                   --build-arg "ALASIO=ghcr.io/eaucoin/alasio:$PREVIOUS" --label "org.opencontainers.image.source=$SOURCE"
