@@ -660,7 +660,8 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           // Held, it is bound again only as its caller asks: no Retry-After.
           if (failure._tag === "PlacementHeld") return answer(outgoing, 503, { error: `${key} is bound again only as its caller asks`, reason: failure.message, held: true });
           yield* Effect.logWarning(`binding ${key} failed: ${failure.message}`);
-          return answer(outgoing, 503, { error: `${key} could not be bound now`, reason: failure.message }, { "retry-after": String(RETRY_AFTER_S) });
+          // A bind's own asker asks it again as it sees fit; another request, passed to no pod, is said so, for its caller to pass it again.
+          return answer(outgoing, 503, { error: `${key} could not be bound now`, reason: failure.message }, { "retry-after": String(RETRY_AFTER_S), ...(url === BIND_PATH ? {} : { [NOT_PASSED_HEADER]: "true" }) });
         });
       const routed = yield* routeOf(key, options, { unbound, anew: unbound || (incoming.method === "POST" && url === BIND_PATH) }).pipe(Effect.result);
       if (routed._tag === "Failure") return yield* refused(routed.failure);

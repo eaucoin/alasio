@@ -936,7 +936,11 @@ test("a bind asked ahead binds the key; one whose pool has no pod in time is ans
     assert.ok((await run(readLease(of, "sessionfs:first")))?.spec?.holderIdentity);
     assert.deepEqual(stand.sent, []);
     const late = await fetch(`http://127.0.0.1:${served.port}/bind`, { method: "POST", headers: { authorization: caller("sessionfs:second") } });
-    assert.deepEqual([late.status, late.headers.get("retry-after")], [503, "1"]);
+    assert.deepEqual([late.status, late.headers.get("retry-after"), late.headers.get(NOT_PASSED_HEADER)], [503, "1", null]);
+    // A request that would bind it, refused so too, says it was passed to no pod, for its caller to pass it again.
+    const call = await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: { authorization: caller("sessionfs:second") }, body: "{}" });
+    assert.deepEqual([call.status, call.headers.get("retry-after"), call.headers.get(NOT_PASSED_HEADER)], [503, "1", "true"]);
+    assert.deepEqual(stand.sent, []);
   } finally {
     await served.close();
     stand.close();

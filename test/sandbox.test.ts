@@ -102,7 +102,7 @@ test("the session-filesystem Codex home has no environment and the login relay a
   assert.match(toml, /^wire_api = "responses"$/m);
   assert.equal(SESSION_FS_ENVIRONMENTS_TOML, "include_local = false\n"); // no shell, apply_patch, or view_image
   const config = sessionFsThreadConfig(BAYMA);
-  assert.deepEqual(config.mcp_servers, { bayma: { url: BAYMA.url, http_headers: BAYMA.headers, startup_timeout_sec: 60 } });
+  assert.deepEqual(config.mcp_servers, { bayma: { url: BAYMA.url, http_headers: BAYMA.headers, startup_timeout_sec: 330 } });
   assert.match(config.developer_instructions, new RegExp(SESSION_FS_INSTRUCTIONS.slice(0, 40)));
   assert.match(config.developer_instructions, /"write action requires controller lease"[^.]*session\.acquire_controller/u);
 });

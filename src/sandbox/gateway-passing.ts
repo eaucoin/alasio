@@ -8,8 +8,9 @@
  * every UNREACHED_EVERY_MS, for GATEWAY_RESTART_MS from when it came, where its body is whole:
  * nothing of it reached the gateway, so passing it again does nothing twice. One the gateway
  * answers 503 saying it passed it to no pod (../binder/names.ts NOT_PASSED_HEADER), as it does
- * stopping, or as it answers a bearer held to a binding it has not heard of yet, is passed again
- * after its Retry-After, for RETRY_WITHIN_MS. Any other answer is the request's, as is a failure
+ * stopping, as it answers a bearer held to a binding it has not heard of yet, or as its key could
+ * not be bound now, is passed again after its Retry-After, for RETRY_WITHIN_MS unless its caller
+ * may wait longer. Any other answer is the request's, as is a failure
  * once its connection was made, as a pod given it may have run it; and one whose body streams,
  * which could not be passed again, is passed once. A gateway whose name resolves to nothing is
  * one not reached too: as the gateway's Service may be while it is made anew, it is asked again,
@@ -63,6 +64,8 @@ export interface GatewayRequest extends GatewayPassing {
   readonly target: () => Promise<GatewayTarget>;
   /** Its body, whole, which may be passed again; or streamed, passed once as it comes. */
   readonly body: Buffer | Readable;
+  /** How long it is passed again for where the gateway answers that it passed it to no pod: RETRY_WITHIN_MS unless given. */
+  readonly retryWithinMs?: number | undefined;
   /** Its answer, the gateway's, not to be passed again: read by the caller from here. */
   readonly answered: (answer: IncomingMessage) => void;
   /** Its failure, the gateway not reached within its bound, or gone once its connection was made. */
@@ -70,8 +73,8 @@ export interface GatewayRequest extends GatewayPassing {
 }
 
 /** Passes `request` to the gateway as the module says: what stops it, its pass under way cut, and none after. */
-export function passToGateway({ method, target, body, answered, failed, unreachedForMs = GATEWAY_RESTART_MS, connectWithinMs = CONNECT_WITHIN_MS }: GatewayRequest): () => void {
-  const until = Date.now() + RETRY_WITHIN_MS;
+export function passToGateway({ method, target, body, answered, failed, unreachedForMs = GATEWAY_RESTART_MS, connectWithinMs = CONNECT_WITHIN_MS, retryWithinMs = RETRY_WITHIN_MS }: GatewayRequest): () => void {
+  const until = Date.now() + retryWithinMs;
   const unreachedUntil = Date.now() + unreachedForMs;
   const whole = Buffer.isBuffer(body);
   let current: ClientRequest | null = null;

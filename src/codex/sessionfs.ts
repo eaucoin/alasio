@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { Context, Effect, Layer, RcRef, type Scope } from "effect";
 
 import { SESSION_FS_AGENT_INSTRUCTIONS } from "../harness/workspace-instructions.ts";
+import { BAYMA_SERVER_NAME } from "../mcp/bayma.ts";
 import type { BaymaEndpoint } from "../sandbox/gateway-client.ts";
 import { type AppServer, makeAppServer } from "./app-server/client.ts";
 import { type SpawnAppServer, spawnAppServer } from "./app-server/process.ts";
@@ -31,7 +32,7 @@ import { type CodexEnv, codexHome } from "./env.ts";
 import { type StartLoginRelay, startLoginRelay } from "./login-relay.ts";
 import { type CodexScope, CodexScopeError } from "./runtime.ts";
 import type { CodexListingScope } from "./sessions.ts";
-import type { CodexThreadConfig } from "./thread-config.ts";
+import { type CodexThreadConfig, codexMcpServer } from "./thread-config.ts";
 
 /** The env var the relay's bearer is in, the model provider's `env_key`. */
 export const LOGIN_BEARER_ENV = "ALASIO_CODEX_LOGIN";
@@ -77,9 +78,7 @@ export const SESSION_FS_ENVIRONMENTS_TOML = "include_local = false\n";
 export function sessionFsThreadConfig(bayma: BaymaEndpoint): CodexThreadConfig {
   return {
     developer_instructions: SESSION_FS_AGENT_INSTRUCTIONS,
-    mcp_servers: {
-      bayma: { url: bayma.url, http_headers: bayma.headers, startup_timeout_sec: 60 },
-    },
+    mcp_servers: { [BAYMA_SERVER_NAME]: codexMcpServer(bayma) },
   };
 }
 

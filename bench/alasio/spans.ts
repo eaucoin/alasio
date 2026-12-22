@@ -226,6 +226,9 @@ export function turnWait(spans: readonly Span[], key: string, exec: { readonly t
   return first && forwarded !== null ? { firstNs: first.startNs, forwardedNs: forwarded, waitMs: ms(forwarded - first.startNs) } : null;
 }
 
+/** What alasio asks of a session beside its turn: its bind, and its chat's hint. */
+const BESIDE = /^\/(bind|hints)(\/|$)/u;
+
 /** A request of a session's at the gateway's front on a turn's path, as sessionWait reads it. */
 export interface SessionRequest {
   readonly method: string;
@@ -236,6 +239,8 @@ export interface SessionRequest {
   readonly heldMs: number;
   /** Its answer's status, as the gateway's HTTP server span says it; null where that span is not traced. */
   readonly status: number | null;
+  /** One alasio asks beside the turn, which does not wait for it: not of its wait. */
+  readonly beside: boolean;
   /** Answered 400 or over, so its caller asks again: held until it does, or to the window's end. */
   readonly refused: boolean;
   /** One the front passes on whose passing is not traced: held whole, and said, as its run is then read with care. */
@@ -248,11 +253,14 @@ export interface SessionRequest {
  * at or after `fromMs` to the last forward of its first exec's request (the front's under the
  * harness's span `exec`, of the turn's trace), the time the gateway held each before handing it to
  * the session's bayma: to its last alasio.front.forwarded event, a re-route's pass after a pod not
- * reached among them; whole, for one the front answers itself (a bind, a hint), or one it passes on
+ * reached among them; whole, for one the front answers itself (a file written), or one it passes on
  * with no forward traced (`unforwarded`); and, for one refused, 400 or over as the gateway's server
  * span of it says, until its caller asks the same again, or the window's end where it does not. The
  * holds' union, so that two at once count once. What the harness does between requests, its model's
  * T_llm among it, and what bayma takes to answer, the same whatever the session's tier, are not of it.
+ * Nor is a bind or a hint alasio asks beside the turn (`beside`), which goes on without waiting for either
+ * (../../src/harness/pooled-host.ts): they are said, and what they hold up shows in what the turn asks after. The turn's
+ * whole wait (turnWait) would show a turn that waited for one.
  *
  * Besides, `pathMs`: the union of the requests' whole spans, bayma's answers in them, which says
  * what a session's tier changes after the front has handed a request on. Null where the turn's first
@@ -291,9 +299,10 @@ export function sessionWait(spans: readonly Span[], key: string, exec: { readonl
     // Asked again: the same request of the session's, after this one's answer.
     const again = refused ? onPath.find((each) => each.startNs >= span.endNs && each.attributes["url.path"] === path && each.attributes["http.request.method"] === method) : undefined;
     const until = refused ? (again?.startNs ?? forwardedNs) : forwards.length === 0 ? span.endNs : forwards.reduce((latest, at) => (at > latest ? at : latest));
-    held.push([span.startNs, clip(until)]);
+    const beside = BESIDE.test(path);
+    if (!beside) held.push([span.startNs, clip(until)]);
     whole.push([span.startNs, clip(span.endNs)]);
-    return { method, path, atMs: ms(span.startNs - firstNs), heldMs: ms(clip(until) - span.startNs), status, refused, unforwarded };
+    return { method, path, atMs: ms(span.startNs - firstNs), heldMs: ms(clip(until) - span.startNs), status, beside, refused, unforwarded };
   });
   return { firstNs, forwardedNs, waitMs: ms(unionNs(held)), pathMs: ms(unionNs(whole)), requests };
 }

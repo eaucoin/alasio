@@ -67,7 +67,7 @@ import type { ModelChoice } from "../../persistence/conversation-repository.ts";
 import type { StoreError } from "../../persistence/sql.ts";
 import type { TurnFenced } from "../../persistence/store.ts";
 import type { TurnOutcome } from "../../persistence/turn-repository.ts";
-import { type FolderBaymaOutcome, type FolderBaymaScope, type NoFolderWorkspaces, noFolderBayma } from "../../mcp/bayma.ts";
+import { BAYMA_STARTUP_TIMEOUT_MS, type FolderBaymaOutcome, type FolderBaymaScope, type NoFolderWorkspaces, noFolderBayma } from "../../mcp/bayma.ts";
 import { isBlockedDbCommand } from "../../policy/db-guardrail.ts";
 import { extractShellCommands } from "../../policy/embedded-shell.ts";
 import { detectWorkflowWait } from "../../policy/workflow-wait.ts";
@@ -78,7 +78,7 @@ import { outsideTraces } from "../../telemetry/index.ts";
 import { ActiveTurns, type RunningTurn, type StopReason, stopReasonText } from "../active-turns.ts";
 import type { OwnTurn, OwnTurns, TransportTurn, TurnParams, TurnPersistence, TurnResult } from "../index.ts";
 import { CLAUDE_HARNESS } from "../names.ts";
-import { buildClaudeEnv } from "./env.ts";
+import { buildClaudeEnv, MCP_START_TIMEOUT } from "./env.ts";
 import { cacheReadTokensFromUsage, projectAssistantMessageToItems, projectResultMessage } from "./event-projection.ts";
 import { claudeMcpServers } from "./mcp.ts";
 import { getClaudeEffort, getClaudeModel } from "./model.ts";
@@ -839,7 +839,8 @@ export const makeClaudeLiveSessions = Effect.fnUntraced(function*({
     const options = buildClaudeQueryOptions({
       workingDirectory,
       modelChoice: params.modelChoice,
-      claudeEnv: { ...claudeEnv, ...claudeTelemetryEnv({ conversationId: threadKey }) },
+      // A session's turn starts while its session is bound, which its bayma, its one MCP server, may take as long to answer as.
+      claudeEnv: { ...claudeEnv, ...claudeTelemetryEnv({ conversationId: threadKey }), ...(bayma ? { [MCP_START_TIMEOUT]: String(BAYMA_STARTUP_TIMEOUT_MS) } : {}) },
       mcpServers,
       resumeSession,
       resumeExists,

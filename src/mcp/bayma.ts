@@ -27,7 +27,7 @@ import { Context, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schema } from
 import { type ButtonDraft, keepPanel, sendPanel } from "../operator/panel.ts";
 import type { HeldTo } from "../binder/tokens.ts";
 import { Store } from "../persistence/store.ts";
-import type { BaymaEndpoint, FolderBindFailed, FolderScope, GatewayError, GatewayWorkspaces } from "../sandbox/gateway-client.ts";
+import { type BaymaEndpoint, BIND_WAIT_MS, type FolderBindFailed, type FolderScope, type GatewayError, type GatewayWorkspaces } from "../sandbox/gateway-client.ts";
 import { folderKey } from "../gateway/names.ts";
 import { TelegramClient } from "../telegram/client.ts";
 import { BaymaProxy } from "./bayma-proxy.ts";
@@ -74,10 +74,11 @@ export const FOLDER_RETRY = "workspace:folder_retry";
 export const FOLDER_RESTART = "workspace:folder_restart";
 
 /**
- * How long a harness waits for bayma as it starts: a conversation's first turn binds its
- * folder instance, whose pod is made, and its REPL sessions restore on their first exec.
+ * How long a harness's process waits for its workspace's bayma as it starts: past a bind's own wait
+ * (BIND_WAIT_MS), as a session's turn starts while its session is bound, and a process that gave
+ * bayma up would run without its tools for as long as it lives.
  */
-export const BAYMA_STARTUP_TIMEOUT_MS = 60_000;
+export const BAYMA_STARTUP_TIMEOUT_MS = BIND_WAIT_MS + 30_000;
 
 /** What the operator, and the turn, are told of a bind of the folder `folder` that failed as `error` says. */
 export function degradedNotice(folder: string, error: FolderBindFailed | GatewayError): string {

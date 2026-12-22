@@ -153,6 +153,7 @@ const unusedSandbox: SessionSandboxes["Service"] = {
   },
   harnessDirectory: () => assert.fail("harnessDirectory"),
   ensureSession: () => Effect.die(new Error("no session is ensured")),
+  reachSession: () => Effect.die(new Error("no session is reached")),
   bindSession: () => Effect.die(new Error("no session is bound")),
   hint: () => Effect.die(new Error("no session is hinted")),
   readFile: () => Effect.die(new Error("no file is read")),

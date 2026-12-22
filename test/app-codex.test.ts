@@ -189,7 +189,7 @@ test("a Codex turn: a status message, sent then edited, and the final answer alo
     config: {
       project_doc_max_bytes: 32768,
       developer_instructions: `${REPLY_INSTRUCTIONS}\n\n${BAYMA_CONTROL_INSTRUCTIONS}`,
-      mcp_servers: { bayma: { ...podBayma(threadStart.params), startup_timeout_sec: 60 } },
+      mcp_servers: { bayma: { ...podBayma(threadStart.params), startup_timeout_sec: 330 } },
       model_reasoning_effort: "high",
     },
   });
@@ -581,7 +581,7 @@ test("the app-server exiting mid-turn fails the turn visibly, and the next promp
     config: {
       project_doc_max_bytes: 32768,
       developer_instructions: `${REPLY_INSTRUCTIONS}\n\n${BAYMA_CONTROL_INSTRUCTIONS}`,
-      mcp_servers: { bayma: { ...podBayma(resume.params), startup_timeout_sec: 60 } },
+      mcp_servers: { bayma: { ...podBayma(resume.params), startup_timeout_sec: 330 } },
       model_reasoning_effort: "high",
     },
   });

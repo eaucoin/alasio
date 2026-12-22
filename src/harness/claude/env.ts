@@ -35,5 +35,8 @@ export function buildClaudeEnv(): Record<string, string> {
 /** The CLI's switch for loading the login's claude.ai connectors, as its own help names it (or its disableClaudeAiConnectors setting). */
 export const CLAUDEAI_CONNECTORS = "ENABLE_CLAUDEAI_MCP_SERVERS";
 
+/** How long Claude Code waits for an MCP server as it starts, in ms, past which its process runs without that server's tools: 30 s where it is not set. */
+export const MCP_START_TIMEOUT = "MCP_TIMEOUT";
+
 /** The variable Claude Code's login is in, from `claude setup-token`, as alasio's deployment gives it (cli/src/manifests/alasio.ts). */
 export const CLAUDE_LOGIN = "CLAUDE_CODE_OAUTH_TOKEN";

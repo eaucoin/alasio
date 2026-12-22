@@ -178,7 +178,7 @@ test("alasio adds bayma to Claude Code's servers, in its shape", () => {
 test("Codex threads add bayma over HTTP and leave the operator's servers and apps connector on", () => {
   const config = buildCodexThreadConfig({ codexEnv: {}, bayma: BAYMA });
   assert.deepEqual(config.mcp_servers, { bayma: codexMcpServer(BAYMA) });
-  assert.deepEqual(codexMcpServer(BAYMA), { url: BAYMA.url, http_headers: BAYMA.headers, startup_timeout_sec: 60 });
+  assert.deepEqual(codexMcpServer(BAYMA), { url: BAYMA.url, http_headers: BAYMA.headers, startup_timeout_sec: 330 });
   // Of a folder whose bayma did not start, none of alasio's.
   assert.deepEqual(buildCodexThreadConfig({ codexEnv: {}, bayma: null }).mcp_servers, {});
   // The config's type has no `features`; this pins that none is sent at all.

@@ -17,7 +17,7 @@
  * takes it, then makes its first tool call, the fixture's first exec, in a span of its own.
  *
  * What a turn waited on its session is the gateway's hold of the session's requests on the turn's
- * path (./spans.ts sessionWait), from the arrival at its front of the turn's first request for the
+ * path, but its bind and its hint, which alasio asks beside it (./spans.ts sessionWait), from the arrival at its front of the turn's first request for the
  * session to the hand-over to its proxy of the exec's request: each request from its arrival to its
  * hand-over to bayma, a refused one until it is asked again. Its added latency is that less the
  * same of the run's T0 turn, the session running (added_session_wait_ms). The turn's whole wait

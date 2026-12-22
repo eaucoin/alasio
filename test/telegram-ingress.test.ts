@@ -107,6 +107,7 @@ test("a file sent to a conversation on a session workspace is kept, its prompt n
     volumes: { create: unused, fork: unused, destroy: unused, list: Effect.die("no workspace is listed") },
     harnessDirectory: () => assert.fail("no harness runs"),
     ensureSession: unused,
+    reachSession: unused,
     bindSession: unused,
     hint: unused,
     readFile: unused,

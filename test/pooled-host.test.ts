@@ -30,7 +30,7 @@ import { serveHost } from "../src/harness/serve.ts";
 import { HOST_PATHS } from "../src/harness/wire.ts";
 import { type FolderBaymaScope, HostBayma } from "../src/mcp/bayma.ts";
 import { Store } from "../src/persistence/store.ts";
-import { FolderBindFailed } from "../src/sandbox/gateway-client.ts";
+import { FolderBindFailed, GatewayError } from "../src/sandbox/gateway-client.ts";
 import { SessionSandboxes } from "../src/sandbox/index.ts";
 import { sessionFsWorkspace } from "../src/workspace/kind.ts";
 import { heldPort } from "./support/ports.ts";
@@ -186,7 +186,7 @@ test("alasio reaches each conversation's pooled host through the front, a token 
     try {
       // Each bayma's bearer held to the binding its bind answered with.
       const heldTo: unknown[] = [];
-      const sessions = { bindSession: () => Effect.void, ensureSession: (volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: (volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })) } as unknown as SessionSandboxes["Service"];
       // A folder's bind that waits a while, saying on what, then is bound: what the turn's status read meanwhile.
       const waitedOn: (string | null)[] = [];
       const folders = {
@@ -295,7 +295,7 @@ test("a turn's reservation binds its conversation's harness ahead, asked again w
   const scope = Effect.runSync(Scope.make());
   try {
     const { port } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started)).pipe(Scope.provide(scope)));
-    const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
+    const sessions = { bindSession: () => Effect.void, reachSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
     const hostOn = async (url: string) =>
       Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
@@ -340,12 +340,13 @@ test("a turn's reservation binds its conversation's harness ahead, asked again w
 /**
  * A session conversation's turn, reserved then started, its harness's pool slow to bind it (a
  * BIND_RETRY), on a host binding sessions ahead or not, and telling the gateway which session each
- * chat's turn ran in or not, with its conversation's gaps or not (`hinting`), of the chat `chatId`:
+ * chat's turn ran in or not, with its conversation's gaps or not, its session's binds taking `bindMs`
+ * and failing or not (`hinting`), of the chat `chatId`:
  * what the turn's session was asked, in order, and when; when the reservation was asked and made;
  * the turn's bayma; and how often its conversation's gaps were read.
  */
-async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: { readonly hintSessions?: boolean; readonly hintGaps?: boolean } = {}, ran: readonly (readonly [number, number])[] = []) {
-  const { hintSessions = false, hintGaps = false } = hinting;
+async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: { readonly hintSessions?: boolean; readonly hintGaps?: boolean; readonly bindMs?: number; readonly bindFails?: boolean } = {}, ran: readonly (readonly [number, number])[] = []) {
+  const { hintSessions = false, hintGaps = false, bindMs = 300, bindFails = false } = hinting;
   let gapsRead = 0;
   const schema = newSchema();
   const store = await testStore({ schema });
@@ -372,8 +373,8 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: {
       // The store, its conversations' gaps' reads counted.
       const spied = { ...store, conversationGaps: (id: string, latest: number) => Effect.andThen(Effect.sync(() => void (gapsRead += 1)), store.conversationGaps(id, latest)) };
       const sessions = {
-        bindSession: (volumeId: string) => Effect.andThen(Effect.sync(() => void steps.push([`bind ${volumeId}`, Date.now()])), Effect.sleep(300)).pipe(Effect.andThen(Effect.sync(() => void steps.push([`bound ${volumeId}`, Date.now()])))),
-        ensureSession: (volumeId: string, held: { readonly binding: string }) => Effect.sync(() => (steps.push([`endpoint ${volumeId} ${held.binding}`, Date.now()]), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })),
+        bindSession: (volumeId: string) => Effect.andThen(Effect.sync(() => void steps.push([`bind ${volumeId}`, Date.now()])), Effect.sleep(bindMs)).pipe(Effect.andThen(bindFails ? Effect.fail(new GatewayError({ call: `bind ${volumeId}`, status: 503, reason: "no pod serves" })) : Effect.sync(() => void steps.push([`bound ${volumeId}`, Date.now()])))),
+        reachSession: (volumeId: string, held: { readonly binding: string }) => Effect.sync(() => (steps.push([`endpoint ${volumeId} ${held.binding}`, Date.now()]), { bayma: { url: "http://gateway/mcp", headers: { Authorization: `Bearer session-${volumeId}` } } })),
         hint: (volumeId: string, chat: string, gaps: readonly number[] | null) => Effect.sync(() => void steps.push([`hint ${volumeId} of ${chat}, ${gaps === null ? "no gaps" : `its gaps ${gaps.join("/")}`}`, Date.now()])),
       } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME }, bindSessionAhead, hintSessions, hintGaps }).pipe(
@@ -388,7 +389,9 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: {
         return yield* host.startTurn({ conversationId, chatId, messageId: "1", harness: CODEX_HARNESS, workingDirectory: sessionFsWorkspace("fs-abc123"), prompt: "go", fileIds: [], resumeSession: null, modelChoice: null, epoch, jobId: null, attachedTurn: null });
       })));
       assert.equal(answer.pendingResponseId, "pending-1");
-      return { steps, asked, reservedAt, bayma: started.at(-1)?.bayma, gapsRead: () => gapsRead };
+      // As the turn's start was answered.
+      const answeredAt = Date.now();
+      return { steps, asked, reservedAt, answeredAt, bayma: started.at(-1)?.bayma, gapsRead: () => gapsRead };
     } finally {
       stand.close();
     }
@@ -397,7 +400,7 @@ async function sessionTurn(chatId: string, bindSessionAhead: boolean, hinting: {
   }
 }
 
-test("a session conversation's session is bound as its harness is reserved, beside its harness's bind, where sessions are bound ahead, and its turn given the session's bayma once both are", async () => {
+test("a session conversation's session is bound as its harness is reserved, beside its harness's bind, where sessions are bound ahead, and its turn given the session's bayma", async () => {
   const { steps, asked, reservedAt, bayma } = await sessionTurn("48", true);
   assert.deepEqual(steps.map(([step]) => step), ["bind fs-abc123", "bound fs-abc123", "endpoint fs-abc123 binding-1"]);
   // Its bind began as the reservation did, and was through long before the harness's bind was.
@@ -407,22 +410,40 @@ test("a session conversation's session is bound as its harness is reserved, besi
   assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer session-fs-abc123" } }, notice: null });
 });
 
+test("a session conversation's turn starts while its session is still being bound, bound ahead or not, given the bayma the gateway holds its requests to until it serves", async () => {
+  for (const [chatId, ahead] of [["57", true], ["58", false]] as const) {
+    const { steps, reservedAt, answeredAt, bayma } = await sessionTurn(chatId, ahead, { bindMs: 20_000 });
+    // Its bind begun once, and not through: the turn's scope let go of it as it ended.
+    assert.deepEqual(steps.map(([step]) => step).toSorted(), ["bind fs-abc123", "endpoint fs-abc123 binding-1"]);
+    assert.ok(answeredAt - reservedAt < 5_000, `the turn waited ${answeredAt - reservedAt} ms`);
+    assert.deepEqual(bayma, { endpoint: { url: "http://gateway/mcp", headers: { Authorization: "Bearer session-fs-abc123" } }, notice: null });
+  }
+});
+
+test("a session whose bind had failed before its turn starts is bound again first, and its turn, that failing too, runs without bayma's tools, told why", async () => {
+  const { steps, bayma } = await sessionTurn("59", true, { bindMs: 10, bindFails: true });
+  assert.deepEqual(steps.map(([step]) => step), ["bind fs-abc123", "bind fs-abc123"]);
+  assert.equal(bayma?.endpoint, null);
+  assert.match(bayma?.notice ?? "", /its bayma did not start \(.*no pod serves/u);
+});
+
 test("a Telegram chat's turn in a session tells the gateway which session it ran in, for its promotes, where sessions are promoted or frozen, and its conversation's idle gaps, binned, for its tier policy's decision log, where they are frozen; nothing where they are neither, as by default", async () => {
   // Its prompts before: idle 2 min, then 20 min, then 3 h between them, as the bins of 5, 15 and 30 min, 1, 2, 6 and 24 h count them.
   const ran = [[300, 299], [297, 296], [276, 275], [95, 94]] as const;
+  const hints = ({ steps }: { readonly steps: readonly (readonly [string, number])[] }) => steps.map(([step]) => step).filter((step) => step.startsWith("hint "));
   const frozen = await sessionTurn("50", false, { hintSessions: true, hintGaps: true }, ran);
   const hinted = "hint fs-abc123 of 50, its gaps 1/0/1/0/0/1/0/0";
   await eventually("the turn's hint", () => frozen.steps.find(([step]) => step === hinted), { seen: () => frozen.steps.map(([step]) => step) });
-  assert.deepEqual(frozen.steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hinted]);
+  assert.deepEqual(hints(frozen), [hinted]);
   assert.equal(frozen.gapsRead(), 1);
   // Promoted, not frozen: the session told, no gap read nor told, as nothing would log them.
   const promoted = await sessionTurn("52", false, { hintSessions: true }, ran);
   const hintedAlone = "hint fs-abc123 of 52, no gaps";
   await eventually("the turn's hint", () => promoted.steps.find(([step]) => step === hintedAlone), { seen: () => promoted.steps.map(([step]) => step) });
-  assert.deepEqual(promoted.steps.map(([step]) => step).toSorted(), ["endpoint fs-abc123 binding-1", hintedAlone]);
+  assert.deepEqual(hints(promoted), [hintedAlone]);
   assert.equal(promoted.gapsRead(), 0);
   const plain = await sessionTurn("51", false);
-  assert.deepEqual(plain.steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
+  assert.deepEqual(hints(plain), []);
   assert.equal(plain.gapsRead(), 0);
 });
 
@@ -502,9 +523,8 @@ test("a Telegram chat's turn in a folder tells the gateway which folder instance
 
 test("a session conversation's session is bound only as its turn starts where sessions are not bound ahead, as by default", async () => {
   const { steps, reservedAt } = await sessionTurn("49", false);
-  assert.deepEqual(steps.map(([step]) => step), ["endpoint fs-abc123 binding-1"]);
-  const [[, endpointAt = 0] = []] = steps;
-  assert.ok(endpointAt >= reservedAt, "the session was asked for before its harness was reserved");
+  assert.deepEqual(steps.map(([step]) => step).filter((step) => !step.startsWith("bound")).toSorted(), ["bind fs-abc123", "endpoint fs-abc123 binding-1"]);
+  assert.ok(steps.every(([, at]) => at >= reservedAt), "the session was asked for before its harness was reserved");
 });
 
 test("a turn whose harness is bound anew after its reservation, its pod gone, runs on the new binding's pod with that binding's grant and bayma, never the old one's", async () => {
@@ -521,7 +541,7 @@ test("a turn whose harness is bound anew after its reservation, its pod gone, ru
     const stand = await front(port, { movesOn: HOST_PATHS.turns });
     try {
       const heldTo: unknown[] = [];
-      const sessions = { bindSession: () => Effect.void, ensureSession: (_volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: {} } })) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: (_volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: {} } })) } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
@@ -565,7 +585,7 @@ test("a reservation the host refuses, as another holds its conversation, leaves 
     const stand = await front(port);
     try {
       const heldTo: unknown[] = [];
-      const sessions = { bindSession: () => Effect.void, ensureSession: (_volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: {} } })) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: (_volumeId: string, held: unknown) => Effect.sync(() => (heldTo.push(held), { bayma: { url: "http://gateway/mcp", headers: {} } })) } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
@@ -629,7 +649,7 @@ test("a Codex turn's token for alasio's relay is renewed as it runs; alasio, the
     const { port } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started, { renewed, turnMs: 1_000 })).pipe(Scope.provide(scope)));
     const stand = await front(port);
     try {
-      const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME, renewMs: 300 } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
@@ -684,7 +704,7 @@ test("a refresh of the Codex login under way as the turn it is kept fresh for is
     const { port } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started)).pipe(Scope.provide(scope)));
     const stand = await front(port);
     try {
-      const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: RELAY.url, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);
@@ -721,7 +741,7 @@ test("a Codex turn whose login is refused fails saying to log in again, started 
     const { port } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started)).pipe(Scope.provide(scope)));
     const stand = await front(port);
     try {
-      const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
       const refused = Layer.succeed(CodexLoginFreshness, CodexLoginFreshness.of({ fresh: Effect.fail(new CodexLoginRefused()) }));
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: "http://alasio-codex-login:4320/v1", home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), refused, Layer.succeed(SessionSandboxes, sessions))),
@@ -752,7 +772,7 @@ test("a Codex turn starts once its environment's relay of its Codex login answer
     const { port: podPort } = await Effect.runPromise(Effect.provideService(serveHost({ port: 0, host: "127.0.0.1", conversationId, token: "host-token", given: givenTo(started) }), HarnessHost, podHost(started)).pipe(Scope.provide(scope)));
     const stand = await front(podPort);
     try {
-      const sessions = { bindSession: () => Effect.void, ensureSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
+      const sessions = { bindSession: () => Effect.void, reachSession: () => Effect.succeed({ bayma: { url: "http://gateway/mcp", headers: {} } }) } as unknown as SessionSandboxes["Service"];
       const host = Context.get(await Effect.runPromise(Layer.build(pooledHarnessHost({ url: stand.url, environment: "main", callerKey: CALLER_KEY, codexLogin: { url: `http://${relayHost}:${port}/v1`, home: CODEX_HOME } }).pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(Harnesses, harnesses), loginFreshness(store), Layer.succeed(SessionSandboxes, sessions))),
       )).pipe(Scope.provide(scope))), HarnessHost);

@@ -22,7 +22,10 @@
  * its body could be read whole first; otherwise answered as the gateway answered it, as an MCP
  * call a pod was given may have run. So a call a harness makes while the gateway starts again
  * is answered once it is, as is the GET its MCP client makes to reopen its stream, rather than
- * each answered 502. A caller that goes stops its request on, and a bayma that goes mid-answer
+ * each answered 502. A harness's process that starts as its workspace is being bound asks its
+ * bayma to initialize before it serves, and, refused, would run without its tools for as long as
+ * it lives: what it asks but a tool's call is passed again while its workspace cannot be bound, for
+ * as long as a bind is waited for (BIND_WAIT_MS). A caller that goes stops its request on, and a bayma that goes mid-answer
  * ends the caller's, as the binder's proxy does (../binder/proxy.ts).
  */
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -31,7 +34,7 @@ import type { AddressInfo } from "node:net";
 
 import { Context, Effect, Layer, type Scope } from "effect";
 
-import type { BaymaEndpoint } from "../sandbox/gateway-client.ts";
+import { type BaymaEndpoint, BIND_WAIT_MS } from "../sandbox/gateway-client.ts";
 import { type GatewayPassing, passToGateway } from "../sandbox/gateway-passing.ts";
 
 /** The path the loopback's endpoints are below, as an MCP server over HTTP is reached. */
@@ -43,6 +46,16 @@ const BAYMA_PROXY_PATH = "/mcp";
  * comes.
  */
 const REPLAYED_BYTES = 1024 ** 2;
+
+/** Whether `body` calls a tool: a harness waits for its answer as a call's, not as its server's start. */
+function callsTool(body: Buffer): boolean {
+  try {
+    const asked = JSON.parse(body.toString("utf8")) as { readonly method?: unknown } | null;
+    return asked?.method === "tools/call";
+  } catch {
+    return false;
+  }
+}
 
 /** The headers of one hop, which go no further than it (RFC 9110 7.6.1), and the Authorization the loopback is reached with. */
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host", "authorization"]);
@@ -99,6 +112,7 @@ export const makeBaymaProxy = (passing: BaymaProxyOptions = {}): Effect.Effect<B
         ...passing,
         method: incoming.method ?? "GET",
         body,
+        retryWithinMs: incoming.method === "POST" && Buffer.isBuffer(body) && !callsTool(body) ? BIND_WAIT_MS : undefined,
         // Got as each pass goes, so its bearer is fresh however long its process has lived.
         target: () =>
           run(route.upstream).then((endpoint) => {

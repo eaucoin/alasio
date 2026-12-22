@@ -41,6 +41,7 @@ function fakeSandbox(): SessionSandboxes["Service"] & { readonly ensured: string
         ensured.push(volumeId);
         return { bayma: BAYMA };
       }),
+    reachSession: unused,
     bindSession: unused,
     hint: unused,
     readFile: unused,

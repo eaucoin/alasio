@@ -29,7 +29,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema, Semaphore } from "effect";
 
 import type { HeldTo } from "../binder/tokens.ts";
 import { BaymaProxy } from "../mcp/bayma-proxy.ts";
@@ -141,16 +141,18 @@ export class SessionSandboxes extends Context.Service<SessionSandboxes, {
   readonly harnessDirectory: (volumeId: string) => string;
   /**
    * Brings the session up: bound by the gateway to a pod of its internet's pool, its bayma
-   * serving, and its bayma's endpoint, at the loopback, which reaches it through the gateway; or,
-   * for a harness bound in a pool, which reaches it from there, the gateway's own, its bearer
-   * held to that harness's binding (`held`). One a branch inherited forked from its parent's first.
+   * serving, and its bayma's endpoint, at the loopback, which reaches it through the gateway. One
+   * a branch inherited forked from its parent's first.
    */
-  readonly ensureSession: (volumeId: string, held?: HeldTo) => Effect.Effect<{ readonly bayma: BaymaEndpoint }, SessionError>;
+  readonly ensureSession: (volumeId: string) => Effect.Effect<{ readonly bayma: BaymaEndpoint }, SessionError>;
   /**
-   * Binds the session, as ensureSession does before it gives its bayma's endpoint: so that its
-   * restore runs beside what else a turn waits on first, as its harness's bind, and the turn's
-   * ensureSession finds it bound.
+   * The endpoint of the session's bayma for a harness bound in a pool, which reaches it from there: the
+   * gateway's own, its bearer held to that harness's binding (`held`). Bound or not: a request to it is
+   * held by the gateway until the session serves, so a turn need not wait for its session's bind before
+   * it starts. One a branch inherited forked from its parent's first.
    */
+  readonly reachSession: (volumeId: string, held: HeldTo) => Effect.Effect<{ readonly bayma: BaymaEndpoint }, SessionError>;
+  /** Binds the session, as ensureSession does before it gives its bayma's endpoint: so that its restore runs beside its turn, and what that waits on first. */
   readonly bindSession: (volumeId: string) => Effect.Effect<void, SessionError>;
   /**
    * Tells the gateway that the chat `chat`'s turn ran in the session, for it to promote the session ahead of the chat's next
@@ -174,6 +176,8 @@ export function makeSessionSandboxes({ workspaces, environment: own, stateDir, n
   /** The internet a session was made with, as alasio records it; none for one it records not, as a session is by default. */
   const modeOf = (volumeId: string): Effect.Effect<NetMode> => Effect.map(netModeOf(volumeId), (mode) => mode ?? "none");
 
+  /** Held as an inherited session is looked for and forked, so that a turn's asks of one at once, its bind and its endpoint's, fork it once. */
+  const forking = Semaphore.makeUnsafe(1);
   /** A session of the branch's its conversations inherited, not yet here: forked from the parent's, which has it, and recorded as made. */
   const inherited = (volumeId: string): Effect.Effect<void, SessionError> =>
     inherit
@@ -184,6 +188,7 @@ export function makeSessionSandboxes({ workspaces, environment: own, stateDir, n
             ? Effect.void
             : inherit.record(volumeId, netMode).pipe(Effect.andThen(Effect.logInfo(`forked session ${volumeId} from the alasio this branch was branched from`)))
         ),
+        Semaphore.withPermit(forking),
       )
       : Effect.void;
 
@@ -226,11 +231,18 @@ export function makeSessionSandboxes({ workspaces, environment: own, stateDir, n
       return directory;
     },
 
-    ensureSession: (volumeId, held) =>
+    ensureSession: (volumeId) =>
       Effect.gen(function*() {
         const id = assertValidVolumeId(volumeId);
         const mode = yield* bound(id);
-        return { bayma: yield* (held ? workspaces.endpoint(id, mode, held) : proxy.reach(sessionKey(id), workspaces.endpoint(id, mode))) };
+        return { bayma: yield* proxy.reach(sessionKey(id), workspaces.endpoint(id, mode)) };
+      }).pipe(withLogScope("sandbox")),
+
+    reachSession: (volumeId, held) =>
+      Effect.gen(function*() {
+        const id = assertValidVolumeId(volumeId);
+        yield* inherited(id);
+        return { bayma: yield* workspaces.endpoint(id, yield* modeOf(id), held) };
       }).pipe(withLogScope("sandbox")),
 
     bindSession: (volumeId) => Effect.suspend(() => bound(assertValidVolumeId(volumeId))).pipe(Effect.asVoid, withLogScope("sandbox")),

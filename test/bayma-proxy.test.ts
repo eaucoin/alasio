@@ -290,10 +290,14 @@ test("a request the gateway answers 503 saying it passed it to no pod is passed 
     assert.deepEqual(await call('{"id":2}'), [503, "not yet"]);
     refusals = [{}];
     assert.deepEqual(await call('{"id":3}'), [503, "not yet"]);
-    // Past the bound: as answered.
+    // A tool's call past the bound: as answered.
     refusals = [{ retryAfter: "60", notPassed: true }];
-    assert.deepEqual(await call('{"id":4}'), [503, "not yet"]);
-    assert.deepEqual(asked.slice(3), ['{"id":2}', '{"id":3}', '{"id":4}']);
+    assert.deepEqual(await call('{"id":4,"method":"tools/call"}'), [503, "not yet"]);
+    assert.deepEqual(asked.slice(3), ['{"id":2}', '{"id":3}', '{"id":4,"method":"tools/call"}']);
+    // What a harness's process asks as it starts: passed again for as long as a bind is waited for, a call's bound past.
+    refusals = [{ retryAfter: "31", notPassed: true }];
+    assert.deepEqual(await call('{"id":6,"method":"initialize"}'), [200, "answered"]);
+    assert.deepEqual(asked.splice(6), ['{"id":6,"method":"initialize"}', '{"id":6,"method":"initialize"}']);
     // One too large to read whole first, or of no stated length: sent once, as it comes, never read for another.
     refusals = [{ retryAfter: "1", notPassed: true }];
     const large = "x".repeat(1024 ** 2 + 1);

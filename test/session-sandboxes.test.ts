@@ -68,9 +68,9 @@ test("a session is brought up bound to a pod of the internet alasio records, non
   assert.deepEqual(await run(sessions.ensureSession("fs-full01")), { bayma: { url: "http://127.0.0.1:1/mcp/sessionfs:fs-full01", headers: { Authorization: "Bearer loopback" } } });
   assert.deepEqual(await run(upstreams.get("sessionfs:fs-full01") ?? Effect.die("not reached")), { url: "http://gateway:8080/mcp", headers: { Authorization: "Bearer fs-full01/full" } });
   await run(sessions.ensureSession("fs-plain1"));
-  // For a harness bound in a pool, which reaches it from there: the gateway's own, its bearer held to that harness's binding.
-  assert.deepEqual(await run(sessions.ensureSession("fs-full01", { key: "harness:telegram:1", binding: "binding-1", namespace: "alasio" })), { bayma: { url: "http://gateway:8080/mcp", headers: { Authorization: "Bearer fs-full01/full held to binding-1" } } });
-  assert.deepEqual(stand.asked, ["bind fs-full01 full", "bind fs-plain1 none", "bind fs-full01 full"]);
+  // For a harness bound in a pool, which reaches it from there: the gateway's own, its bearer held to that harness's binding, and the session not bound first.
+  assert.deepEqual(await run(sessions.reachSession("fs-full01", { key: "harness:telegram:1", binding: "binding-1", namespace: "alasio" })), { bayma: { url: "http://gateway:8080/mcp", headers: { Authorization: "Bearer fs-full01/full held to binding-1" } } });
+  assert.deepEqual(stand.asked, ["bind fs-full01 full", "bind fs-plain1 none"]);
   // One whose bind the gateway refuses: its refusal.
   const refusing = makeSessionSandboxes({ environment: GATEWAY.environment, proxy: loopback, stateDir: "/state", netModeOf: () => Effect.succeed(null), workspaces: gateway({ refuse: new Map([["bind", 503]]) }) });
   const failed = await run(Effect.flip(refusing.ensureSession("fs-plain1")));
@@ -122,6 +122,20 @@ test("a branch's session it inherited, not here yet, is forked from its parent's
     workspaces: gateway(),
   });
   assert.equal((await run(Effect.flip(failing.ensureSession("fs-parent1"))))._tag, "SessionInheritError");
+});
+
+test("a branch's inherited session its turn binds and reaches at once is forked once, before either", async () => {
+  const there = new Set<string>();
+  const stand = gateway({ there });
+  const recorded: string[] = [];
+  const inherit: Inheritance = {
+    fork: (volumeId) => Effect.sync(() => void recorded.push(`fork ${volumeId}`)).pipe(Effect.andThen(Effect.sleep(50)), Effect.andThen(Effect.sync(() => void there.add(volumeId))), Effect.as("full" as const)),
+    record: () => Effect.void,
+  };
+  const sessions = makeSessionSandboxes({ environment: GATEWAY.environment, proxy: loopback, stateDir: "/state", netModeOf: () => Effect.succeed("full"), inherit, workspaces: stand });
+  const held = { key: "harness:telegram:1", binding: "binding-1", namespace: "alasio" };
+  await run(Effect.all([sessions.bindSession("fs-parent1"), Effect.andThen(sessions.reachSession("fs-parent1", held), Effect.sync(() => void recorded.push("reached")))], { concurrency: "unbounded" }));
+  assert.deepEqual(recorded, ["fork fs-parent1", "reached"]);
 });
 
 test("a workspace is made, forked with its source's internet into alasio's environment or another, deleted once its binding is let go, and listed, through the gateway", async () => {

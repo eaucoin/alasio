@@ -21,7 +21,8 @@
  * then ends; for a prompt `bayma bound`, after asking the thread's bayma to initialize at once, as a
  * turn's first tool call would, binding nothing (x-alasio-bind: never), so the sandbox gateway
  * answers 409 where the workspace is bound to no pod yet, beside what it answered
- * (`bayma bound: <status>`); for a prompt
+ * (`bayma bound: <status>`); for a prompt `bayma bound soon`, the same, asked again every half second, for BOUND_WITHIN_MS at
+ * most, while it is bound to no pod, as a session's bind runs beside its turn; for a prompt
  * `tools`, beside its home's environments.toml (`tools: <its environments>`), whose local
  * environment is the one its shell, apply_patch and view_image run in, or `tools: local` where it
  * has none, its local environment on. A turn steered (turn/steer) answers beside each prompt it was
@@ -76,6 +77,8 @@ const NO_BIND_HEADER = "x-alasio-bind";
 
 /** What every turn answers. */
 export const ANSWER = "Answered by the end-to-end run's stand-in for Codex.";
+/** How long `bayma bound soon` asks for: past a session's restore. */
+const BOUND_WITHIN_MS = 120_000;
 
 /** A line of a rollout, as Codex writes one: its time, its type, and what it says. */
 function rolloutLine(type: string, payload: object): string {
@@ -216,6 +219,13 @@ async function serve(args: readonly string[]): Promise<void> {
       return `unreached: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
+  /** What the thread's bayma answers an initialize that binds nothing, asked again for `withinMs` while it is bound to no pod. */
+  const boundBayma = async (threadId: string, withinMs: number): Promise<string> => {
+    for (const deadline = Date.now() + withinMs; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
+      const status = await initializeBayma(threadId, { bindsNothing: true });
+      if (status !== "409" || Date.now() > deadline) return status;
+    }
+  };
   /**
    * The turn's first tool call, `thinkMs` into the turn, as the model's thinking takes it: an exec of `code` in the session
    * `sessionId` of the thread's bayma, its control taken and given back around it, as Codex's MCP client calls bayma. The
@@ -346,8 +356,8 @@ async function serve(args: readonly string[]): Promise<void> {
       // first tool call would; or its environments, as its home names them.
       const found: Promise<string | null> = text === "login"
         ? providerStatus(settings).then((status) => `login ${status}`)
-        : text === "bayma bound"
-        ? initializeBayma(threadId, { bindsNothing: true }).then((status) => `bayma bound: ${status}`)
+        : text === "bayma bound" || text === "bayma bound soon"
+        ? boundBayma(threadId, text.endsWith("soon") ? BOUND_WITHIN_MS : 0).then((status) => `bayma bound: ${status}`)
         : exec
         ? execInBayma(threadId, exec[2] ?? "", exec[3] ?? "", Number(exec[1]), span).then((how) => `bayma exec: ${how}`)
         : text === "tools"

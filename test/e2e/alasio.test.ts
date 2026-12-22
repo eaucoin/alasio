@@ -2351,13 +2351,15 @@ if (inShard("snapshots")) {
       telegram?.close();
     });
 
-    /** Says `text` to the conversation's session as a turn: how long its answer took to come. */
-    async function turn(text: string): Promise<number> {
+    /** Says `text` to the conversation's session `volumeId` as a turn, and waits for the session's bind, which runs beside it: how long its answer took to come. */
+    async function turn(volumeId: string, text: string): Promise<number> {
       await tg.calls();
       const asked = Date.now();
       await tg.say(text);
       await tg.waitFor((call) => call.method === "sendRichMessage" && call.payload.rich_message?.markdown === ANSWER);
-      return Date.now() - asked;
+      const answered = Date.now() - asked;
+      await bindSession(volumeId);
+      return answered;
     }
 
     test("a session that runs no exec and no turn for releaseAfter is released by the sandbox gateway: its pod gone, its snapshot in the bucket", async (t) => {
@@ -2391,7 +2393,7 @@ if (inShard("snapshots")) {
     });
 
     test("the session's next turn restores it from its snapshot, by a pod of its own, the snapshot spent, and its REPL whole, as bayma tells the next exec", async (t) => {
-      const answered = await turn("hello again");
+      const answered = await turn(session, "hello again");
       const pod = await sessionPod(session);
       assert.match(pod.metadata?.name ?? "", /^sandboxes-none-restore-/u);
       assert.equal(pod.spec?.runtimeClassName, gvisorRuntimeClass(saved.release));
@@ -2425,7 +2427,7 @@ if (inShard("snapshots")) {
       for (const pod of agents.values()) await kube.execOk(NAMESPACE, pod, ["rm", "-rf", `${SNAPSHOT_CACHE_DIR}/${SESSIONS}/${corrupt}`], { container: "node-agent" });
       const [node = ""] = agents.keys();
       const corrupted = await inNodeAgent<Corrupted>(node, "./snapshot-bucket.ts", "corrupt", SESSIONS, corrupt);
-      await turn("hello after the rot");
+      await turn(corrupt, "hello after the rot");
       const logged = (await gatewayLogs()).find((line) => line.includes(`${SESSIONS}/${corrupt} is bound from bayma's checkpoints, not from its snapshot: `));
       // As its restore's prepare found it, under a gVisor release that does not check a restore's files itself; else as runsc,
       // which does, refused it as it restored the pod's sandbox, reading the file.
@@ -2466,7 +2468,7 @@ if (inShard("snapshots")) {
       const seen = deletions.seen;
       let abandoned: { readonly line: string; readonly pod: string } | undefined;
       try {
-        await turn("hello after its snapshot outlived it");
+        await turn(outlived, "hello after its snapshot outlived it");
         // The restore abandoned on its node, its containers held paused killed through runsc.
         for (const pod of (await nodeAgents()).values()) {
           const line = (await kube.logs(NAMESPACE, pod, "node-agent")).split("\n").find((each) => each.includes(`abandoned the restore of ${SESSIONS}/${outlived} in `));
@@ -2623,7 +2625,7 @@ if (inShard("snapshots")) {
         // A release's snapshot, its sandbox ended by it, not one taken live.
         assert.equal(manifest.live, undefined);
         t.diagnostic(`drained ${Date.now() - began} ms after the drain began: ${manifest.bytes} bytes, its sandbox paused ${manifest.pauseMs} ms`);
-        await turn("hello after the drain");
+        await turn(drained, "hello after the drain");
         const restoredOn = (await sessionPod(drained)).spec?.nodeName;
         assert.ok(restoredOn && restoredOn !== node, `the session was restored on ${restoredOn}, the node drained`);
         // The drained node, cordoned, alone held the snapshot: the node it was restored on read it from the bucket.
@@ -2653,7 +2655,7 @@ if (inShard("snapshots")) {
       assert.ok(gone - asked < 45_000, `the pod of ${ended} took ${gone - asked} ms to end, as its bayma held its stop`);
       const snapshot = await snapshotOf(ended);
       assert.ok(snapshot && snapshot.live === undefined, `the session ${ended} was not saved as its pod ended: ${JSON.stringify(snapshot)}`);
-      await turn("hello after the deletion");
+      await turn(ended, "hello after the deletion");
       const seen = await repl.read(ended, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [`saved as ${ended} ended`, `saved as ${ended} ended`]);
       assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
@@ -2665,7 +2667,7 @@ if (inShard("snapshots")) {
       const pod = await sessionPod(killed);
       const deleted = kubectl(["delete", "pod", pod.metadata?.name ?? "", "--namespace", SESSIONS, "--grace-period=0", "--force"]);
       assert.ok(deleted.ok, deleted.said);
-      await turn("hello after the kill");
+      await turn(killed, "hello after the kill");
       const seen = await repl.read(killed, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [null, `checkpointed by ${killed}`]);
       assert.match(seen.notice ?? "", CAME_BACK_FROM_CHECKPOINT);
@@ -2684,7 +2686,7 @@ if (inShard("snapshots")) {
       const status = await alasioOk("status");
       assert.ok(status.includes(`\n  gVisor ${removed}, not kept: 1 snapshot names it, restored from bayma's checkpoints instead\n`), status);
       // Restored from no snapshot, as the gateway logs, counting it a fallback by design, which pages no one.
-      await turn("hello after the release went");
+      await turn(unkept, "hello after the release went");
       const fallback = (await gatewayLogs()).find((line) => line.includes(`${SESSIONS}/${unkept} is bound from bayma's checkpoints, not from its snapshot: gVisor ${removed}, which took it, is no longer kept`));
       assert.ok(fallback, `the gateway logged no fallback of ${unkept}'s snapshot ${released.snapshot} for its release`);
       const seen = await repl.read(unkept, kept);
@@ -2704,7 +2706,7 @@ if (inShard("snapshots")) {
       const panel = await tg.waitFor((call) => call.method === "editMessageText" && /^Forked session workspace /mu.test(call.payload.text ?? ""));
       const fork = new RegExp(`^Forked session workspace ${source} into session workspace (fs-[0-9a-f]+) and switched to it`, "mu").exec(panel.payload.text ?? "")?.[1];
       assert.ok(fork, panel.payload.text);
-      await turn("hello from the fork");
+      await turn(fork, "hello from the fork");
       const seen = await repl.read(fork, forked);
       assert.deepEqual([seen.live, seen.checkpointed], [`forked from ${source}`, `forked from ${source}`]);
       assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
@@ -2762,7 +2764,7 @@ if (inShard("snapshots")) {
         // The node agents' memory as they prepare it, said whatever comes of the turn.
         const profile = profileNodeAgents();
         let memory: AgentsMemory | undefined;
-        const answered = await turn(`hello with ${BIG_REPL_MEBIBYTES} MiB from the ${from}`).finally(async () => {
+        const answered = await turn(big, `hello with ${BIG_REPL_MEBIBYTES} MiB from the ${from}`).finally(async () => {
           profile.stop();
           memory = await profile.said();
           t.diagnostic(`the node agents' memory as it was restored from the ${from}: ${memory.text}`);
@@ -2813,7 +2815,7 @@ if (inShard("snapshots")) {
       };
       // Every node agent's log followed from its start, for the one that resumes the sandbox.
       const resuming = [...agents.entries()].map(([node, pod]) => ({ node, pod, log: following(NAMESPACE, pod, "node-agent", new RegExp(`resumed the sandbox of ${SESSIONS}/${big} in `, "u")) }));
-      const answered = turn(`hello with ${BIG_REPL_MEBIBYTES} MiB, its node's agent stopped`);
+      const answered = turn(big, `hello with ${BIG_REPL_MEBIBYTES} MiB, its node's agent stopped`);
       // Its sandbox resumed, reading the rest of it in the background: its node's agent stopped
       // at once, as a rollout stops it.
       const { node, pod: agent } = await new Promise<(typeof resuming)[number]>((resolve, reject) => {
@@ -3066,7 +3068,7 @@ if (inShard("snapshots")) {
       assert.deepEqual([cpuOf(templates.current.spec), cpuOf(templates.previous?.spec)], [after, before]);
 
       // Its next turn restores it onto the template it was taken on, its REPL whole.
-      const answered = await turn("hello across the change");
+      const answered = await turn(taken, "hello across the change");
       const restored = await sessionPod(taken);
       assert.match(restored.metadata?.name ?? "", /^sandboxes-none-restore-/u);
       assert.equal(cpuOf(restored.spec), before);
@@ -6134,13 +6136,13 @@ if (inShard("agents")) {
       assert.ok(next.spec?.containers[0]?.env?.some(({ name, value }) => name === "ALASIO_E2E_TEMPLATE" && value === "upgraded"), "the next binding is not of the new template");
     });
 
-    test("a prompt's session workspace, released, is bound again before its turn's first tool call", { timeout: 15 * 60_000 }, async () => {
+    test("a prompt's session workspace, released, is bound again beside its turn, whichever tool it calls", { timeout: 15 * 60_000 }, async () => {
       const released = await gatewayCall(await mainToken(session), "POST", "/release");
       assert.equal(released.status, 204, released.said);
       await until("the session released", async () => ((await boundPodOf(session)) === null ? true : undefined), 300_000);
       await tg.calls();
-      await tg.say("bayma bound");
-      // Bound as the turn started, before its first tool call, which binds nothing itself: the gateway would answer 409 of one bound to no pod.
+      await tg.say("bayma bound soon");
+      // Bound by the turn's start alone, which does not wait for it: what the turn asks binds nothing itself, the gateway answering 409 while it is bound to no pod.
       await tg.waitFor((call) => replied(call, `${ANSWER}\n\nbayma bound: 200`));
     });
 

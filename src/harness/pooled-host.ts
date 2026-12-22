@@ -16,9 +16,10 @@
  * reach the pod bound then, given the binding's grant (./grant.ts), kept as the conversation's
  * as it is bound, which the pod reaches the conversation's rows by and no other's. Each turn
  * is given its workspace's bayma as alasio brings it up, as the host there has no key to
- * (TurnStart.bayma): a session's, a branch's inherited session forked first, and, where sessions
- * are bound ahead, bound as the reservation binds the harness, beside it, so its restore and the
- * pool's pod overlap; a folder
+ * (TurnStart.bayma): a session's, a branch's inherited session forked first, bound beside the
+ * turn, which starts without waiting for it: its model thinks while its session is restored, and
+ * what its harness asks of its bayma before then the gateway holds until it serves. Where sessions
+ * are bound ahead, that bind begins as the reservation binds the harness. A folder
  * instance's, bound, as the reservation binds the harness, beside it, so its pod's start overlaps
  * the harness's bind, what a long
  * bind of it waits on said in the turn's status, its chat told of a bind that failed. Its
@@ -39,7 +40,7 @@
  * since it is alasio that takes the turn's answer to its chat. The operator's panels are alasio's (./panels.ts): a fork of a session, and a thread's
  * goals, of the conversation's pod, bound ahead for them (forkSession, goals).
  */
-import { Clock, Effect, Fiber, Layer, Option, Result, Schedule, Schema } from "effect";
+import { Clock, Effect, Exit, Fiber, Layer, Option, Result, Schedule, Schema, type Scope } from "effect";
 
 import { type HeldTo, mintToken } from "../binder/tokens.ts";
 import { codexConfiguration } from "../codex/configuration.ts";
@@ -116,6 +117,13 @@ export interface PooledHostOptions {
   readonly hintGaps?: boolean | undefined;
 }
 
+/** The bind of the session `volumeId` begun, a fiber of the scope's: whether it was bound, what failed of it logged, as a turn it runs beside may have started. */
+const boundBeside = (sandboxes: SessionSandboxes["Service"], volumeId: string): Effect.Effect<Fiber.Fiber<boolean>, never, Scope.Scope> =>
+  Effect.forkScoped(sandboxes.bindSession(volumeId).pipe(
+    Effect.as(true),
+    Effect.catch((error) => Effect.as(Effect.logWarning(`session ${volumeId} could not be bound beside its turn: ${error.message}`), false)),
+  ));
+
 /** The host of each conversation, bound in its harness's pool, as the module says. */
 export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, written = () => {}, bindSessionAhead = false, hintSessions = false, hintGaps = false }: PooledHostOptions): Layer.Layer<HarnessHost, never, Store | CodexLoginFreshness> =>
   Layer.effect(
@@ -137,8 +145,8 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
           }));
       /** The binding of each conversation's harness its reservation bound ahead, while it is reserved: what its turn's bayma is held to. */
       const reserved = new Map<string, HeldTo>();
-      /** The bind of each reserved conversation's session its reservation began, beside its harness's (sessionBound), which its turn waits for. */
-      const sessionBinds = new Map<string, Fiber.Fiber<unknown>>();
+      /** The bind of each reserved conversation's session its reservation began, beside its harness's (sessionBound). */
+      const sessionBinds = new Map<string, Fiber.Fiber<boolean>>();
       /** The bind of each reserved conversation's folder instance its reservation began, beside its harness's (folderBound), which its turn's bayma waits for. */
       const folderBinds = new Map<string, Fiber.Fiber<Result.Result<void, GatewayError | FolderBindFailed>>>();
       /** A conversation bound nowhere: nothing runs in it, since ever, and a hold of the store's keeps it as it would anywhere. */
@@ -253,12 +261,12 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
        * The bind of the session of `workingDirectory`, where it is a session's, begun as a
        * reservation begins its harness's bind, as a turn needs both: so that the session's restore
        * and the harness's pool's pod overlap, not one after the other. A fiber of the
-       * reservation's scope; what fails of it is the turn's to say, as ensureSession binds it
-       * again (baymaOf). None where the workspace is no session's, or sessions are not bound ahead.
+       * reservation's scope (boundBeside). None where the workspace is no session's, or sessions are
+       * not bound ahead.
        */
       const sessionBound = (workingDirectory: string) => {
         const workspace = parseWorkspace(workingDirectory);
-        return !bindSessionAhead || !sandboxes || workspace?.kind !== "sessionfs" ? Effect.succeed(null) : Effect.forkScoped(Effect.exit(sandboxes.bindSession(workspace.volumeId)));
+        return !bindSessionAhead || !sandboxes || workspace?.kind !== "sessionfs" ? Effect.succeed(null) : boundBeside(sandboxes, workspace.volumeId);
       };
 
       /**
@@ -300,15 +308,16 @@ export const pooledHarnessHost = ({ url, environment, callerKey, codexLogin, wri
       };
 
       /** The bayma of the turn `start`'s workspace, brought up for it, its bearer held to the binding `held` of the conversation's harness, as the module says. */
-      const baymaOf = (start: TurnRequest, held: HeldTo): Effect.Effect<TurnBayma> =>
+      const baymaOf = (start: TurnRequest, held: HeldTo): Effect.Effect<TurnBayma, never, Scope.Scope> =>
         Effect.gen(function*() {
           const workspace = parseWorkspace(start.workingDirectory);
           if (workspace?.kind === "sessionfs") {
             if (!sandboxes) return { endpoint: null, notice: "This deployment offers no session filesystems, so this turn runs without bayma's tools." };
-            // The bind its reservation began through first, however it ended.
-            const binding = sessionBinds.get(start.conversationId);
-            if (binding) yield* Fiber.await(binding);
-            return yield* sandboxes.ensureSession(workspace.volumeId, held).pipe(
+            // Its bind, begun by its reservation or now, not waited for: only one that has failed already is made again first, as its turn may say why.
+            const binding = sessionBinds.get(start.conversationId) ?? (yield* boundBeside(sandboxes, workspace.volumeId));
+            const ended = binding.pollUnsafe();
+            const failed = ended !== undefined && Exit.isSuccess(ended) && !ended.value;
+            return yield* Effect.andThen(failed ? sandboxes.bindSession(workspace.volumeId) : Effect.void, sandboxes.reachSession(workspace.volumeId, held)).pipe(
               Effect.map(({ bayma }): TurnBayma => ({ endpoint: bayma, notice: null })),
               Effect.catch((error) => Effect.succeed<TurnBayma>({ endpoint: null, notice: `Session ${workspace.volumeId}: its bayma did not start (${error.message}). This turn runs without bayma's tools.` })),
             );
