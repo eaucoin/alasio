@@ -17,8 +17,10 @@ export const SWAP_UUID = `CRYPT-PLAIN-${SWAP_NAME}`;
 /** How much a reclaim asks the kernel to take of a sandbox at a time, its pod's lock let go between, so a thaw waits for one at most. */
 export const RECLAIM_CHUNK_BYTES = 64 * 1024 ** 2;
 
-/** How many chunks in a row the kernel may take less of (EAGAIN) before a reclaim stops, partial. */
+/** How many chunks in a row the kernel may take next to none of (EAGAIN) before a reclaim stops, partial. */
 export const RECLAIM_SHORT_CHUNKS = 3;
+/** The part of a chunk it took less of than asked, at least, which the kernel moved into zswap for it not to count among those. */
+export const RECLAIM_SHORT_PART = 1 / 4;
 
 /** A file's text, trimmed, or null. */
 const text = (path: string): Promise<string | null> => readFile(path, "utf8").then((read) => read.trim(), () => null);

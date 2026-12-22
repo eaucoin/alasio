@@ -54,7 +54,7 @@ import type { ContainerdError, ContainerdTasks } from "./containerd.ts";
 import type { HostCommands } from "./host.ts";
 import { podCgroup } from "./memory.ts";
 import { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
-import { blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_SHORT_CHUNKS, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
+import { blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -711,8 +711,14 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       }));
       // What it holds asked of the kernel a chunk at a time, its lock let go between, as a thaw may come. A chunk the kernel takes
       // less of (EAGAIN), as it does where the pages it looked at are ones zswap cannot hold (incompressible, or its pool full),
-      // leaves the rest to the next, which looks further; stopped where RECLAIM_SHORT_CHUNKS in a row came short, where the write
-      // failed otherwise, or where it was thawed. Never more asked than its memory as it was opened, in all.
+      // leaves the rest to the next, which looks further, and counts for what it moved alone; stopped where RECLAIM_SHORT_CHUNKS in a
+      // row moved next to none (RECLAIM_SHORT_PART), where the write failed otherwise, or where it was thawed. Never more counted
+      // than its memory as it was opened, in all.
+      // What was moved is the cgroup's own count of its swap (memory.swap.current), all of it zswap's, as nothing is written past it:
+      // its memory.stat's zswapped lags what the kernel did, by a chunk and more just after it.
+      const swappedNow = Effect.promise(() => readFile(join(cgroups, opened.slice, "memory.swap.current"), "utf8").then(Number, () => 0));
+      let swapped = yield* swappedNow;
+      const chunks: number[] = [];
       let asked = 0;
       let short: string | null = null;
       let shortInARow = 0;
@@ -743,13 +749,17 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
           short = `its cgroups were closed to swap again, as ${went.closed}`;
           break;
         }
-        asked += chunkBytes;
+        const after = yield* swappedNow;
+        const moved = Math.min(chunkBytes, Math.max(0, after - swapped));
+        swapped = after;
+        chunks.push(moved);
+        asked += went.taken ? chunkBytes : moved;
         if (went.taken) {
           shortInARow = 0;
           continue;
         }
         short = went.said;
-        shortInARow += 1;
+        shortInARow = moved >= chunkBytes * RECLAIM_SHORT_PART ? 0 : shortInARow + 1;
         if (!went.again || shortInARow >= RECLAIM_SHORT_CHUNKS) break;
       }
       // What it came to, recorded, under its lock: a pod thawed meanwhile, its record gone, came to nothing more.
@@ -757,8 +767,10 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
         if (preempted || !recorded?.reclaim || (recorded.reclaim.state !== "reclaiming" && recorded.reclaim.closed === undefined)) return { outcome: "thawed", requestedBytes: opened.requestedBytes, movedBytes: 0, zswapBytes: 0 } as const;
         const stat = yield* Effect.promise(() => readFile(join(cgroups, opened.slice, "memory.stat"), "utf8").catch(() => null));
-        const movedBytes = statValue(stat, "zswapped");
-        const zswapBytes = statValue(stat, "zswap");
+        const movedBytes = yield* swappedNow;
+        // Compressed as well as what its memory.stat has counted by now is.
+        const counted = statValue(stat, "zswapped");
+        const zswapBytes = counted === 0 ? 0 : Math.round(statValue(stat, "zswap") * (movedBytes / counted));
         const state = short === null ? "reclaimed" : "partial";
         yield* record(namespace, pod, { ...recorded, reclaim: { ...recorded.reclaim, state, movedBytes, zswapBytes } });
         return { outcome: state, requestedBytes: opened.requestedBytes, movedBytes, zswapBytes } as const;
@@ -772,7 +784,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       yield* Effect.logInfo(
         outcome.outcome === "thawed"
           ? `the reclaim of ${key} ended as it was thawed`
-          : `reclaimed ${key}: ${outcome.movedBytes} of its ${outcome.requestedBytes} bytes into zswap, in ${outcome.zswapBytes} compressed${short === null ? "" : `; the kernel took less than asked: ${short}`}`,
+          : `reclaimed ${key}: ${outcome.movedBytes} of its ${outcome.requestedBytes} bytes into zswap, in ${outcome.zswapBytes} compressed${short === null ? "" : `; the kernel took less than asked (${chunks.join(", ")} bytes moved by the chunks asked): ${short}`}`,
       );
       return outcome;
     }).pipe(withAlasioSpan("alasio.node_agent.reclaim", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } }));

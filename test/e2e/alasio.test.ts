@@ -74,6 +74,7 @@ import {
 } from "../../src/node-agent/names.ts";
 import { runscFlags } from "../../src/node-agent/runsc.ts";
 import { RESEND_WITHIN_MS } from "../../src/node-agent/s3.ts";
+import { alasios } from "../../src/node-agent/swap.ts";
 import type { NetMode } from "../../src/sandbox/index.ts";
 import { BACKGROUND_REPORT, ANSWER as CLAUDE_ANSWER } from "./claude-stand-in.ts";
 import { ANSWER } from "./codex-stand-in.ts";
@@ -3665,19 +3666,20 @@ if (inShard("tiers")) {
       const reclaimed = await kube.execOk(NAMESPACE, agent, ["sh", "-c", `curl -sS -w '\\n%{http_code}' -X POST -H "authorization: Bearer $${NODE_AGENT_TOKEN_VARIABLE}" -H 'content-type: application/json' --data '${JSON.stringify({ namespace: SESSIONS, pod: name })}' http://127.0.0.1:${NODE_AGENT_PORT}/reclaim`], { container: "node-agent" });
       const [said = "", status = ""] = reclaimed.trimEnd().split("\n");
       t.diagnostic(`its agent said ${said}`);
+      for (const line of (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n").filter((each) => each.includes(`reclaimed ${SESSIONS}/${name}`))) t.diagnostic(line);
       assert.equal(status, "200", said);
       const outcome = JSON.parse(said) as { outcome: string; movedBytes: number; zswapBytes: number };
       assert.ok(outcome.outcome === "reclaimed" || outcome.outcome === "partial", said);
       assert.ok(outcome.movedBytes > 128 * 1024 ** 2, said);
       const slice = (await onNode("", `ls -d /sys/fs/cgroup/kubepods.slice/*/kubepods-*-pod${uid}.slice /sys/fs/cgroup/kubepods.slice/kubepods-pod${uid}.slice 2>/dev/null || true`)).trim().split("\n")[0] ?? "";
       // No other pod of alasio's holds a page in zswap, as its node's agent keeps each off swap. Pods outside alasio's namespaces
-      // are none of its (k3s's own here): what the kernel swaps of theirs stays in zswap too, never written, as written() holds.
+      // are none of its (k3s's own here, and these tests' stand-ins): what the kernel swaps of theirs stays in zswap too, never written, as written() holds.
       const POD_UID = /-pod([0-9a-f]{8}_[0-9a-f_]{27})\.slice/u;
       const only = async () => {
         const ours = new Set(
           (await onNode("", "ls /var/log/pods")).split("\n")
             .map((name) => name.trim().split("_"))
-            .filter(([namespace = ""]) => namespace === NAMESPACE || namespace === SESSIONS || namespace.startsWith(`${NAMESPACE}-`))
+            .filter(([namespace = ""]) => alasios([NAMESPACE, SESSIONS, HOST_NAMESPACE], namespace))
             .map(([, , podUid = ""]) => podUid.replaceAll("-", "_")),
         );
         assert.ok(ours.has(uid), `no log directory names the pod ${uid}`);

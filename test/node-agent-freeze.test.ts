@@ -519,7 +519,9 @@ function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
     write(`${path}/memory.zswap.writeback`, "1\n");
   }
   write(`${slice}/memory.reclaim`, "");
-  write(`${slice}/memory.stat`, `anon 1024\nzswap ${bytes / 4}\nzswapped ${bytes}\n`);
+  // Its statistics lag its own count of its swap: half of what was moved, a quarter of its size compressed.
+  write(`${slice}/memory.stat`, `anon 1024\nzswap ${bytes / 8}\nzswapped ${bytes / 2}\n`);
+  write(`${slice}/memory.swap.current`, `${bytes}\n`);
   const ran: string[] = [];
   const unitPath = (unit: string) => (unit.endsWith(".scope") ? scope : slice);
   const host: HostCommands = {
@@ -631,7 +633,7 @@ test("a reclaim is refused, nothing opened and its record as it was, where the a
   assert.deepEqual([...(await openedUnits(refused.dir))], []);
 });
 
-test("a reclaim the kernel takes less of than asked is partial, a chunk it takes less of leaving the rest to the next until three in a row do; one thawed as it runs ends at once, its cgroups closed by the thaw", async () => {
+test("a reclaim the kernel takes less of than asked is partial, a chunk it takes less of leaving the rest to the next until three in a row move next to none; one thawed as it runs ends at once, its cgroups closed by the thaw", async () => {
   const short = reclaimNode();
   // memory.reclaim refuses the write, as the kernel does where it cannot take the chunk.
   rmSync(join(short.root, short.slice, "memory.reclaim"));
@@ -641,20 +643,31 @@ test("a reclaim the kernel takes less of than asked is partial, a chunk it takes
   assert.equal((await Effect.runPromise(node.freezes.reclaim(asked))).outcome, "partial");
   assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
 
-  // A chunk the kernel takes less of (EAGAIN) leaves the rest to the next: every chunk of its 4 MiB asked, partial; where
-  // RECLAIM_SHORT_CHUNKS in a row come short, no more is asked.
+  // A chunk the kernel takes less of (EAGAIN) leaves the rest to the next, counted for what it moved alone, until every chunk of
+  // its 4 MiB is asked, partial; where RECLAIM_SHORT_CHUNKS in a row move next to none, no more is asked, while ones that
+  // came short but moved half go on, however many in a row.
   const again = () => Object.assign(new Error("EAGAIN: resource temporarily unavailable, write"), { code: "EAGAIN" });
-  for (const [what, shortOf, asks, outcome] of [["one short", [0, 2], 4, "partial"], ["all short", [0, 1, 2, 3], RECLAIM_SHORT_CHUNKS, "partial"], ["none short", [], 4, "reclaimed"]] as const) {
+  for (const [what, shortOf, movedByShort, asks, outcome] of [
+    ["two short", [0, 2], 0, 6, "partial"],
+    ["all short", [0, 1, 2, 3], 0, RECLAIM_SHORT_CHUNKS, "partial"],
+    ["all short, half moved", [0, 1, 2, 3, 4, 5, 6, 7], 512 * 1024, 8, "partial"],
+    ["none short", [], 0, 4, "reclaimed"],
+  ] as const) {
     const at = reclaimNode();
     const chunks: number[] = [];
+    let swapped = 4 * 1024 ** 2;
     const reclaimOf = async (_path: string, bytes: number) => {
       chunks.push(bytes);
-      if ((shortOf as readonly number[]).includes(chunks.length - 1)) throw again();
+      if (!(shortOf as readonly number[]).includes(chunks.length - 1)) return;
+      swapped += movedByShort;
+      at.write(`${at.slice}/memory.swap.current`, `${swapped}\n`);
+      throw again();
     };
     const each = await freezingNode({ reclaims: { ...at.reclaims, reclaimOf } });
     await Effect.runPromise(each.freezes.freeze(asked));
     assert.equal((await Effect.runPromise(each.freezes.reclaim(asked))).outcome, outcome, what);
-    assert.deepEqual(chunks, Array.from({ length: asks }, () => 1024 ** 2), what);
+    // Never more asked than what is left of its 4 MiB, as counted.
+    assert.deepEqual(chunks, Array.from({ length: asks }, (_, at) => Math.min(1024 ** 2, 4 * 1024 ** 2 - at * movedByShort)), what);
   }
 
   const long = reclaimNode({ bytes: 4 * 1024 ** 3 });
