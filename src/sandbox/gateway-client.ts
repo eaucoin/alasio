@@ -200,7 +200,7 @@ export function makeGatewayWorkspaces(options: GatewayWorkspacesOptions | GivenT
    * passed it to no pod, as it does stopping, as ./gateway-passing.ts says: nothing of it reached
    * the gateway, so asking again does nothing twice, a bind's, a release's and a write's alike.
    */
-  const askAs = (what: string, tokenOf: Effect.Effect<string, GatewayError>, method: string, path: string, { body, timeoutMs = CALL_TIMEOUT_MS }: { readonly body?: Uint8Array | string; readonly timeoutMs?: number } = {}) =>
+  const askAs = (what: string, tokenOf: Effect.Effect<string, GatewayError>, method: string, path: string, { body, timeoutMs = CALL_TIMEOUT_MS, retryWithinMs }: { readonly body?: Uint8Array | string; readonly timeoutMs?: number; readonly retryWithinMs?: number } = {}) =>
     Effect.gen(function*() {
       const token = yield* tokenOf;
       const sent = body === undefined ? Buffer.alloc(0) : Buffer.from(body);
@@ -211,6 +211,7 @@ export function makeGatewayWorkspaces(options: GatewayWorkspacesOptions | GivenT
           ...passing,
           method,
           body: sent,
+          retryWithinMs,
           target: () => Promise.resolve({ url: new URL(`${base}${path}`), headers }),
           answered: (answer) => {
             const chunks: Buffer[] = [];
@@ -262,10 +263,11 @@ export function makeGatewayWorkspaces(options: GatewayWorkspacesOptions | GivenT
     bind: (volumeId, mode) => bindBy(`bind ${volumeId}`, tokenOf(volumeId, mode)),
     folders: {
       endpoint: ({ harness, threadKey }, held) => Effect.map(tokenFor(folderKey(harness, threadKey), {}, held), (token) => ({ url: `${base}/mcp`, headers: { Authorization: `Bearer ${token}` } })),
-      // Once: its bind waits as its pod is made and its bayma starts, and one asked again would fail as it did.
+      // Once: its bind waits as its pod is made and its bayma starts, and one asked again would fail as it did; but for one the
+      // gateway says it passed to no pod, as while an upgrade puts another in its place, asked again until that one binds it.
       bind: ({ harness, threadKey }, { retry = false } = {}) => {
         const what = `bind the folder instance of ${threadKey} under ${harness}`;
-        return askAs(what, tokenFor(folderKey(harness, threadKey), retry ? { retry: "1" } : {}), "POST", "/bind", { timeoutMs: FOLDER_CALL_TIMEOUT_MS }).pipe(
+        return askAs(what, tokenFor(folderKey(harness, threadKey), retry ? { retry: "1" } : {}), "POST", "/bind", { timeoutMs: FOLDER_CALL_TIMEOUT_MS, retryWithinMs: BIND_WAIT_MS }).pipe(
           Effect.flatMap(({ status, bytes }): Effect.Effect<void, GatewayError | FolderBindFailed> => {
             if (status === 200) return Effect.void;
             if (status !== 503) return Effect.fail(new GatewayError({ call: what, status, reason: said(bytes) }));

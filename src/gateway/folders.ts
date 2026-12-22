@@ -31,6 +31,11 @@
  * binds' last failure. What a bind of a key under way waits on, its pods say, is answered of
  * the key a caller's token names (`GET /folders/starting`), as alasio tells the turn it waits.
  *
+ * An upgrade puts the folder pods' policy of its release in force before the gateway of it takes
+ * this one's place, so a pod this one makes meanwhile, of its own template, may be refused: such a
+ * bind is no failure of the instance's, and is asked again until the gateway of that release makes
+ * its pod (REPLACED_WITHIN_MS).
+ *
  * Its pod requests what its template's does, as the host profile sizes it, its limit the room
  * its typechecks and tests take beyond it.
  *
@@ -62,7 +67,7 @@ import { hasStatus, type KubeApiError, KubeClient } from "../kube/client.ts";
 import { millisOf, quantityOf } from "../kube/quantity.ts";
 import { BAYMA_CONTAINER } from "../kube/sandbox-shape.ts";
 import { meter } from "../telemetry/index.ts";
-import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, RELEASE_VERSION_LABEL, releasedBefore, templateHash } from "./names.ts";
+import { FOLDER_GONE_MS, FOLDER_POOL, FOLDER_PULL_MS, FOLDER_START_MS, folderBindMs, FOLDER_POD_POLICY, folderOfKey, folderPodName, folderPodSpec, folderStateDir, folderTokenSecret, RELEASE_VERSION_LABEL, releasedBefore, templateHash } from "./names.ts";
 import { memoryRequestOf } from "./node-memory.ts";
 import { killedForMemory, memoryLimitOf, released } from "./releases.ts";
 
@@ -125,6 +130,8 @@ export interface FoldersOptions {
   /** How long after it starts the gateway releases an instance of another template, and how long that one is idle first: OUTDATED_AFTER_MS and OUTDATED_IDLE_MS unless said. */
   readonly outdatedAfterMs?: number;
   readonly outdatedIdleMs?: number;
+  /** How long the policy's refusals of its pods are taken as an upgrade's: REPLACED_WITHIN_MS unless said. */
+  readonly replacedWithinMs?: number;
 }
 
 /**
@@ -135,6 +142,13 @@ export interface FoldersOptions {
  */
 export const OUTDATED_AFTER_MS = 10 * 60_000;
 export const OUTDATED_IDLE_MS = 60_000;
+
+/**
+ * How long after the folder pods' policy first refuses a gateway's pod its refusals are taken as
+ * an upgrade's, which puts another gateway in its place: as long as that roll takes to end. Past
+ * it they are the instance's binds' failures, as no other gateway came.
+ */
+export const REPLACED_WITHIN_MS = OUTDATED_AFTER_MS;
 
 /** The annotation of a folder instance's binding's Lease that records the template and pod it was released for, as of another template: `<template's hash>/<pod>`. */
 export const RELEASED_FOR_ANNOTATION = "alasio.dev/released-for-template";
@@ -184,7 +198,7 @@ export function madeOfAnotherTemplate(pod: V1Pod, template: V1PodTemplateSpec): 
 
 /** The gateway's folder instances, as the module says, on the binder and the KubeClient. */
 export const makeFolders = Effect.fnUntraced(function*(
-  { namespace, template, stateRoot, releaseAfterMs, main, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, startMs = FOLDER_START_MS, pullMs = FOLDER_PULL_MS, outdatedAfterMs = OUTDATED_AFTER_MS, outdatedIdleMs = OUTDATED_IDLE_MS }: FoldersOptions,
+  { namespace, template, stateRoot, releaseAfterMs, main, podPort, bindingKey, idlePollMs = IDLE_POLL_MS, startMs = FOLDER_START_MS, pullMs = FOLDER_PULL_MS, outdatedAfterMs = OUTDATED_AFTER_MS, outdatedIdleMs = OUTDATED_IDLE_MS, replacedWithinMs = REPLACED_WITHIN_MS }: FoldersOptions,
   binder: Binder["Service"],
 ): Effect.fn.Return<Folders, never, KubeClient | Scope.Scope> {
   const kube = yield* KubeClient;
@@ -223,6 +237,19 @@ export const makeFolders = Effect.fnUntraced(function*(
       }
     });
 
+  /** When the folder pods' policy first refused a pod of this gateway's template. */
+  let refusedSince: number | null = null;
+  /** Why the pod of `key` was not made, as `error` says: the policy's refusal of it, while an upgrade may be putting another gateway in this one's place, that one's to make. */
+  const notMade = (key: string) => (error: KubeApiError): Effect.Effect<never, KubeApiError | BindStepFailed> =>
+    Effect.gen(function*() {
+      if (error.status !== 422 || !error.message.includes(`ValidatingAdmissionPolicy '${FOLDER_POD_POLICY}'`)) return yield* error;
+      const now = yield* Clock.currentTimeMillis;
+      refusedSince ??= now;
+      if (now - refusedSince >= replacedWithinMs) return yield* error;
+      yield* Effect.logInfo(`the folder pods' policy refused the pod of ${key}, as of another release's template: left to the gateway taking this one's place`);
+      return yield* new BindStepFailed({ reason: "alasio is being upgraded, and its folder instances start once that is through", superseded: true });
+    });
+
   /**
    * The pod of the folder instance `key`, of `harness` and `conversation`, made once no pod of
    * it before is left (alone), with its binding's token's Secret first, which it then owns.
@@ -246,7 +273,7 @@ export const makeFolders = Effect.fnUntraced(function*(
         kind: "Pod",
         metadata: { name, namespace, labels: { ...template.metadata?.labels, ...labels }, annotations: { ...template.metadata?.annotations, ...annotations } },
         spec,
-      }).pipe(Effect.tapError(() => kube.remove("v1", "Secret", namespace, folderTokenSecret(name)).pipe(Effect.ignore)));
+      }).pipe(Effect.tapError(() => kube.remove("v1", "Secret", namespace, folderTokenSecret(name)).pipe(Effect.ignore)), Effect.catch(notMade(key)));
       // Owned by its pod, so it goes as the pod goes; where it cannot be, both deleted, as nothing would delete it after.
       yield* kube.patch("v1", "Secret", namespace, folderTokenSecret(name), {
         metadata: { ownerReferences: [{ apiVersion: "v1", kind: "Pod", name, uid: pod.metadata?.uid ?? "", blockOwnerDeletion: false, controller: false }] },

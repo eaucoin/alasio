@@ -310,6 +310,9 @@ const PodOwner = Schema.Struct({ uid: Schema.Number, gid: Schema.Number });
 /** The sandbox pods' policy, which holds every pod of a sessions' namespace to its pools' templates (cli/src/manifests/admission.ts sandboxPodPolicy). */
 export const SANDBOX_POD_POLICY = "alasio-sandbox-pods";
 
+/** The folder pods' policy, which holds every pod of the folder namespace to the folder template (cli/src/manifests/admission.ts folderPodPolicy). */
+export const FOLDER_POD_POLICY = "alasio-folder-pods";
+
 /** The gateway's configuration, as `alasio up` renders it (cli/src/manifests/sandbox-gateway.ts). */
 export const GatewayConfig = Schema.Struct({
   /** The port it serves on, and the host its replicas' headless Service resolves to, each at that port. */

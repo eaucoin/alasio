@@ -63,20 +63,22 @@ async function foldersOf(
   releaseAfterMs = 60_000,
   startMs = 10_000,
   pullMs = 3_000,
-  { refusingSecretPatches = false, binderWaitMs = 10_000, template = TEMPLATE, of, outdatedAfterMs = 0, outdatedIdleMs = 200 }: { refusingSecretPatches?: boolean; binderWaitMs?: number; template?: typeof TEMPLATE; of?: string; outdatedAfterMs?: number; outdatedIdleMs?: number } = {},
+  { refusingSecretPatches = false, refusingPods = false, replacedWithinMs, binderWaitMs = 10_000, template = TEMPLATE, of, outdatedAfterMs = 0, outdatedIdleMs = 200 }: { refusingSecretPatches?: boolean; refusingPods?: boolean; replacedWithinMs?: number; binderWaitMs?: number; template?: typeof TEMPLATE; of?: string; outdatedAfterMs?: number; outdatedIdleMs?: number } = {},
 ) {
   // The namespace of another gateway's folder instances, as a gateway rolled in its place finds them, or one of its own.
   const namespace = of ?? `folders-${(namespaces += 1)}`;
   const kubeLayer = Layer.effect(KubeClient, Effect.map(KubeClient, (kube) =>
     KubeClient.of({
       ...kube,
+      // As the API server refuses a pod of another release's template, an upgrade's policy in force before its gateway is.
+      create: (object) => (refusingPods && object.kind === "Pod" ? Effect.fail(new KubeApiError({ status: 422, cause: new Error("pods is forbidden: ValidatingAdmissionPolicy 'alasio-folder-pods' with binding 'alasio-folder-pods' denied request") })) : kube.create(object)),
       patch: (apiVersion, kind, ...rest) => (refusingSecretPatches && kind === "Secret" ? Effect.fail(new KubeApiError({ status: 500, cause: "refused" })) : kube.patch(apiVersion, kind, ...rest)),
     })
   )).pipe(Layer.provide(Layer.fresh(KubeClient.layer)));
   if (of === undefined) await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace } })));
   return Effect.runPromise(Effect.provide(Effect.gen(function*() {
     const binder = yield* Binder;
-    const folders = yield* makeFolders({ namespace, template, stateRoot: "/home/operator/.alasio/bayma", releaseAfterMs, main: "main", podPort: port, bindingKey, idlePollMs: 50, startMs, pullMs, outdatedAfterMs, outdatedIdleMs }, binder);
+    const folders = yield* makeFolders({ namespace, template, stateRoot: "/home/operator/.alasio/bayma", releaseAfterMs, main: "main", podPort: port, bindingKey, idlePollMs: 50, startMs, pullMs, outdatedAfterMs, outdatedIdleMs, ...(replacedWithinMs === undefined ? {} : { replacedWithinMs }) }, binder);
     return { namespace, binder, folders };
   }).pipe(Scope.provide(Scope.makeUnsafe())), Layer.provideMerge(Binder.layer({ waitMs: binderWaitMs }), kubeLayer)));
 }
@@ -409,6 +411,28 @@ test("a folder instance's bind while it is being released waits for its release,
     ));
     const result = await again;
     assert.equal(result._tag === "Success" ? result.success.pod : String(result.failure), made);
+  } finally {
+    stand.close();
+  }
+});
+
+test("a folder instance's pod that an upgrade's policy refuses the gateway before is left to the gateway taking its place, which binds it; one refused past an upgrade's time fails as the API server says", async () => {
+  const stand = await bayma();
+  try {
+    const before = await foldersOf(stand.port, 60_000, 10_000, 3_000, { refusingPods: true });
+    const key = folderKey("claude", "telegram:9");
+    const failed = async (of: typeof before) => {
+      const placement = await Effect.runPromise(of.folders.place(key, { environment: "main" }));
+      return Effect.runPromise(Effect.flip(of.binder.bind(placement.pool, key, placement)));
+    };
+    const refusal = await failed(before);
+    assert.deepEqual([refusal._tag, refusal._tag === "BindStepFailed" && refusal.superseded], ["BindStepFailed", true]);
+    // Nothing of it left behind: neither its token's Secret, nor its Lease, so the next gateway binds it at once.
+    assert.deepEqual(await run(withKube((kube) => kube.list("v1", "Secret", before.namespace, `${BINDING_LABEL}=${keyHash(key)}`))), []);
+    const late = await failed(await foldersOf(stand.port, 60_000, 10_000, 3_000, { refusingPods: true, replacedWithinMs: 0, of: before.namespace }));
+    assert.deepEqual([late._tag, late._tag === "KubeApiError" && late.status], ["KubeApiError", 422]);
+    const after = await foldersOf(stand.port, 60_000, 10_000, 3_000, { of: before.namespace });
+    assert.ok((await bound(after, key)).metadata?.name);
   } finally {
     stand.close();
   }

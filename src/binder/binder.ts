@@ -227,9 +227,13 @@ const onlyStamped = (read: BindingLease, now: BindingLease): boolean => standing
 /** Whether `pod` is labelled bound to `key` in `pool`, as a read of the pod bound to it there finds one (./bindings.ts boundPod). */
 const ofPool = (pod: V1Pod, pool: Pool, key: string): boolean => Object.entries(boundLabels(pool, key)).every(([name, value]) => pod.metadata?.labels?.[name] === value);
 
-/** A step of a bind its caller gives, making or readying its pod, failed: why. */
+/**
+ * A step of a bind its caller gives, making or readying its pod, failed: why; and whether this
+ * binder is `superseded`, another taking its place whose own bind of the key would not fail so.
+ */
 export class BindStepFailed extends Schema.TaggedError<BindStepFailed>()("BindStepFailed", {
   reason: Schema.String,
+  superseded: Schema.optional(Schema.Boolean),
 }) {
   override get message(): string {
     return this.reason;

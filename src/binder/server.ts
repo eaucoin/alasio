@@ -244,6 +244,9 @@ export class PlacementHeld extends Schema.TaggedError<PlacementHeld>()("Placemen
   }
 }
 
+/** Whether `error` is of a bind this gateway could not make as another takes its place (./binder.ts BindStepFailed). */
+const superseded = (error: { readonly _tag: string }): boolean => error._tag === "BindStepFailed" && (error as BindStepFailed).superseded === true;
+
 /**
  * Where a key is bound: its pool, how its pod is made, where it is not claimed, and what comes
  * before its release and after it (./binder.ts ReleaseSteps); whether a bind of it is held,
@@ -452,8 +455,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         const watched = !unbound && !fresh && holding !== "gone" && boundOf ? yield* boundOf(key, pool.namespace) : null;
         const known = watched && !frozen(watched.lease) && freezes?.stateOf(pool, key) === "frozen" ? null : watched;
         const bound = unbound ? yield* binder.bound(pool, key) : yield* binder.bind(pool, key, { ...placed, known, markAfter: true }).pipe(
-          // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end.
-          Effect.tapError((error) => (error._tag === "BindTimeout" && error.waited === "binding" ? Effect.void : settled?.(error.message) ?? Effect.void)),
+          // One that waited out another's bind or release of the key failed of none of its own: that one tells of its own end. Nor
+          // did one of a gateway another takes the place of, which binds it as it is asked again.
+          Effect.tapError((error) => ((error._tag === "BindTimeout" && error.waited === "binding") || superseded(error) ? Effect.void : settled?.(error.message) ?? Effect.void)),
           Effect.tap(() => settled?.(null) ?? Effect.void),
         );
         if (!bound) return null;
@@ -677,8 +681,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           // Held, it is bound again only as its caller asks: no Retry-After.
           if (failure._tag === "PlacementHeld") return answer(outgoing, 503, { error: `${key} is bound again only as its caller asks`, reason: failure.message, held: true });
           yield* Effect.logWarning(`binding ${key} failed: ${failure.message}`);
-          // A bind's own asker asks it again as it sees fit; another request, passed to no pod, is said so, for its caller to pass it again.
-          return answer(outgoing, 503, { error: `${key} could not be bound now`, reason: failure.message }, { "retry-after": String(RETRY_AFTER_S), ...(url === BIND_PATH ? {} : { [NOT_PASSED_HEADER]: "true" }) });
+          // A bind's own asker asks it again as it sees fit, but for one the gateway taking this one's place would bind, which is to
+          // be asked again; another request, passed to no pod, is said so, for its caller to pass it again.
+          return answer(outgoing, 503, { error: `${key} could not be bound now`, reason: failure.message }, { "retry-after": String(RETRY_AFTER_S), ...(url === BIND_PATH && !superseded(failure) ? {} : { [NOT_PASSED_HEADER]: "true" }) });
         });
       const own = incoming.headers[OWN_HEADER];
       const asPeer = own === OWN.peer;

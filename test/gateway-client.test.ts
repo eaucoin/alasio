@@ -204,6 +204,16 @@ test("a call the gateway answers 503 saying it passed it to no pod, as it does s
   assert.deepEqual(asked.map(({ method, url }) => `${method} ${url}`), ["POST /release", "POST /release", "POST /workspace"]);
 });
 
+test("a folder instance's bind the gateway says it passed to no pod, as another takes its place in an upgrade, is asked again until that one binds it", async (t) => {
+  let refusals = 2;
+  const { asked, workspaces } = await gateway(t, () => {
+    if (refusals > 0) return ((refusals -= 1), { status: 503, body: JSON.stringify({ error: "folder:claude:telegram:42 could not be bound now", reason: "alasio is being upgraded" }), headers: { "retry-after": "1", [NOT_PASSED_HEADER]: "true" } });
+    return { status: 200, body: JSON.stringify({ binding: "binding-1", namespace: "alasio" }) };
+  });
+  await run(workspaces.folders.bind({ harness: "claude", threadKey: "telegram:42" }));
+  assert.deepEqual(asked.map(({ method, url }) => `${method} ${url}`), ["POST /bind", "POST /bind", "POST /bind"]);
+});
+
 test("a folder conversation's instance is reached, bound and released through the gateway by a caller's token of its folder key, of its environment alone; a bind that failed is not asked again, saying why, and whether it is held", async (t) => {
   let binds = 0;
   const { asked, workspaces } = await gateway(t, ({ url }) => {

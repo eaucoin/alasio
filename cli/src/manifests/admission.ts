@@ -36,7 +36,7 @@ import type { KubernetesObject, V1Container, V1LabelSelector, V1PodSpec, V1PodTe
 import { SERVING_LABEL } from "../../../neon/control/endpoints.ts";
 import { BINDING_LABEL, FREE_LABEL, KEY_ANNOTATION, POOL_LABEL, SERVING_CONDITION } from "../../../src/binder/names.ts";
 import { branchNamespace, branchSessionsNamespace } from "../../../src/branch/names.ts";
-import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, folderPodSpec, folderTokenSecret, MOVABLE_LABEL, ownDirectory, RELEASE_VERSION_LABEL, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
+import { ATTACH_VOLUME, FOLDER_KEY_PREFIX, FOLDER_POOL, FOLDER_POD, FOLDER_POD_POLICY, folderPodSpec, folderTokenSecret, MOVABLE_LABEL, ownDirectory, RELEASE_VERSION_LABEL, SANDBOX_POD_POLICY, templateHash } from "../../../src/gateway/names.ts";
 import { BUSY_ANNOTATIONS, BUSY_LABEL } from "../../../src/kube/busy-label.ts";
 import { RESTORE_ANNOTATION, RESTORE_PAUSED_ANNOTATION, RESUMED_CONDITION, SNAPSHOT_CACHE_DIR, SNAPSHOT_ID, STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS } from "../../../src/kube/sandbox-shape.ts";
 import { ATTACH_ROOT, RESTORE_POD } from "../../../src/node-agent/names.ts";
@@ -751,9 +751,6 @@ export function harnessPoolPodPolicy({ namespace, branch, templates }: { readonl
   const [pool] = pools;
   return [pool === undefined ? policy : probed(policy, { namespace, labels: { [POOL_LABEL]: pool } }), binding];
 }
-
-/** The folder pods' policy, which holds every pod of the folder namespace to the folder template (folderPodPolicy). */
-export const FOLDER_POD_POLICY = "alasio-folder-pods";
 
 /** What stands for a folder instance's pod's own name, and its state directory, in its spec as folderPodSpec makes it, which the policy pins by what they must be. */
 const POD_NAME = "\u0000pod";

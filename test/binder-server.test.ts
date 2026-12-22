@@ -9,7 +9,7 @@ import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import { SpanKind } from "@opentelemetry/api";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 
-import { Binder } from "../src/binder/binder.ts";
+import { Binder, BindStepFailed } from "../src/binder/binder.ts";
 import { ACTIVE_ANNOTATION, activeAt, type BindingLease, markTier, readLease, takeLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
 import { baymaIdleness } from "../src/binder/sweep.ts";
 import { LiveBindings } from "../src/binder/live.ts";
@@ -87,7 +87,7 @@ async function front(
     peers = [] as string[],
     placed = [] as Readonly<Record<string, string>>[],
     release = undefined as Placement["release"],
-    told = {} as Pick<Placement, "held" | "settled" | "reset" | "port" | "thaw">,
+    told = {} as Pick<Placement, "held" | "settled" | "reset" | "port" | "thaw" | "make">,
     keyOf = callerKey as Buffer | ((claims: TokenClaims) => Buffer | null),
     operate = undefined as ((claims: TokenClaims, operation: Operation) => Effect.Effect<{ status: number; json?: unknown; bytes?: Uint8Array; headers?: Record<string, string> }>) | undefined,
     watched = false,
@@ -969,6 +969,28 @@ test("a bind tells its placement how it ended, and the 503 of one that failed sa
     // A request that binds nothing is not held: it asks how the key is bound.
     const unbound = await fetch(`http://127.0.0.1:${served.port}/status`, { headers: { authorization: caller("sessionfs:third"), [NO_BIND_HEADER]: "never" } });
     assert.equal(unbound.status, 409);
+  } finally {
+    await served.close();
+    stand.close();
+  }
+});
+
+test("a bind this gateway could not make as another takes its place is told its placement as no failure, and its 503 says it was passed to no pod, for its caller to ask again", async () => {
+  const of = await pool();
+  const stand = await pods();
+  const settled: (string | null)[] = [];
+  let superseded = true;
+  const served = await front(of, stand.port, {
+    told: { make: () => Effect.suspend(() => Effect.fail(new BindStepFailed({ reason: "not made", superseded }))), settled: (failure) => Effect.sync(() => void settled.push(failure)) },
+  });
+  try {
+    const bind = async () => {
+      const answer = await fetch(`http://127.0.0.1:${served.port}/bind`, { method: "POST", headers: { authorization: caller("sessionfs:first") } });
+      return [answer.status, answer.headers.get("retry-after"), answer.headers.get(NOT_PASSED_HEADER), settled.length];
+    };
+    assert.deepEqual(await bind(), [503, "1", "true", 0]);
+    superseded = false;
+    assert.deepEqual(await bind(), [503, "1", null, 1]);
   } finally {
     await served.close();
     stand.close();
