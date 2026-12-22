@@ -590,8 +590,8 @@ const Harness = Schema.Struct({
 /** The bayma the host profile's folder instances run, as this release pins it. */
 export const HOST_BAYMA_IMAGE = {
   repository: "ghcr.io/eaucoin/bayma",
-  tag: "0.15.15",
-  digest: "sha256:12d6de6c8401a4f0627440dc904c1e2c7ad753000085d3468ffa8b5d64329674",
+  tag: "0.15.17",
+  digest: "sha256:4e04142abe38ddd0a706c7639ff3cd35ca206d7d64f7ec9b43d259b3bb3a9604",
 } as const;
 
 const Host = Schema.Struct({
