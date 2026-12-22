@@ -97,3 +97,12 @@ export const EVENTS_PATH = "/events";
  * one (./server.ts).
  */
 export const PINNED_HEADER = "x-alasio-binding";
+
+/**
+ * The header of a request the front asks of itself, beside its callers' (./early.ts), and what it
+ * says: `asked`, of a pod's server through this replica; `peer`, of what another replica knows of
+ * one alone, which its answer says too where it does. Its span says it is the front's own, and its
+ * pod is sent none of it.
+ */
+export const OWN_HEADER = "x-alasio-own";
+export const OWN = { asked: "true", peer: "peer" } as const;

@@ -11,8 +11,9 @@
  * beside the file at `path` of its workspace, shown as an image is; for a prompt `login`, after a
  * request of its model provider's Responses API, as Codex calls it, with the bearer its
  * provider's env_key names, beside what the provider answered (`login <status>`); for a prompt
- * `bayma exec MS SESSION`, its next lines code, after its first tool call, MS milliseconds into the turn, as the model's
- * thinking takes them: an exec of the code in the session SESSION of the thread's bayma, its request in a span of its own
+ * `bayma exec MS SESSION`, its next lines code, after its first tool call, MS milliseconds after it has
+ * initialized with the thread's bayma and listed its tools, which an agent's process that starts with its turn does before
+ * it asks its model anything, as the model's thinking takes them: an exec of the code in the session SESSION of the thread's bayma, its request in a span of its own
  * whose trace the sandbox gateway continues, beside how it went (`bayma exec: ok <its span's trace id> <its span's id> <its
  * milliseconds>`); for a prompt
  * `bayma later N`, at once, a command left running in the background, its terminal listed,
@@ -227,7 +228,7 @@ async function serve(args: readonly string[]): Promise<void> {
     }
   };
   /**
-   * The turn's first tool call, `thinkMs` into the turn, as the model's thinking takes it: an exec of `code` in the session
+   * The turn's first tool call, `thinkMs` after the thread's bayma has told its tools, as the thinking of a model asked once they are known takes it: an exec of `code` in the session
    * `sessionId` of the thread's bayma, its control taken and given back around it, as Codex's MCP client calls bayma. The
    * exec's request alone is sent in a span of its own, `bayma.exec`, a child of the turn's `parent`, its traceparent with
    * it, which the sandbox gateway's front continues, so the front's span of that request, under it, is told from the
@@ -236,7 +237,6 @@ async function serve(args: readonly string[]): Promise<void> {
   const execInBayma = async (threadId: string, sessionId: string, code: string, thinkMs: number, parent: Span): Promise<string> => {
     const bayma = baymaOf.get(threadId);
     if (!bayma) return "no bayma";
-    await new Promise((resolve) => setTimeout(resolve, thinkMs));
     /** The trace context the transport's next requests carry: the exec's alone. */
     const carrier: Record<string, string> = {};
     const transport = new StreamableHTTPClientTransport(new URL(bayma.url), {
@@ -256,6 +256,8 @@ async function serve(args: readonly string[]): Promise<void> {
     try {
       // The SDK declares its sessionId `string | undefined` where Transport has it optional.
       await client.connect(transport as Transport);
+      await client.listTools();
+      await new Promise((resolve) => setTimeout(resolve, thinkMs));
       await call("session.acquire_controller", { session_id: sessionId });
       controlling = true;
       span = tracer.startSpan("bayma.exec", { kind: SpanKind.CLIENT }, trace.setSpan(context.active(), parent));

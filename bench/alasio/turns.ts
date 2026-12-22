@@ -12,9 +12,11 @@
  * image on the node and what of it the node's page cache holds kept; T3: released, its image on the
  * node, the node's page cache dropped; T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
  * conversation, through the Telegram stand-in and alasio's webhook, as an operator says one. Its
- * turn starts as alasio starts one, binding the session first, and its harness, the stand-in for
- * Codex (test/e2e/codex-stand-in.ts), waits T_llm from its turn's start, as the model's thinking
- * takes it, then makes its first tool call, the fixture's first exec, in a span of its own.
+ * turn starts as alasio starts one, binding the session beside it, and its harness, the stand-in for
+ * Codex (test/e2e/codex-stand-in.ts), initializes with the session's bayma and asks for its tools, as
+ * an agent's process that starts with its turn does before it asks its model anything, waits T_llm
+ * from their answer, as the model's thinking takes it, then makes its first tool call, the fixture's
+ * first exec, in a span of its own.
  *
  * What a turn waited on its session is the gateway's hold of the session's requests on the turn's
  * path, but its bind and its hint, which alasio asks beside it (./spans.ts sessionWait), from the arrival at its front of the turn's first request for the
@@ -55,7 +57,7 @@ function tiersOf(said: string): readonly Tier[] {
   if (unknown.length > 0 || tiers[0] !== "T0") throw new Error(`BENCH_TIERS says ${said}: T0 first, then any of ${known.slice(1).join(", ")}`);
   return tiers as Tier[];
 }
-/** How long the harness's model takes to its first tool call, from its turn's start, T_llm: 3 s, the quickest twentieth of the box's turns' (BENCH_T_LLM_MS where the job says another). */
+/** How long the harness's model takes to its first tool call, from when it is asked, the session's tools known, T_llm: 3 s, the quickest twentieth of the box's turns' (BENCH_T_LLM_MS where the job says another). */
 const T_LLM_MS = Number(process.env["BENCH_T_LLM_MS"] ?? 3000);
 /** Whether alasio is installed promoting the chat's session as each of its messages comes (BENCH_PROMOTE, ../../test/e2e/harness.ts). */
 const PROMOTING = process.env["BENCH_PROMOTE"] === "true";

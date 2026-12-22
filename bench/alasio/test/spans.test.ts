@@ -119,7 +119,7 @@ function execRequest(startMs: number, endMs: number, forwardedMs: readonly numbe
 
 const EXEC = { traceId: "turn", spanId: "exec" };
 
-test("a turn's session wait is the gateway's hold of each of the session's requests on its path: those it answers whole, those it passes on until they are; bayma's answers, the harness's time between them, and the bind and the hint alasio asks beside the turn not of it", () => {
+test("a turn's session wait is the gateway's hold of each of the session's requests on its path: those it answers whole, those it passes on until they are; bayma's answers, the harness's time between them, and what is asked beside the turn, the bind, the hint, the front's own requests and an MCP client's stream, not of it", () => {
   const spans = [
     // Before the turn's message: not of it.
     ...request(1000, 1100, "POST", "/bind", [], 200),
@@ -129,7 +129,10 @@ test("a turn's session wait is the gateway's hold of each of the session's reque
     ...request(10_200, 10_230, "PUT", "/workspace/files", [], 204),
     // The MCP initialize, passed on 1 ms in, bayma answering for 20 ms more.
     ...request(10_400, 10_421, "POST", "/mcp", [10_401], 200),
-    // The stream an MCP client listens on, passed on as it opens.
+    // The tools it asks for next, answered by the front itself; and what the front asks of bayma to open the session it answered for.
+    ...request(10_430, 10_431, "POST", "/mcp", [], 200).map((each) => ({ ...each, attributes: { ...each.attributes, "alasio.front.early": "true" } })),
+    ...request(10_440, 10_449, "POST", "/mcp", [10_448], 200).map((each) => ({ ...each, attributes: { ...each.attributes, "alasio.front.own": "true" } })),
+    // The stream an MCP client listens on, passed on as it opens: nothing waits for it.
     ...request(10_450, 10_455, "GET", "/mcp", [10_451], 200),
     ...execRequest(13_500, 13_700, [13_502]),
     // After the exec's forward: not of it.
@@ -141,10 +144,10 @@ test("a turn's session wait is the gateway's hold of each of the session's reque
   assert.equal(waited.forwardedNs, 13_502_000_000n);
   // 30 + 1 + 1 + 2.
   assert.equal(waited.waitMs, 34);
-  // The requests whole: 30 + 2 + 30 + 21 + 5 + the exec's 2 to the window's end.
-  assert.equal(waited.pathMs, 90);
+  // The requests whole: 30 + 2 + 30 + 21 + 1 + 9 + 5 + the exec's 2 to the window's end.
+  assert.equal(waited.pathMs, 100);
   assert.deepEqual(waited.requests.map(({ path, heldMs, beside, refused, unforwarded }) => [path, heldMs, beside, refused, unforwarded]), [
-    ["/bind", 30, true, false, false], ["/hints/main/1001", 2, true, false, false], ["/workspace/files", 30, false, false, false], ["/mcp", 1, false, false, false], ["/mcp", 1, false, false, false], ["/mcp", 2, false, false, false],
+    ["/bind", 30, true, false, false], ["/hints/main/1001", 2, true, false, false], ["/workspace/files", 30, false, false, false], ["/mcp", 1, false, false, false], ["/mcp", 1, false, false, false], ["/mcp", 8, true, false, false], ["/mcp", 1, true, false, false], ["/mcp", 2, false, false, false],
   ]);
   // Its first request or its exec's forward not traced: not told.
   assert.equal(sessionWait(spans.filter(({ traceId }) => traceId !== "turn"), "key-1", EXEC, 9000), null);

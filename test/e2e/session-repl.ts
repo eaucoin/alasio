@@ -9,8 +9,9 @@
  * - `hold <volumeId> <path>`: a new Bun session holding `held until <path>` as `set` does,
  *   in an exec left running until there is a file at `path`; prints its id.
  * - `read <volumeId> <sessionId>`: takes the session over, as a client that reconnected
- *   does, and reads both back in an exec; prints what it held, and what bayma told the
- *   exec of how the session came back.
+ *   does, once it has asked for its tools, as an agent's process does as it starts, and reads
+ *   both back in an exec; prints what it held, what bayma told the exec of how the session came
+ *   back, and how long its start took.
  * - `fill <volumeId> <mebibytes> [random|compressible]`: a new Bun session holding that many
  *   bytes live, random or pages that compress (random by default), which no checkpoint of
  *   bayma's keeps; prints its id and their SHA-256.
@@ -54,11 +55,14 @@ export interface ReplSummed {
   readonly notice: string | null;
 }
 
-/** What `read` saw: the value the REPL holds live and in its checkpoint, null where it holds none, and bayma's notice to the exec, if any. */
+/** What `read` saw: the value the REPL holds live and in its checkpoint, null where it holds none, bayma's notice to the exec, if any, and how long its client's start took. */
 export interface ReplSeen {
   readonly live: string | null;
   readonly checkpointed: string | null;
   readonly notice: string | null;
+  /** From its client's first request to bayma's tools listed, and to its exec's answer. */
+  readonly startedMs: number;
+  readonly ranMs: number;
 }
 
 const [verb, volumeId, argument, last] = process.argv.slice(2);
@@ -103,6 +107,7 @@ const bayma = await Effect.runPromise(makeGatewayWorkspaces(sessionsGateway).end
 
 const client = new Client({ name: "alasio-e2e", version: "1.0.0" });
 // The transport is one; the SDK declares its sessionId `string | undefined` where Transport has it optional.
+const began = Date.now();
 await client.connect(new StreamableHTTPClientTransport(new URL(bayma.url), { requestInit: { headers: bayma.headers } }) as Transport);
 try {
   if (verb === "set") {
@@ -147,10 +152,13 @@ try {
     const summed: ReplSummed = { sha256: JSON.parse(stdout), notice };
     console.log(JSON.stringify(summed));
   } else {
+    await client.listTools();
+    const startedMs = Date.now() - began;
     await call(client, "session.acquire_controller", { session_id: argument });
     const { stdout, notice } = await exec(client, argument, "console.log(JSON.stringify({ live: globalThis.kept ?? null, checkpointed: $checkpoint?.kept ?? null }))");
+    const ranMs = Date.now() - began;
     await release(client, argument);
-    const seen: ReplSeen = { ...JSON.parse(stdout), notice };
+    const seen: ReplSeen = { ...JSON.parse(stdout), notice, startedMs, ranMs };
     console.log(JSON.stringify(seen));
   }
 } finally {

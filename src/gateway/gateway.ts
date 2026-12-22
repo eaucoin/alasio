@@ -42,6 +42,7 @@ import { makeLeader } from "../kube/leader.ts";
 import { makeNodeAgents } from "../sandbox/node-agents.ts";
 import { sandboxBaymaTelemetryEnv } from "../sandbox/telemetry.ts";
 import { withLogScope } from "../shared/log.ts";
+import { volumeIdOfKey } from "../sandbox/names.ts";
 import { makeEnvironments } from "./environments.ts";
 import { makeRefusalCount } from "./refusals.ts";
 import {
@@ -301,6 +302,8 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
       relay: harnesses.relay,
       // Each request passed to a session's pod, its bayma asked how it stands as the bound pods are next looked at.
       relayed: sessions.relayed,
+      // A session's bayma alone, whose turns start beside its restore: a folder instance's waits for its bind.
+      early: (key) => volumeIdOfKey(key) !== null,
       // Every replica's address but its own, which answers its own waiting.
       peers: () =>
         Effect.tryPromise(() => lookup(config.peers, { all: true })).pipe(

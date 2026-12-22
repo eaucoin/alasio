@@ -2418,6 +2418,17 @@ if (inShard("snapshots")) {
       await assertNoInternet(session);
     });
 
+    test("an agent's process that starts while its session is released is told of its bayma's tools at once, before the session is restored, which its first call waits for", async (t) => {
+      await untilReleased(session, Date.now());
+      const seen = await repl.read(session, sessionId);
+      t.diagnostic(`its bayma's tools came ${seen.startedMs} ms after it asked, its first exec's answer ${seen.ranMs} ms after`);
+      assert.match((await sessionPod(session)).metadata?.name ?? "", /^sandboxes-none-restore-/u);
+      assert.deepEqual([seen.live, seen.checkpointed], [`held by ${session}`, `held by ${session}`]);
+      assert.match(seen.notice ?? "", CAME_BACK_WHOLE);
+      // Its restore, a pod made for it, takes most of the wait for the exec's answer: the tools, none of it.
+      assert.ok(seen.startedMs < seen.ranMs / 2, `its start took ${seen.startedMs} ms of the ${seen.ranMs} ms to its exec's answer`);
+    });
+
     test("a session whose snapshot's image is corrupted comes back from bayma's checkpoints, as the gateway logs and bayma tells the next exec, which the alert on restores falling back says", async () => {
       const corrupt = await newSession("none");
       const { sessionId: kept } = await repl.set(corrupt, `checkpointed by ${corrupt}`);

@@ -59,7 +59,9 @@
  *   its token says it is bound; and 503 `{ "held": true }`, with no Retry-After, where its binds
  *   failed one after another, so it is bound again only as its caller asks. A request for one
  *   binding alone (PINNED_HEADER), whose key is bound to another by the time it would be passed,
- *   is passed to no pod and answered 409 `{ moved: { binding, namespace } }`, the binding now.
+ *   is passed to no pod and answered 409 `{ moved: { binding, namespace } }`, the binding now. Of
+ *   the keys `early` says, what an agent's process asks its MCP server as it starts is answered by
+ *   the front while the key is bound to no pod that serves (./early.ts).
  *
  * A token that is no caller's, has stopped, or is good for longer than MAX_CALLER_TOKEN_MS, is
  * answered 401; so is one that stops at no time, but where it is held to a binding of another
@@ -108,8 +110,9 @@ import { BearerToken } from "../shared/tokens.ts";
 import { type Attributes, requestTrace, spanEvent, type TraceCarrier, withAlasioSpan } from "../telemetry/index.ts";
 import { type BindOptions, Binder, BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
 import { type BindingLease, boundIn, counts, frozen, touchLease } from "./bindings.ts";
+import { makeEarly, MCP_PATH, type McpRequest } from "./early.ts";
 import type { Freezes } from "./freezes.ts";
-import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, PINNED_HEADER, type Pool, RELEASE_HOLD_MS, STOP_GRACE_SECONDS } from "./names.ts";
+import { EVENTS_PATH, GATEWAY_READINESS, NO_BIND_HEADER, NOT_PASSED_HEADER, OWN, OWN_HEADER, PINNED_HEADER, type Pool, RELEASE_HOLD_MS, STOP_GRACE_SECONDS } from "./names.ts";
 import { eventStream, type Proxied, proxy, type Route } from "./proxy.ts";
 import type { Upstreams } from "./upstreams.ts";
 import type { Held } from "./live.ts";
@@ -321,6 +324,8 @@ export interface BinderServerOptions {
    * answered; none where nothing is promoted, which is answered 404.
    */
   readonly promote?: (authorization: string | undefined, body: Uint8Array) => Effect.Effect<Answer>;
+  /** Whether `key`'s MCP server is answered for as an agent's process starts, while the key is bound to no pod that serves (./early.ts): none where none is given. */
+  readonly early?: (key: string) => boolean;
   /** How it stops, as the module says: STOP_CALLS_MS and STOP_LINGER_MS but for tests. */
   readonly stopping?: { readonly callsMs: number; readonly lingerMs: number };
   /** What the spans of a key's requests say of it beside its key, as the workspace it names: none unless given. */
@@ -369,7 +374,7 @@ const Flights = Schema.Struct({ flights: Schema.Number });
 const decodeFlights = Schema.decodeUnknownOption(Flights);
 
 /** Serves the front on `port` until the scope closes, as the module says. */
-export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, boundOf, freezes, upstreams, grants, relay, relayed = () => Effect.void, promote, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
+export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0", callerKey, bindingKey, podPort, poolOf, peers = () => Effect.succeed([]), operate, routeHeld, boundOf, freezes, upstreams, grants, relay, relayed = () => Effect.void, promote, early: answersEarly = () => false, stopping: stopTimings = { callsMs: STOP_CALLS_MS, lingerMs: STOP_LINGER_MS }, attributesOf = () => ({}) }: BinderServerOptions): Effect.fn.Return<BinderServer, never, Binder | KubeClient | Scope.Scope> {
   const binder = yield* Binder;
   const kube = yield* KubeClient;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -386,6 +391,9 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
   // The binds' stamps written in the background, by slot, which a release of the key waits for first, so the stamp moves no Lease
   // the release is marking.
   const stamps = new Map<string, Fiber.Fiber<void>>();
+  // What answers an agent's process that starts before its key's pod serves, asking the servers through this front.
+  let listening = 0;
+  const early = makeEarly({ origin: () => `http://127.0.0.1:${listening}`, peers: () => runPromise(peers()), warn: (message) => void runPromise(Effect.logWarning(message).pipe(withLogScope("binder"))) });
   /** What the spans of `key`'s requests say of it. */
   const keyAttributes = (key: string): Attributes => ({ "alasio.sandbox.key": key, ...attributesOf(key) });
   /** The key of `key`, as `pool` binds it, in what the front keeps: a namespace has no slash. */
@@ -457,6 +465,15 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         // be, to pass again, as one to a pod being deleted or a binding being released they had yet to say never reaches it.
         return { route, known: bound.watched === true };
       }).pipe(withAlasioSpan("alasio.front.route", { attributes: keyAttributes(key) }));
+    });
+
+  /** Whether `key` is bound in `pool` to a pod this front knows to serve it now: by a route neither gone nor frozen, as its watch says. */
+  const serves = (pool: Pool, key: string): Effect.Effect<boolean> =>
+    Effect.gen(function*() {
+      const known = routes.get(slot(pool, key));
+      if (known === undefined) return false;
+      const holding = routeHeld ? yield* routeHeld(key, known.binding, pool.namespace) : "held";
+      return holding !== "gone" && holding !== "frozen" && freezes?.stateOf(pool, key) !== "frozen";
     });
 
   /** The pool's counts, its waiting summed over every replica's. */
@@ -663,6 +680,28 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           // A bind's own asker asks it again as it sees fit; another request, passed to no pod, is said so, for its caller to pass it again.
           return answer(outgoing, 503, { error: `${key} could not be bound now`, reason: failure.message }, { "retry-after": String(RETRY_AFTER_S), ...(url === BIND_PATH ? {} : { [NOT_PASSED_HEADER]: "true" }) });
         });
+      const own = incoming.headers[OWN_HEADER];
+      const asPeer = own === OWN.peer;
+      delete incoming.headers[OWN_HEADER];
+      if (own !== undefined) yield* Effect.annotateCurrentSpan({ "alasio.front.own": true });
+      /** What an agent's process asks its MCP server as it starts, or in a session answered for since, its body read. */
+      let starting: McpRequest | undefined;
+      if ((own === undefined || asPeer) && !unbound && pinned === undefined && path === MCP_PATH && answersEarly(key) && early.concerns(incoming.method ?? "GET", incoming.headers) && replayable(incoming, REPLAYED_BYTES)) {
+        const placed = yield* poolOf(key, options).pipe(Effect.result);
+        if (placed._tag === "Failure") return yield* refused(placed.failure);
+        const { pool } = placed.success;
+        const body = (yield* Effect.promise(() => bodyOf(incoming, REPLAYED_BYTES))) ?? new Uint8Array();
+        const request = { slot: slot(pool, key), method: incoming.method ?? "GET", headers: incoming.headers, body, peers: asPeer };
+        starting = request;
+        const serving = yield* serves(pool, key);
+        const given = yield* Effect.promise(() => early.answered(request, serving));
+        if (given !== null) {
+          yield* Effect.annotateCurrentSpan({ "alasio.front.early": true });
+          return void outgoing.writeHead(given.status, { ...given.headers, ...(asPeer ? { [OWN_HEADER]: OWN.peer } : {}) }).end(given.body);
+        }
+      }
+      // A peer asks for what this replica knows alone: nothing.
+      if (asPeer) return void outgoing.writeHead(204).end();
       const routed = yield* routeOf(key, options, { unbound, anew: unbound || (incoming.method === "POST" && url === BIND_PATH) }).pipe(Effect.result);
       if (routed._tag === "Failure") return yield* refused(routed.failure);
       if (!routed.success) {
@@ -680,7 +719,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       // On a route it knew of, which may be of a binding released since, as its watch has yet to
       // say, or on a connection kept to its pod, which its server may have let go of, a request whose body it may read whole
       // is read first, to pass it again.
-      const body = (known || upstreams) && replayable(incoming, REPLAYED_BYTES) ? (yield* Effect.promise(() => bodyOf(incoming, REPLAYED_BYTES))) ?? undefined : undefined;
+      const body = starting?.body ?? ((known || upstreams) && replayable(incoming, REPLAYED_BYTES) ? (yield* Effect.promise(() => bodyOf(incoming, REPLAYED_BYTES))) ?? undefined : undefined);
       /** The agent a request to `to` goes by: its pod's, where connections are kept and its body was read whole; a connection of its own otherwise. */
       const agentTo = (to: Routed) => (!upstreams ? undefined : body === undefined ? false : upstreams.agentOf(to.pool.namespace, to.pod));
       /**
@@ -786,7 +825,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
           proxied = passedAgain;
         }
       }
-      if (proxied.reached) return;
+      if (proxied.reached) return void (starting && proxied.status === 200 && early.learn(starting));
       routes.delete(slot(route.pool, key));
       yield* Effect.logWarning(`the pod of ${key} was not reached: ${proxied.error}`);
       // Asked again only where the pod had nothing of it: one whose connection was made may have run it.
@@ -856,9 +895,10 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         yield* Deferred.await(closed);
       }).pipe(withLogScope("binder")),
   );
+  // Listening on a TCP port, its address is an internet one.
+  listening = (server.address() as AddressInfo).port;
   return {
-    // Listening on a TCP port, its address is an internet one.
-    port: (server.address() as AddressInfo).port,
+    port: listening,
     inFlight: (pool, key) => flights.get(slot(pool, key)) ?? 0,
   };
 });

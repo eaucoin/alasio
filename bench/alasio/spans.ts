@@ -7,6 +7,7 @@
  * requests for. The reading is pure, for
  * ./test/spans.test.ts.
  */
+import { MCP_PATH } from "../../src/binder/early.ts";
 import { answeredByFront } from "../../src/binder/server.ts";
 import { lakeQuery } from "../../test/e2e/harness.ts";
 
@@ -260,7 +261,9 @@ export interface SessionRequest {
  * T_llm among it, and what bayma takes to answer, the same whatever the session's tier, are not of it.
  * Nor is a bind or a hint alasio asks beside the turn (`beside`), which goes on without waiting for either
  * (../../src/harness/pooled-host.ts): they are said, and what they hold up shows in what the turn asks after. The turn's
- * whole wait (turnWait) would show a turn that waited for one.
+ * whole wait (turnWait) would show a turn that waited for one. Nor is what the front asks of the session itself, as to open
+ * an MCP session it answered for (../../src/binder/early.ts), or the stream an MCP client listens on, which nothing of the
+ * turn waits for.
  *
  * Besides, `pathMs`: the union of the requests' whole spans, bayma's answers in them, which says
  * what a session's tier changes after the front has handed a request on. Null where the turn's first
@@ -295,11 +298,11 @@ export function sessionWait(spans: readonly Span[], key: string, exec: { readonl
     const status = statusOf(span);
     const refused = status !== null && status >= 400;
     const forwards = span.events.filter(({ name }) => name === "alasio.front.forwarded").map(({ atNs }) => atNs);
-    const unforwarded = forwards.length === 0 && !answeredByFront(path);
+    const unforwarded = forwards.length === 0 && !answeredByFront(path) && span.attributes["alasio.front.early"] !== "true";
     // Asked again: the same request of the session's, after this one's answer.
     const again = refused ? onPath.find((each) => each.startNs >= span.endNs && each.attributes["url.path"] === path && each.attributes["http.request.method"] === method) : undefined;
     const until = refused ? (again?.startNs ?? forwardedNs) : forwards.length === 0 ? span.endNs : forwards.reduce((latest, at) => (at > latest ? at : latest));
-    const beside = BESIDE.test(path);
+    const beside = BESIDE.test(path) || span.attributes["alasio.front.own"] === "true" || (method === "GET" && path === MCP_PATH);
     if (!beside) held.push([span.startNs, clip(until)]);
     whole.push([span.startNs, clip(span.endNs)]);
     return { method, path, atMs: ms(span.startNs - firstNs), heldMs: ms(clip(until) - span.startNs), status, beside, refused, unforwarded };
