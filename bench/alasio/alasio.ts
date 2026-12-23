@@ -19,7 +19,7 @@ import type { Manifest } from "../../src/node-agent/agent.ts";
 import { LAYERS_DIR } from "../../src/node-agent/cache.ts";
 import { gvisorDirectory, NODE_AGENT_PORT, NODE_AGENT_TOKEN_VARIABLE, RUNSC_ROOT, SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
-import { bindSession, boundPodOf, gatewayCall, kube, mainToken, nodeAgents, onNode, ref, SESSIONS } from "../../test/e2e/harness.ts";
+import { bindSession, boundPodOf, gatewayCall, kube, mainToken, nodeAgents, onNode, recordSession, ref, SESSIONS } from "../../test/e2e/harness.ts";
 import { dropPageCache, inAgentNetwork } from "./node.ts";
 import { BENCH_DIR, HOST, readCommon } from "./settings.ts";
 
@@ -148,6 +148,8 @@ export async function liveCheckpoint(node: string, request: CheckpointRequest): 
  */
 export async function newSession(fixture: string, sizeMib: number, runId: string): Promise<{ readonly workspace: string; readonly sessionId: string; readonly setup: Record<string, unknown> }> {
   const workspace = `fs-${randomBytes(6).toString("hex")}`;
+  // A session of the internet, which a C# one needs to start, where BENCH_INTERNET asks; of none otherwise.
+  if (process.env["BENCH_INTERNET"] === "full") recordSession(workspace, "full");
   const created = await gatewayCall(await mainToken(workspace), "POST", "/workspace");
   if (created.status !== 204) throw new Error(`the gateway made no workspace: ${created.status} ${created.said}`);
   await bindSession(workspace);
