@@ -251,6 +251,7 @@ async function prepareRootfs(): Promise<void> {
   mkdirSync(ROOTFS, { recursive: true });
   await run("bash", ["-c", `docker export ${container} | tar -x -C ${ROOTFS}`]);
   await run("docker", ["rm", container]);
+  await run(join(here, "../common/internet.sh"), ["10.88.0.0/30", ROOTFS]);
 }
 
 /** The bundle of an instance whose /attach is `attach`, in `dir`: the runner systems' spec, its cgroup named. */

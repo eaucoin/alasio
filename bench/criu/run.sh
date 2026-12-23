@@ -47,6 +47,8 @@ sudo ip link set criu-bench0 up
 sudo ip -n criu-bench address add 10.89.0.2/30 dev eth0
 sudo ip -n criu-bench link set eth0 up
 sudo ip -n criu-bench link set lo up
+sudo ip -n criu-bench route add default via 10.89.0.1
+sudo --preserve-env=BENCH_CASES "$here/../common/internet.sh" 10.89.0.0/30 "$work/rootfs"
 
 case "${BENCH_VARIANT:-all}" in
 all) knobs=() ;;
