@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A single store on the runner, beside alasio's, which the store's measures compare alasio's with
-# (bench/alasio/store.ts): SeaweedFS 4.48, the release alasio 10.0.0
+# (bench/alasio/store.ts): SeaweedFS 4.54, the release alasio 10.0.36
 # bundles, as one `weed server` with its S3 gateway on :8333, its data in $1, one bucket
 # `snapshots`, its masters' settings alasio's (a volume of 1 GiB, compacted once a tenth of it is
 # deleted; a harness that deletes a run's objects may ask a vacuum between runs, untimed:
@@ -15,7 +15,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 data=$1
 profile=$2
-SEAWEEDFS=chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+SEAWEEDFS=chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
 TOXIPROXY=ghcr.io/shopify/toxiproxy:2.13.0
 
 mkdir -p "$data/seaweedfs"

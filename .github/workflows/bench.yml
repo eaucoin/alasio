@@ -9,6 +9,10 @@ run-name: ${{ inputs.label || 'bench' }}
 on:
   workflow_dispatch:
     inputs:
+      systems:
+        description: "Systems, of alasio gvisor firecracker criu; the last three run their own variants (all, or what their run.sh names)"
+        type: string
+        default: "alasio"
       profiles:
         description: "Store profiles, of local s3-standard s3-express"
         type: string
@@ -73,21 +77,27 @@ jobs:
         env:
           PROFILES: ${{ inputs.profiles }}
           VARIANTS: ${{ inputs.variants }}
+          SYSTEMS: ${{ inputs.systems }}
         run: |
           words() { jq --raw-input --compact-output '[splits("[\\s,]+") | select(. != "")]' <<<"$1"; }
           matrix=$(jq --null-input --compact-output \
-            --argjson profiles "$(words "$PROFILES")" --argjson variants "$(words "$VARIANTS")" \
+            --argjson profiles "$(words "$PROFILES")" --argjson variants "$(words "$VARIANTS")" --argjson systems "$(words "$SYSTEMS")" \
             --argjson known "$(jq --compact-output 'keys' bench/common/store/profiles.json)" '
-            [$variants[] | select(test("^(as-shipped|kept-cache|whole|restored|trace|cold-save|turn-replay|mixed-(release|saves|fill|all)|chain-[1-9][0-9]*)$") | not)] as $unknown
-            | if ($profiles - $known) != [] then "::error::no profile \($profiles - $known | join(", "))\n" | halt_error(1)
+            {gvisor: ["all", "defaults"], firecracker: ["all", "extras", "chunk-16mib"], criu: ["all", "patched", "phaul", "splice", "chain", "eager"]} as $others
+            | [$variants[] | select(test("^(as-shipped|kept-cache|whole|restored|trace|cold-save|turn-replay|mixed-(release|saves|fill|all)|chain-[1-9][0-9]*)$") | not) | select(. as $v | [$others[][]] | index($v) | not)] as $unknown
+            | if ($systems - ["alasio"] - ($others | keys)) != [] then "::error::no system \($systems | join(", "))\n" | halt_error(1)
+              elif ($profiles - $known) != [] then "::error::no profile \($profiles - $known | join(", "))\n" | halt_error(1)
               elif $unknown != [] then "::error::no variant \($unknown | join(", "))\n" | halt_error(1)
               elif $profiles == [] or $variants == [] then "::error::no profile or no variant asked\n" | halt_error(1)
-              else {include: [$profiles[] as $profile | $variants[] as $variant | {profile: $profile, variant: $variant}]} end')
+              else {include: [$systems[] as $system | $profiles[] as $profile
+                | $variants[] as $variant
+                | select(if $system == "alasio" then ([$others[][]] | index($variant) | not) else ($others[$system] | index($variant)) != null end)
+                | {system: $system, profile: $profile, variant: $variant}]} end')
           echo "matrix=$matrix" | tee --append "$GITHUB_OUTPUT"
 
   images:
     needs: matrix
-    if: inputs.images == ''
+    if: inputs.images == '' && contains(inputs.systems, 'alasio')
     uses: ./.github/workflows/images.yml
     permissions:
       contents: read
@@ -101,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
-    name: bench (${{ matrix.profile }}, ${{ matrix.variant }})
+    name: bench (${{ matrix.system }}, ${{ matrix.profile }}, ${{ matrix.variant }})
     env:
       # Beside the checkout, on the runner's disk.
       BENCH_DIR: /home/runner/bench-work
@@ -140,6 +150,13 @@ jobs:
           node-version: 24.14.0
           cache: npm
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: KVM, for Firecracker
+        if: matrix.system == 'firecracker'
+        run: |
+          test -c /dev/kvm || { echo "::error::this runner has no /dev/kvm"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - name: The benchmark's own pieces, built and tested
         run: |
           npm ci
@@ -157,7 +174,19 @@ jobs:
             [[ $setting =~ ^BENCH_[A-Z0-9_]+=[A-Za-z0-9_./:,-]*$ ]] || { echo "::error::$setting is no BENCH_NAME=value"; exit 1; }
             echo "$setting" | tee --append "$GITHUB_ENV"
           done
+      - name: The store, and how it answers through its profile
+        if: matrix.system != 'alasio'
+        run: |
+          bench/common/store/up.sh "$BENCH_DIR/store" "$BENCH_PROFILE"
+          set -a
+          . "$BENCH_DIR/store/store.env"
+          set +a
+          node bench/common/dist/probe.mjs | tee "$BENCH_DIR/store.json"
+      - name: Run the benchmark of ${{ matrix.system }}
+        if: matrix.system != 'alasio'
+        run: bench/${{ matrix.system }}/run.sh host "$BENCH_PROFILE"
       - name: Run the benchmark
+        if: matrix.system == 'alasio'
         run: bench/alasio/run.sh
         env:
           ALASIO_E2E_REGISTRY: ${{ inputs.images || needs.images.outputs.registry }}
@@ -177,11 +206,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: results-${{ matrix.profile }}-${{ matrix.variant }}
+          name: results-${{ matrix.system }}-${{ matrix.profile }}-${{ matrix.variant }}
           path: |
             ${{ env.BENCH_DIR }}/results.jsonl
             ${{ env.BENCH_DIR }}/spans.jsonl
             ${{ env.BENCH_DIR }}/host.json
+            ${{ env.BENCH_DIR }}/store.json
             ${{ env.BENCH_DIR }}/logs/
           if-no-files-found: warn
 
