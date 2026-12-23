@@ -351,7 +351,7 @@ const saysLoopbackKept = (notice: string | null): boolean => notice !== null && 
  * The restore probe: from `t0` (the restore asked; now, where not given), connects, takes the
  * session over, runs the first exec, then the verify exec, and says what they found.
  */
-export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixture, runId: string, t0 = now()) {
+export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixture, runId: string, t0 = now(), unchecked = false) {
   const t0Wall = Date.now();
   return controlling(endpoint, sessionId, async (bayma) => {
     const connected = now();
@@ -359,7 +359,8 @@ export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixt
     const firstEnd = now();
     const { value: verified } = await bayma.bench<Verified>(sessionId, call(fixture, "verify"));
     const verifyEnd = now();
-    const runtimes = fixture === "runtimes" ? await checkRuntimes(bayma, sessionId) : undefined;
+    // A check moves what it reads, a file's offset and a counter, so it holds once: of a session to be saved after, none.
+    const runtimes = fixture === "runtimes" && !unchecked ? await checkRuntimes(bayma, sessionId) : undefined;
     const marker = verified.marker === markerOf(runId, fixture) && first["marker"] === verified.marker;
     const socket = verified.socket;
     // The connection is to a server in the instance, over its loopback, which a whole-instance restore brings back
@@ -454,6 +455,7 @@ async function main(argv: readonly string[]): Promise<unknown> {
       "t0-ns": { type: "string" },
       method: { type: "string" },
       runtime: { type: "string" },
+      unchecked: { type: "boolean" },
       sides: { type: "string" },
     },
   });
@@ -484,7 +486,7 @@ async function main(argv: readonly string[]): Promise<unknown> {
   if (command === "gaps") return gaps(endpoint, sessionId, fixtureOf(values.fixture));
   if (command === "first") return first(endpoint, sessionId, fixtureOf(values.fixture));
   if (command === "probe") {
-    return probe(endpoint, sessionId, fixtureOf(values.fixture), required(values["run-id"], "run-id"), values["t0-ns"] ? BigInt(values["t0-ns"]) : now());
+    return probe(endpoint, sessionId, fixtureOf(values.fixture), required(values["run-id"], "run-id"), values["t0-ns"] ? BigInt(values["t0-ns"]) : now(), values.unchecked);
   }
   if (command === "close") return close(endpoint, sessionId);
   throw new Error(`no command ${command}: setup, setup-runtime, warm-dotnet, mark, gaps, first, probe, close, code or now`);
