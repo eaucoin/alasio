@@ -153,6 +153,14 @@ export async function newSession(fixture: string, sizeMib: number, runId: string
   const created = await gatewayCall(await mainToken(workspace), "POST", "/workspace");
   if (created.status !== 204) throw new Error(`the gateway made no workspace: ${created.status} ${created.said}`);
   await bindSession(workspace);
+  if (fixture === "runtimes") {
+    const tries: Record<string, unknown>[] = [];
+    while (tries.at(-1)?.["started"] !== true) {
+      if (tries.length === 12) throw new Error(`no C# session started in ${tries.length} tries: ${JSON.stringify(tries)}`);
+      tries.push(await driver(workspace, "warm-dotnet", "--workspace", "/workspace"));
+    }
+    console.error(`# C# started: ${JSON.stringify(tries)}`);
+  }
   const setup = await driver<{ readonly session_id: string }>(workspace, "setup", "--fixture", fixture, "--size-mib", String(sizeMib), "--run-id", runId, "--rate-mib-s", String(HOST.copy_mib_s), "--workspace", "/workspace");
   return { workspace, sessionId: setup.session_id, setup };
 }
