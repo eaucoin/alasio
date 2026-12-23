@@ -20,6 +20,7 @@ import { LAYERS_DIR } from "../../src/node-agent/cache.ts";
 import { gvisorDirectory, NODE_AGENT_PORT, NODE_AGENT_TOKEN_VARIABLE, RUNSC_ROOT, SNAPSHOT_CACHE_DIR } from "../../src/node-agent/names.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import { bindSession, boundPodOf, gatewayCall, kube, mainToken, nodeAgents, onNode, recordSession, ref, SESSIONS } from "../../test/e2e/harness.ts";
+import { RUNTIMES } from "../common/driver/runtimes.ts";
 import { dropPageCache, inAgentNetwork } from "./node.ts";
 import { BENCH_DIR, HOST, readCommon } from "./settings.ts";
 
@@ -153,15 +154,22 @@ export async function newSession(fixture: string, sizeMib: number, runId: string
   const created = await gatewayCall(await mainToken(workspace), "POST", "/workspace");
   if (created.status !== 204) throw new Error(`the gateway made no workspace: ${created.status} ${created.said}`);
   await bindSession(workspace);
+  const sides: Record<string, string> = {};
   if (fixture === "runtimes") {
     const tries: Record<string, unknown>[] = [];
     while (tries.at(-1)?.["started"] !== true) {
-      if (tries.length === 12) throw new Error(`no C# session started in ${tries.length} tries: ${JSON.stringify(tries)}`);
+      if (tries.length === 25) throw new Error(`no C# session started in ${tries.length} tries: ${JSON.stringify(tries)}`);
       tries.push(await driver(workspace, "warm-dotnet", "--workspace", "/workspace"));
     }
     console.error(`# C# started: ${JSON.stringify(tries)}`);
+    // Each runtime set up under a token of its own, as all eight take longer than one is good for.
+    for (const { runtime } of RUNTIMES) {
+      const at = performance.now();
+      sides[runtime] = (await driver<{ readonly session_id: string }>(workspace, "setup-runtime", "--runtime", runtime, "--workspace", "/workspace")).session_id;
+      console.error(`# ${runtime} set up in ${Math.round(performance.now() - at)} ms`);
+    }
   }
-  const setup = await driver<{ readonly session_id: string }>(workspace, "setup", "--fixture", fixture, "--size-mib", String(sizeMib), "--run-id", runId, "--rate-mib-s", String(HOST.copy_mib_s), "--workspace", "/workspace");
+  const setup = await driver<{ readonly session_id: string }>(workspace, "setup", "--fixture", fixture, "--size-mib", String(sizeMib), "--run-id", runId, "--rate-mib-s", String(HOST.copy_mib_s), "--workspace", "/workspace", ...(fixture === "runtimes" ? ["--sides", JSON.stringify(sides)] : []));
   return { workspace, sessionId: setup.session_id, setup };
 }
 
