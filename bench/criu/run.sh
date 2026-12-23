@@ -56,6 +56,8 @@ phaul) knobs=(--rounds phaul --variant-suffix phaul) ;;
 splice) knobs=(--pre-dump-mode splice --variant-suffix splice) ;;
 chain) knobs=(--stop chain --variants lazy --variant-suffix chain) ;;
 patched) knobs=(--lazy-pages-criu /usr/local/sbin/criu-patched --variants lazy --variant-suffix patched) ;;
+# No pre-dump: CRIU 4.3.1 dumps no memfd .NET maps twice on top of a pre-dump, which has no image of it.
+whole) knobs=(--rounds none --variant-suffix whole) ;;
 eager) knobs=(--variants eager) ;;
 *) echo "criu has no variant $BENCH_VARIANT" >&2; exit 1 ;;
 esac

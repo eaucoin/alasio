@@ -230,7 +230,11 @@ example : k_bump 2 = 3 := k_bumped
       "var k_stdin, _ = k_child.StdinPipe()",
       "var k_stdout, _ = k_child.StdoutPipe()",
       "k_child.Start()",
-      'var k_listener, _ = net.Listen("tcp", "127.0.0.1:0")',
+      // Plain TCP, where Go's own listeners are of MPTCP, which CRIU cannot dump and advises to turn off.
+      "import \"context\"",
+      "var k_plain net.ListenConfig",
+      "k_plain.SetMultipathTCP(false)",
+      'var k_listener, _ = k_plain.Listen(context.Background(), "tcp", "127.0.0.1:0")',
       'var k_client, _ = net.Dial("tcp", k_listener.Addr().String())',
       "var k_server, _ = k_listener.Accept()",
     ],
