@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/eaucoin/alasio/tree/main/bench/common/schema/result.schema.json",
-  "title": "One run's phase of alasio's memory-snapshot benchmark (bench/alasio/bench.test.ts)",
+  "title": "One run's phase of the memory-snapshot benchmark",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "system", "variant", "target", "fixture", "size_mib", "profile", "emulated", "run", "phase", "tier", "ok", "failure", "metrics", "correctness", "host", "store", "versions", "ci", "at", "details"],
@@ -12,7 +12,7 @@
   },
   "properties": {
     "schema": { "const": 3 },
-    "system": { "const": "alasio" },
+    "system": { "enum": ["alasio", "gvisor", "firecracker", "criu"] },
     "variant": { "type": "string", "pattern": "^[a-z0-9-]+$" },
     "target": { "const": "host" },
     "fixture": { "enum": ["idle", "poller", "fan-out", "saturating", "saturating-4", "repl-bun", "repl-bun-checkpointed", "repl-python", "repl-python-checkpointed"] },
