@@ -739,7 +739,8 @@ async function cleanRun(p: Paths): Promise<void> {
   rmSync(p.dir, { recursive: true, force: true });
   await s3(["delete", p.prefix]);
   const vacuumed = await fetch("http://127.0.0.1:9333/vol/vacuum?garbageThreshold=0.01");
-  if (!vacuumed.ok) throw new Error(`the store's vacuum answered ${vacuumed.status}: ${await vacuumed.text()}`);
+  // 409: the store's own vacuum is running, which frees the same space.
+  if (!vacuumed.ok && vacuumed.status !== 409) throw new Error(`the store's vacuum answered ${vacuumed.status}: ${await vacuumed.text()}`);
 }
 
 /**
