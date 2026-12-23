@@ -247,6 +247,33 @@ async function started(bayma: Bayma, runtime: string, workspace: string): Promis
   }
 }
 
+/**
+ * One start of a C# session, closed again, which fetches the packages its next start then has, and how long the package
+ * server took to answer the session's own Bun before it: a try of its own, for an endpoint whose token is good for minutes.
+ */
+export async function warmDotnet(endpoint: Endpoint, workspace: string): Promise<Record<string, unknown>> {
+  const bayma = await Bayma.connect(endpoint);
+  try {
+    const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime: "bun", title: "reach", cwd: workspace });
+    const { value: reach } = await bayma.bench<Record<string, unknown>>(
+      session.session_id,
+      `{ const at = performance.now(); const status = await fetch("https://api.nuget.org/v3/index.json", { signal: AbortSignal.timeout(15000) }).then((answer) => answer.status, (error) => String(error)); console.log("BENCH:" + JSON.stringify({ status, ms: performance.now() - at })); }`,
+    );
+    await bayma.call("session.close", { session_id: session.session_id });
+    const at = now();
+    try {
+      const { session: dotnet } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime: "dotnet-script", title: "warm", cwd: workspace });
+      const took = ms(at, now());
+      await bayma.call("session.close", { session_id: dotnet.session_id });
+      return { started: true, ms: took, reach };
+    } catch (error) {
+      return { started: false, ms: ms(at, now()), reach, failure: String(error instanceof Error ? error.message : error) };
+    }
+  } finally {
+    await bayma.close();
+  }
+}
+
 /** A session per runtime beside the fixture's own, each holding every kind of live state it can (./runtimes.ts), their ids kept in the fixture's session. */
 async function setupRuntimes(bayma: Bayma, sessionId: string, workspace: string): Promise<Record<string, string>> {
   const sides: Record<string, string> = {};
@@ -432,6 +459,7 @@ async function main(argv: readonly string[]): Promise<unknown> {
       workspace: values.workspace ?? "/workspace",
     });
   }
+  if (command === "warm-dotnet") return warmDotnet(endpoint, values.workspace ?? "/workspace");
   const sessionId = required(values.session, "session");
   if (command === "mark") return mark(endpoint, sessionId, fixtureOf(values.fixture));
   if (command === "gaps") return gaps(endpoint, sessionId, fixtureOf(values.fixture));
@@ -440,7 +468,7 @@ async function main(argv: readonly string[]): Promise<unknown> {
     return probe(endpoint, sessionId, fixtureOf(values.fixture), required(values["run-id"], "run-id"), values["t0-ns"] ? BigInt(values["t0-ns"]) : now());
   }
   if (command === "close") return close(endpoint, sessionId);
-  throw new Error(`no command ${command}: setup, mark, gaps, first, probe, close, code or now`);
+  throw new Error(`no command ${command}: setup, warm-dotnet, mark, gaps, first, probe, close, code or now`);
 }
 
 // Run as a program, not imported, nor bundled into another's (../driver/build.ts).
