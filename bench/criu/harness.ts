@@ -11,7 +11,7 @@
  *
  *   node harness.ts --profile P --work DIR --host host.json --store store.json --dist DIR
  *     --out results.jsonl [--target host] [--runs 5] [--cases 'idle/16 poller/200 ...']
- *     [--rounds converge|phaul] [--pre-dump-mode read|splice] [--stop full|chain]
+ *     [--rounds converge|phaul|none] [--pre-dump-mode read|splice] [--stop full|chain]
  *     [--variants 'lazy eager'] [--lazy-pages-criu criu] [--variant-suffix S]
  *
  * --dist is common's bundles (driver.mjs, s3.mjs); --cases, `<fixture>/<MiB>` words, all of
@@ -52,7 +52,7 @@ const MAX_ROUNDS = 8;
 const MIN_ROUND_PAGES = 64;
 const MAX_GROW_PERCENT = 10;
 const MIN_SHRINK_PERCENT = 10;
-type Rounds = "converge" | "phaul";
+type Rounds = "converge" | "phaul" | "none";
 
 const PAGE = 4096;
 /**
@@ -101,7 +101,7 @@ const host = JSON.parse(readFileSync(required("host"), "utf8")) as { readonly co
 const storeProbe = JSON.parse(readFileSync(required("store"), "utf8")) as Record<string, unknown>;
 const profiles = JSON.parse(readFileSync(join(here, "../common/store/profiles.json"), "utf8")) as Record<string, { readonly emulated: boolean }>;
 const rounds = required("rounds") as Rounds;
-if (rounds !== "converge" && rounds !== "phaul") throw new Error("--rounds is converge or phaul");
+if (rounds !== "converge" && rounds !== "phaul" && rounds !== "none") throw new Error("--rounds is converge, phaul or none");
 const preDumpMode = required("pre-dump-mode");
 if (preDumpMode !== "read" && preDumpMode !== "splice") throw new Error("--pre-dump-mode is read or splice");
 /** The stopping save: `full`, a dump whole; `chain`, pre-dump rounds and a dump on the live save's image (README.md). */
@@ -572,7 +572,7 @@ async function save(run: Run, instance: Instance, kind: "live" | "stop", base: r
     });
   };
   let parent = base?.at(-1) ?? null;
-  if (base) {
+  if (base && rounds !== "none") {
     do {
       const round = checkpoint(run, instance, `${kind}-pre${done.length + 1}`, parent, "pre-dump");
       done.push(round);
