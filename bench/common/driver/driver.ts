@@ -236,11 +236,22 @@ export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateM
   }
 }
 
+/** A runtime's session; one whose files the runner's disk is still reading for the first time may pass bayma's 20 s to start, and is asked again. */
+async function started(bayma: Bayma, runtime: string, workspace: string): Promise<{ session: { session_id: string } }> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await bayma.call("session.create", { runtime, title: `kinds ${runtime}`, cwd: workspace });
+    } catch (error) {
+      if (tries === 4) throw new Error(`${runtime} did not start in ${tries} tries: ${String(error instanceof Error ? error.message : error)}`);
+    }
+  }
+}
+
 /** A session per runtime beside the fixture's own, each holding every kind of live state it can (./runtimes.ts), their ids kept in the fixture's session. */
 async function setupRuntimes(bayma: Bayma, sessionId: string, workspace: string): Promise<Record<string, string>> {
   const sides: Record<string, string> = {};
   for (const { runtime, define, check } of RUNTIMES) {
-    const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime, title: `kinds ${runtime}`, cwd: workspace });
+    const { session } = await started(bayma, runtime, workspace);
     for (const code of define) await bayma.exec(session.session_id, codeOf(code, runtime, workspace));
     if (check === "") throw new Error(`no check of ${runtime}`);
     await bayma.call("session.release_controller", { session_id: session.session_id });
