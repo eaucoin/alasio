@@ -206,7 +206,9 @@ example : k_bump 2 = 3 := k_bumped
   {
     runtime: "go",
     define: [
+      // Few cells, as each is compiled, which takes longest of all in a sandbox.
       `import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -215,28 +217,32 @@ example : k_bump 2 = 3 := k_bumped
 	"sync/atomic"
 	"time"
 )`,
-      "var k_marker = 41",
-      "func k_counter() func() int { n := 0; return func() int { n++; return n } }",
-      "var k_bump = k_counter()",
-      "k_bump(); k_bump()",
-      "var k_heap = make([]byte, 1<<20)",
-      "for i := range k_heap { k_heap[i] = byte(i * 31) }",
-      'os.WriteFile("FILE", []byte("0123456789"), 0o644)',
-      'var k_file, _ = os.Open("FILE")',
-      "io.ReadFull(k_file, make([]byte, 4))",
-      "var k_ticks atomic.Int64",
-      "go func() { for { k_ticks.Add(1); time.Sleep(50 * time.Millisecond) } }()",
-      'var k_child = exec.Command("cat")',
-      "var k_stdin, _ = k_child.StdinPipe()",
-      "var k_stdout, _ = k_child.StdoutPipe()",
-      "k_child.Start()",
+      `var k_marker = 41
+func k_counter() func() int { n := 0; return func() int { n++; return n } }
+var k_bump = k_counter()
+var k_heap = make([]byte, 1<<20)
+var k_file *os.File
+var k_ticks atomic.Int64
+var k_child = exec.Command("cat")
+var k_stdin, _ = k_child.StdinPipe()
+var k_stdout, _ = k_child.StdoutPipe()
+var k_listener net.Listener
+var k_client, k_server net.Conn`,
       // Plain TCP, where Go's own listeners are of MPTCP, which CRIU cannot dump and advises to turn off.
-      "import \"context\"",
-      "var k_plain net.ListenConfig",
-      "k_plain.SetMultipathTCP(false)",
-      'var k_listener, _ = k_plain.Listen(context.Background(), "tcp", "127.0.0.1:0")',
-      'var k_client, _ = net.Dial("tcp", k_listener.Addr().String())',
-      "var k_server, _ = k_listener.Accept()",
+      `func() {
+	k_bump(); k_bump()
+	for i := range k_heap { k_heap[i] = byte(i * 31) }
+	os.WriteFile("FILE", []byte("0123456789"), 0o644)
+	k_file, _ = os.Open("FILE")
+	io.ReadFull(k_file, make([]byte, 4))
+	go func() { for { k_ticks.Add(1); time.Sleep(50 * time.Millisecond) } }()
+	k_child.Start()
+	var plain net.ListenConfig
+	plain.SetMultipathTCP(false)
+	k_listener, _ = plain.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	k_client, _ = net.Dial("tcp", k_listener.Addr().String())
+	k_server, _ = k_listener.Accept()
+}()`,
     ],
     check: `func() {
 	heap := true
