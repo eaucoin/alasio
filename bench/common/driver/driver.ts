@@ -24,7 +24,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-export const FIXTURES = ["idle", "poller", "fan-out", "saturating", "saturating-4", "repl-bun", "repl-bun-checkpointed", "repl-python", "repl-python-checkpointed"] as const;
+import { codeOf, kindsOf, RUNTIMES } from "./runtimes.ts";
+
+export const FIXTURES = ["idle", "poller", "fan-out", "saturating", "saturating-4", "repl-bun", "repl-bun-checkpointed", "repl-python", "repl-python-checkpointed", "runtimes"] as const;
 export type Fixture = (typeof FIXTURES)[number];
 
 /** The fixtures' sources, as the bundle embeds them, or read beside this file when it runs unbundled. */
@@ -224,6 +226,7 @@ export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateM
     const installedAt = now();
     const worked: Record<string, unknown>[] = [];
     if (realistic(fixture)) for (let exec = 0; exec < WORK_EXECS; exec++) worked.push((await bayma.bench<Record<string, unknown>>(session.session_id, call(fixture, "work"))).value);
+    if (fixture === "runtimes") await setupRuntimes(bayma, session.session_id, workspace);
     await sleep(STEADY_MS);
     const { value: steady } = await bayma.bench<Record<string, unknown>>(session.session_id, call(fixture, "baseline"));
     await bayma.call("session.release_controller", { session_id: session.session_id });
@@ -231,6 +234,41 @@ export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateM
   } finally {
     await bayma.close();
   }
+}
+
+/** A session per runtime beside the fixture's own, each holding every kind of live state it can (./runtimes.ts), their ids kept in the fixture's session. */
+async function setupRuntimes(bayma: Bayma, sessionId: string, workspace: string): Promise<Record<string, string>> {
+  const sides: Record<string, string> = {};
+  for (const { runtime, define, check } of RUNTIMES) {
+    const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime, title: `kinds ${runtime}`, cwd: workspace });
+    for (const code of define) await bayma.exec(session.session_id, codeOf(code, runtime, workspace));
+    if (check === "") throw new Error(`no check of ${runtime}`);
+    await bayma.call("session.release_controller", { session_id: session.session_id });
+    sides[runtime] = session.session_id;
+  }
+  await bayma.exec(sessionId, `globalThis.benchSides = ${JSON.stringify(sides)}; void 0`);
+  return sides;
+}
+
+/** How long a runtime's check may take: one that waits on something gone fails alone. */
+const RUNTIME_CHECK_MS = 30_000;
+
+/** What each runtime's session still holds, by kind, or why its check failed; and bayma's notice to it. */
+async function checkRuntimes(bayma: Bayma, sessionId: string): Promise<Record<string, unknown>> {
+  const { value: sides } = await bayma.bench<Record<string, string>>(sessionId, 'console.log("BENCH:" + JSON.stringify(globalThis.benchSides))');
+  const said: Record<string, unknown> = {};
+  for (const { runtime, check } of RUNTIMES) {
+    const side = sides[runtime] ?? "";
+    try {
+      await bayma.call("session.acquire_controller", { session_id: side });
+      const { stdout, notice } = await Promise.race([bayma.exec(side, codeOf(check, runtime, "")), sleep(RUNTIME_CHECK_MS).then((): never => { throw new Error(`no answer in ${RUNTIME_CHECK_MS / 1000} s`); })]);
+      said[runtime] = { kinds: kindsOf(stdout), notice };
+      await bayma.call("session.release_controller", { session_id: side });
+    } catch (error) {
+      said[runtime] = { kinds: {}, failure: String(error instanceof Error ? error.message : error).slice(0, 500) };
+    }
+  }
+  return said;
 }
 
 export const mark = (endpoint: Endpoint, sessionId: string, fixture: Fixture) =>
@@ -275,6 +313,7 @@ export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixt
     const firstEnd = now();
     const { value: verified } = await bayma.bench<Verified>(sessionId, call(fixture, "verify"));
     const verifyEnd = now();
+    const runtimes = fixture === "runtimes" ? await checkRuntimes(bayma, sessionId) : undefined;
     const marker = verified.marker === markerOf(runId, fixture) && first["marker"] === verified.marker;
     const socket = verified.socket;
     // The connection is to a server in the instance, over its loopback, which a whole-instance restore brings back
@@ -305,7 +344,7 @@ export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixt
       notice,
       ok: failures.length === 0,
       failure: failures.length === 0 ? null : failures.join("; "),
-      correctness: { marker, memory: verified.memory, children: verified.children, file: verified.file, socket, running: verified.running, notice, notice_agrees: noticeAgrees },
+      correctness: { marker, memory: verified.memory, children: verified.children, file: verified.file, socket, running: verified.running, notice, notice_agrees: noticeAgrees, ...(runtimes === undefined ? {} : { runtimes }) },
       workload_rss_bytes: verified.rss_bytes,
       first,
       // What the runtime wrote to stderr in the first exec, as a runtime's own collector logs there.
