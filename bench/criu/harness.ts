@@ -81,6 +81,8 @@ const { values: options } = parseArgs({
     rounds: { type: "string", default: "converge" },
     "pre-dump-mode": { type: "string", default: "read" },
     stop: { type: "string", default: "full" },
+    /** Established TCP connections: closed, as bayma promises of those that leave the sandbox, or kept. */
+    tcp: { type: "string", default: "tcp-close" },
     variants: { type: "string", default: "lazy eager" },
     "lazy-pages-criu": { type: "string", default: "criu" },
     "variant-suffix": { type: "string", default: "" },
@@ -124,7 +126,7 @@ const criuConfig = join(work, "criu.conf");
 mkdirSync(work, { recursive: true });
 writeFileSync(criuConfig, [
   // Established TCP connections neither dumped nor locked, and restored closed, as bayma promises.
-  "tcp-close",
+  required("tcp"),
   // The file locks the instance holds (bayma's SQLite state), which only it uses.
   "file-locks",
   // No packets dropped while a save or a restore runs: with tcp-close there is no connection
