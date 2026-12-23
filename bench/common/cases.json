@@ -16,5 +16,6 @@
   { "fixture": "repl-python", "size_mib": 20 },
   { "fixture": "repl-python", "size_mib": 200 },
   { "fixture": "repl-python-checkpointed", "size_mib": 20 },
-  { "fixture": "repl-python-checkpointed", "size_mib": 200 }
+  { "fixture": "repl-python-checkpointed", "size_mib": 200 },
+  { "fixture": "runtimes", "size_mib": 16 }
 ]

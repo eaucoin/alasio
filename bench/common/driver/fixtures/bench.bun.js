@@ -296,7 +296,7 @@ const ticker = worker(tickerSource, { ctl, counters });
 Atomics.store(ctl, RUN, 1);
 let loop = null;
 let held = writers.map(({ pid }) => pid);
-if (fixture !== "idle") {
+if (fixture !== "idle" && fixture !== "runtimes") {
   loop = worker(loopSource, { ctl, counters, versions, chunks, fixture, saturating, rateMibS: rateMibS / WRITERS, workspace });
   held = [...held, ...await new Promise((resolve, reject) => {
     loop.onmessage = ({ data }) => resolve(data.held);

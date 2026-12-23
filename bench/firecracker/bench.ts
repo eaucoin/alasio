@@ -63,7 +63,7 @@ const host = JSON.parse(readFileSync(option("host"), "utf8")) as { readonly copy
 const storeProbe = JSON.parse(readFileSync(option("store"), "utf8")) as Record<string, unknown>;
 const runs = Number(options.runs);
 
-type Fixture = "idle" | "poller" | "fan-out" | "saturating" | "repl-bun" | "repl-python";
+type Fixture = "idle" | "poller" | "fan-out" | "saturating" | "repl-bun" | "repl-python" | "runtimes";
 interface Case {
   readonly fixture: Fixture;
   readonly sizeMib: number;
