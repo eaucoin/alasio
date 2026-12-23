@@ -670,6 +670,23 @@ test("a reclaim the kernel takes less of than asked is partial, a chunk it takes
     assert.deepEqual(chunks, Array.from({ length: asks }, (_, at) => Math.min(1024 ** 2, 4 * 1024 ** 2 - at * movedByShort)), what);
   }
 
+  // A chunk the kernel is at for too long, as over pages zswap cannot hold, is stopped, and the reclaim with it; one a thaw comes
+  // during is stopped at once, the thaw waiting out none of it.
+  const stuck = (path: string, _bytes: number, signal: AbortSignal) => new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error(`stopped at ${path}`))));
+  const slow = reclaimNode();
+  const slowly = await freezingNode({ reclaims: { ...slow.reclaims, chunkMs: 100, reclaimOf: stuck } });
+  await Effect.runPromise(slowly.freezes.freeze(asked));
+  assert.equal((await Effect.runPromise(slowly.freezes.reclaim(asked))).outcome, "partial");
+  const held = reclaimNode();
+  const holding = await freezingNode({ reclaims: { ...held.reclaims, chunkMs: 60_000, reclaimOf: stuck } });
+  await Effect.runPromise(holding.freezes.freeze(asked));
+  const stopping = Effect.runPromise(holding.freezes.reclaim(asked));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const came = Date.now();
+  await Effect.runPromise(holding.freezes.thaw(asked));
+  assert.ok(Date.now() - came < 5_000);
+  assert.equal((await stopping).outcome, "thawed");
+
   const long = reclaimNode({ bytes: 4 * 1024 ** 3 });
   const thawing = await freezingNode({ reclaims: { ...long.reclaims, chunkBytes: 4096 } });
   await Effect.runPromise(thawing.freezes.freeze(asked));

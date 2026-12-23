@@ -54,7 +54,7 @@ import type { ContainerdError, ContainerdTasks } from "./containerd.ts";
 import type { HostCommands } from "./host.ts";
 import { podCgroup } from "./memory.ts";
 import { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
-import { blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
+import { askReclaim, blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_CHUNK_MS, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -324,10 +324,12 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
     readonly nodeRoot: string;
     readonly host: HostCommands;
     readonly chunkBytes?: number;
+    /** How long the kernel may take over one: RECLAIM_CHUNK_MS unless given. */
+    readonly chunkMs?: number;
     /** The major:minor of a block device of the node's, as ./reclaim.ts blockDevice reads it unless given. */
     readonly deviceOf?: (path: string) => Promise<string | null>;
-    /** Asks the kernel to take `bytes` of the cgroup whose memory.reclaim is at `path`: written there unless given. */
-    readonly reclaimOf?: (path: string, bytes: number) => Promise<void>;
+    /** Asks the kernel to take `bytes` of the cgroup whose memory.reclaim is at `path`, until `signal` stops it: ./reclaim.ts askReclaim unless given. */
+    readonly reclaimOf?: (path: string, bytes: number, signal: AbortSignal) => Promise<void>;
   } | undefined;
 }): Freezes => {
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; holding: number }>();
@@ -557,11 +559,16 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       );
     }).pipe(Effect.scoped, withAlasioSpan("alasio.node_agent.freeze", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } })));
 
-  /** The pods a thaw waits to take the lock of, which a reclaim under way gives up for at its next chunk, so the thaw comes first. */
+  /** The pods a thaw waits to take the lock of, which a reclaim under way gives up for, so the thaw comes first. */
   const thawing = new Map<string, number>();
+  /** What stops the chunk a reclaim of a pod has the kernel at, by the pod: a thaw of it does as it comes. */
+  const asking = new Map<string, AbortController>();
   const thaw = ({ namespace, pod }: FreezeRequest) =>
     Effect.acquireUseRelease(
-      Effect.sync(() => thawing.set(`${namespace}/${pod}`, (thawing.get(`${namespace}/${pod}`) ?? 0) + 1)),
+      Effect.sync(() => {
+        thawing.set(`${namespace}/${pod}`, (thawing.get(`${namespace}/${pod}`) ?? 0) + 1);
+        asking.get(`${namespace}/${pod}`)?.abort();
+      }),
       () => thawLocked({ namespace, pod }),
       () =>
         Effect.sync(() => {
@@ -673,7 +680,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
   const reclaim = ({ namespace, pod }: FreezeRequest): Effect.Effect<ReclaimOutcome, NotReclaimable> =>
     Effect.gen(function*() {
       if (!reclaims?.enabled) return yield* refuse(namespace, pod, "this node agent reclaims none (sessions.reclaim is off)");
-      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, deviceOf = blockDevice, reclaimOf = (path, bytes) => writeFile(path, String(bytes)) } = reclaims;
+      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, chunkMs = RECLAIM_CHUNK_MS, deviceOf = blockDevice, reclaimOf = askReclaim } = reclaims;
       const key = `${namespace}/${pod}`;
       const cgroups = join(nodeRoot, "sys", "fs", "cgroup");
       // Read and opened under its lock, its record written before anything is opened.
@@ -712,7 +719,8 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       // What it holds asked of the kernel a chunk at a time, its lock let go between, as a thaw may come. A chunk the kernel takes
       // less of (EAGAIN), as it does where the pages it looked at are ones zswap cannot hold (incompressible, or its pool full),
       // leaves the rest to the next, which looks further, and counts for what it moved alone; stopped where RECLAIM_SHORT_CHUNKS in a
-      // row moved next to none (RECLAIM_SHORT_PART), where the write failed otherwise, or where it was thawed. Never more counted
+      // row moved next to none (RECLAIM_SHORT_PART), where one took longer than chunkMs, where the write failed otherwise, or where
+      // it was thawed, which stops the chunk under way. Never more counted
       // than its memory as it was opened, in all.
       // What was moved is the cgroup's own count of its swap (memory.swap.current), all of it zswap's, as nothing is written past it:
       // its memory.stat's zswapped lags what the kernel did, by a chunk and more just after it.
@@ -734,12 +742,22 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
           if (now?.closed !== undefined) return { closed: now.closed } as const;
           if (now?.state !== "reclaiming") return "thawed";
           const chunk = Math.min(chunkBytes, opened.requestedBytes - asked);
+          const stopped = new AbortController();
+          const late = AbortSignal.timeout(chunkMs);
+          asking.set(key, stopped);
+          // A thaw that came since the look above, before it could stop this one.
+          if (thawing.has(key)) stopped.abort();
           return yield* Effect.promise(() =>
-            reclaimOf(join(cgroups, opened.slice, "memory.reclaim"), chunk).then(
+            reclaimOf(join(cgroups, opened.slice, "memory.reclaim"), chunk, AbortSignal.any([stopped.signal, late])).then(
               () => ({ taken: true }) as const,
-              (cause: unknown) => ({ taken: false, again: (cause as NodeJS.ErrnoException | null)?.code === "EAGAIN", said: cause instanceof Error ? cause.message : String(cause) }) as const,
+              (cause: unknown) =>
+                ({
+                  taken: false,
+                  again: (cause as NodeJS.ErrnoException | null)?.code === "EAGAIN",
+                  said: late.aborted ? `it was at one chunk for more than ${chunkMs / 1000} s` : cause instanceof Error ? cause.message : String(cause),
+                }) as const,
             )
-          );
+          ).pipe(Effect.ensuring(Effect.sync(() => asking.delete(key))));
         }));
         if (went === "thawed") {
           preempted = true;

@@ -6,6 +6,7 @@
  * hierarchical writeback, 6.11 on, which alasio's swap refuses a kernel without). Any of it
  * not so, nothing is opened, and the reclaim is refused, saying why.
  */
+import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -21,6 +22,27 @@ export const RECLAIM_CHUNK_BYTES = 64 * 1024 ** 2;
 export const RECLAIM_SHORT_CHUNKS = 3;
 /** The part of a chunk it took less of than asked, at least, which the kernel moved into zswap for it not to count among those. */
 export const RECLAIM_SHORT_PART = 1 / 4;
+
+/**
+ * How long the kernel may take over one chunk before it is stopped, and the reclaim with it: many times what a chunk of pages
+ * zswap can hold takes. Of pages it cannot, as random ones, the kernel compresses the same ones over and over, for minutes a
+ * chunk, a processor busy the while, and moves next to none.
+ */
+export const RECLAIM_CHUNK_MS = 5_000;
+
+/**
+ * Asks the kernel to take `bytes` of the cgroup whose memory.reclaim is at `path`, until `signal` stops it: written by a process
+ * of its own, as the kernel gives a write up only as its writer is killed. Fails with the code EAGAIN where it took less.
+ */
+export const askReclaim = (path: string, bytes: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const asking = execFile("dd", [`of=${path}`, "status=none"], { env: { ...process.env, LC_ALL: "C" }, signal, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
+      if (error === null) return resolve();
+      reject(/Resource temporarily unavailable/u.test(stderr) ? Object.assign(new Error(stderr.trim()), { code: "EAGAIN" }) : new Error(stderr.trim() || error.message));
+    });
+    asking.stdin?.on("error", () => undefined);
+    asking.stdin?.end(String(bytes));
+  });
 
 /** A file's text, trimmed, or null. */
 const text = (path: string): Promise<string | null> => readFile(path, "utf8").then((read) => read.trim(), () => null);
