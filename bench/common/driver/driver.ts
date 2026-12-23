@@ -257,7 +257,7 @@ export async function warmDotnet(endpoint: Endpoint, workspace: string): Promise
     const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime: "bun", title: "reach", cwd: workspace });
     const { value: reach } = await bayma.bench<Record<string, unknown>>(
       session.session_id,
-      `{ const at = performance.now(); const status = await fetch("https://api.nuget.org/v3/index.json", { signal: AbortSignal.timeout(15000) }).then((answer) => answer.status, (error) => String(error)); console.log("BENCH:" + JSON.stringify({ status, ms: performance.now() - at })); }`,
+      `const reachAt = performance.now(); const reachStatus = await fetch("https://api.nuget.org/v3/index.json", { signal: AbortSignal.timeout(15000) }).then((answer) => answer.status, (error) => String(error)); console.log("BENCH:" + JSON.stringify({ status: reachStatus, ms: performance.now() - reachAt }));`,
     );
     await bayma.call("session.close", { session_id: session.session_id });
     const at = now();
