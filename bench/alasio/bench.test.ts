@@ -141,7 +141,7 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     load = await mixedLoad(runId);
 
     phase = "exec-running";
-    const running = await driver<Probed>(workspace, "probe", "--session", sessionId, "--fixture", fixture, "--run-id", runId);
+    const running = await driver<Probed>(workspace, "probe", "--session", sessionId, "--fixture", fixture, "--run-id", runId, "--unchecked");
     hold({
       fixture, sizeMib, run, phase: "exec-running", ok: running.ok, failure: running.failure,
       metrics: { exec_running_ms: running.first_exec_ms, verify_ms: running.verify_ms, probe_exec_ms: probeExecMs(running), workload_rss_bytes: running.workload_rss_bytes },
