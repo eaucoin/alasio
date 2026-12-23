@@ -215,9 +215,11 @@ export interface SetupOptions {
   readonly runId: string;
   readonly rateMibS: number;
   readonly workspace: string;
+  /** The runtimes' sessions, where they are set up already. */
+  readonly sides?: Record<string, string>;
 }
 
-export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateMibS, workspace }: SetupOptions): Promise<Record<string, unknown>> {
+export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateMibS, workspace, sides }: SetupOptions): Promise<Record<string, unknown>> {
   const bayma = await Bayma.connect(endpoint);
   try {
     const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime: runtimeOf(fixture), title: `bench ${fixture} ${runId}`, cwd: workspace });
@@ -226,7 +228,7 @@ export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateM
     const installedAt = now();
     const worked: Record<string, unknown>[] = [];
     if (realistic(fixture)) for (let exec = 0; exec < WORK_EXECS; exec++) worked.push((await bayma.bench<Record<string, unknown>>(session.session_id, call(fixture, "work"))).value);
-    if (fixture === "runtimes") await setupRuntimes(bayma, session.session_id, workspace);
+    if (fixture === "runtimes") await (sides ? keepSides(bayma, session.session_id, sides) : setupRuntimes(bayma, session.session_id, workspace));
     await sleep(STEADY_MS);
     const { value: steady } = await bayma.bench<Record<string, unknown>>(session.session_id, call(fixture, "baseline"));
     await bayma.call("session.release_controller", { session_id: session.session_id });
@@ -277,15 +279,21 @@ export async function warmDotnet(endpoint: Endpoint, workspace: string): Promise
 /** A session per runtime beside the fixture's own, each holding every kind of live state it can (./runtimes.ts), their ids kept in the fixture's session. */
 async function setupRuntimes(bayma: Bayma, sessionId: string, workspace: string): Promise<Record<string, string>> {
   const sides: Record<string, string> = {};
-  for (const { runtime, define, check } of RUNTIMES) {
-    const { session } = await started(bayma, runtime, workspace);
-    for (const code of define) await bayma.exec(session.session_id, codeOf(code, runtime, workspace));
-    if (check === "") throw new Error(`no check of ${runtime}`);
-    await bayma.call("session.release_controller", { session_id: session.session_id });
-    sides[runtime] = session.session_id;
-  }
-  await bayma.exec(sessionId, `globalThis.benchSides = ${JSON.stringify(sides)}; void 0`);
+  for (const { runtime } of RUNTIMES) sides[runtime] = await setupRuntime(bayma, runtime, workspace);
+  await keepSides(bayma, sessionId, sides);
   return sides;
+}
+
+const keepSides = (bayma: Bayma, sessionId: string, sides: Record<string, string>) => bayma.exec(sessionId, `globalThis.benchSides = ${JSON.stringify(sides)}; void 0`);
+
+/** A session of `name`, holding its live state: its id. */
+async function setupRuntime(bayma: Bayma, name: string, workspace: string): Promise<string> {
+  const found = RUNTIMES.find(({ runtime }) => runtime === name);
+  if (!found || found.check === "") throw new Error(`no check of ${name}`);
+  const { session } = await started(bayma, name, workspace);
+  for (const code of found.define) await bayma.exec(session.session_id, codeOf(code, name, workspace));
+  await bayma.call("session.release_controller", { session_id: session.session_id });
+  return session.session_id;
 }
 
 /** How long a runtime's check may take: one that waits on something gone fails alone. */
@@ -445,6 +453,8 @@ async function main(argv: readonly string[]): Promise<unknown> {
       session: { type: "string" },
       "t0-ns": { type: "string" },
       method: { type: "string" },
+      runtime: { type: "string" },
+      sides: { type: "string" },
     },
   });
   if (command === "now") return { now_ns: String(now()) };
@@ -457,7 +467,16 @@ async function main(argv: readonly string[]): Promise<unknown> {
       runId: required(values["run-id"], "run-id"),
       rateMibS: Number(values["rate-mib-s"]),
       workspace: values.workspace ?? "/workspace",
+      ...(values.sides === undefined ? {} : { sides: JSON.parse(values.sides) as Record<string, string> }),
     });
+  }
+  if (command === "setup-runtime") {
+    const bayma = await Bayma.connect(endpoint);
+    try {
+      return { session_id: await setupRuntime(bayma, required(values.runtime, "runtime"), values.workspace ?? "/workspace") };
+    } finally {
+      await bayma.close();
+    }
   }
   if (command === "warm-dotnet") return warmDotnet(endpoint, values.workspace ?? "/workspace");
   const sessionId = required(values.session, "session");
@@ -468,7 +487,7 @@ async function main(argv: readonly string[]): Promise<unknown> {
     return probe(endpoint, sessionId, fixtureOf(values.fixture), required(values["run-id"], "run-id"), values["t0-ns"] ? BigInt(values["t0-ns"]) : now());
   }
   if (command === "close") return close(endpoint, sessionId);
-  throw new Error(`no command ${command}: setup, warm-dotnet, mark, gaps, first, probe, close, code or now`);
+  throw new Error(`no command ${command}: setup, setup-runtime, warm-dotnet, mark, gaps, first, probe, close, code or now`);
 }
 
 // Run as a program, not imported, nor bundled into another's (../driver/build.ts).
