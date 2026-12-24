@@ -34,7 +34,7 @@ E2B_FIRECRACKER=v1.14.1_431f1fc
 E2B_FIRECRACKER_SHA256=d81fd733be7e027406b4d5241442c447a2b5878b06dfa63dc236e68f3536d689
 GO_VERSION=go1.27.3
 GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
-IMAGE=ghcr.io/eaucoin/alasio-ci/run-51520796349-1/alasio-agent@sha256:e3e325fccf199f83acc347e6fa965e5539387976c51cfd006a16cce80809563b
+IMAGE=ghcr.io/eaucoin/alasio-ci/run-51535263243-1/alasio-agent@sha256:18e8ccbddbdb06488a9d1fdf57af7dec568b2d28bb73541520267651d1bcc123
 
 work=$BENCH_DIR/firecracker
 mkdir -p "$work" "$BENCH_DIR/logs"
