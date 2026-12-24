@@ -399,8 +399,10 @@ class LadderProcesses(Task):
                 gone += 1
                 continue
             os.write(to, b"end\n")
-            said, deadline = b"", time.monotonic() + 10
-            while not said.endswith(b"end\n") and select.select([back], [], [], max(0, deadline - time.monotonic()))[0]:
+            # Not select(), which takes no descriptor past 1,023.
+            said, deadline, answers = b"", time.monotonic() + 10, select.poll()
+            answers.register(back, select.POLLIN)
+            while not said.endswith(b"end\n") and answers.poll(max(0, deadline - time.monotonic()) * 1000):
                 said += os.read(back, 256)
             wrong += said != f"left {index}\n".encode() + (b"now\n" if index == 0 else b"") + b"end\n"
         return {"children": self.check(f"{gone} children are gone", gone == 0) & self.check(f"{wrong} children do not answer as asked", wrong == 0)}
