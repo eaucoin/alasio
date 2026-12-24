@@ -26,6 +26,12 @@ trap 'sudo chown -R "$(id -u):$(id -g)" "$logs" "$BENCH_DIR/results.jsonl" 2>/de
 
 "$here/install.sh" $([ "${BENCH_VARIANT:-all}" = patched ] && echo patched) 2>&1 | tee "$logs/install.log"
 
+if [ "${BENCH_VARIANT:-}" = reproduce ]; then
+  # What the tasks found, as small programs under criu alone.
+  sudo bash "$here/reproduce/run.sh" "$BENCH_DIR/results.jsonl" "$logs" "${BENCH_RUNS:-10}"
+  exit
+fi
+
 # The instance's root filesystem: the image's, whole, which the instances mount read-only.
 sudo mkdir -p "$work/rootfs"
 docker pull --quiet "$IMAGE"
