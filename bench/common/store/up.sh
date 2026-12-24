@@ -24,6 +24,14 @@ secret=$(openssl rand -hex 32)
 cat >"$data/s3.json" <<EOF
 {"identities": [{"name": "bench", "credentials": [{"accessKey": "$key", "secretKey": "$secret"}], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
 EOF
+# A registry that refuses for a moment is asked again.
+for image in "$SEAWEEDFS" "$TOXIPROXY"; do
+  for try in 1 2 3 4 5 6; do
+    ! docker pull --quiet "$image" >/dev/null || break
+    [ "$try" -lt 6 ] || exit 1
+    sleep $((try * 15))
+  done
+done
 docker run --detach --name bench-seaweedfs --network host \
   --volume "$data/seaweedfs:/data" --volume "$data/s3.json:/etc/seaweedfs/s3.json:ro" \
   "$SEAWEEDFS" server -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -master.garbageThreshold=0.1 -volume.max=0 \
