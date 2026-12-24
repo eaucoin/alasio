@@ -36,9 +36,9 @@ const DOWNLOAD = ["--at-once", "16", "--range-bytes", String(16 << 20)];
 const RUNSC = "/usr/local/bin/runsc";
 const RCLONE = "/usr/local/bin/rclone";
 /** The release this job runs, as install.sh installs the variant's. */
-const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.14", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
+const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.15", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
 export const RCLONE_VERSION = "v1.76.1";
-const IMAGE = "ghcr.io/eaucoin/alasio-ci/run-51535263243-1/alasio-agent@sha256:18e8ccbddbdb06488a9d1fdf57af7dec568b2d28bb73541520267651d1bcc123";
+const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.37@sha256:82c90bf72b5d2dfa656afada5392d376696dfed64f764a578bea08443f1937af";
 
 /** runsc's state for the job's sandboxes. */
 const ROOT = "/run/gvbench";

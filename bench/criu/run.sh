@@ -17,7 +17,7 @@ target=$1
 profile=$2
 [ "$target" = host ] || { echo "criu runs on the host target only, not $target" >&2; exit 1; }
 
-IMAGE=ghcr.io/eaucoin/alasio-ci/run-51535263243-1/alasio-agent@sha256:18e8ccbddbdb06488a9d1fdf57af7dec568b2d28bb73541520267651d1bcc123
+IMAGE=ghcr.io/eaucoin/alasio-agent:10.0.37@sha256:82c90bf72b5d2dfa656afada5392d376696dfed64f764a578bea08443f1937af
 work=$BENCH_DIR/staging/criu
 logs=$BENCH_DIR/logs/criu
 mkdir -p "$logs"
