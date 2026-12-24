@@ -57,7 +57,7 @@ import { type Client, probeExecMs, type Probed, restore, restoreBefore, restoreO
 import { saveLogged } from "./runsc-log.ts";
 import { shapingBroken, tornDown } from "./shaping.ts";
 import { awaitSpans, hasSpan, liveDurableMs, releaseDurableMs } from "./spans.ts";
-import { BENCH_DIR, CASES, COMMON, LIVE_SAVES, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT, WORKING_SET_CUT } from "./settings.ts";
+import { BENCH_DIR, CASES, COMMON, livesOf, PAGE_CACHE, PROFILE, RELEASE_UNDER_TEST, RUNS, VARIANT, WORKING_SET_CUT } from "./settings.ts";
 import { storeMeasures } from "./store.ts";
 import { replayTurns } from "./turns.ts";
 
@@ -169,7 +169,9 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
     let heldLive = await bucketBytes(node, workspace);
     // A chain-N's N - 1 live saves, each a delta of the one before, all but the last written in its details; none of `whole`'s.
     const lives: Record<string, unknown>[] = [];
-    for (let saved = 1; saved <= LIVE_SAVES; saved++) {
+    const stepFailures: string[] = [];
+    const saves = livesOf({ fixture, size_mib: sizeMib });
+    for (let saved = 1; saved <= saves; saved++) {
       const heldBeforeSave = heldLive;
       await driver(workspace, "mark", "--session", sessionId, "--fixture", fixture);
       const liveT0 = Date.now();
@@ -189,12 +191,15 @@ async function runOnce(fixture: string, sizeMib: number, run: number, runId: str
         throw new Error(`the live checkpoint failed: ${checkpointed.failed}`);
       }
       const imageBytes = checkpointed.manifest.layers[0]?.files.reduce((sum, { bytes }) => sum + bytes, 0) ?? null;
-      if (saved < LIVE_SAVES) {
+      // A long session's next calls, made after each of its saves.
+      const { failures: wrong = [] } = await driver<{ readonly failures?: readonly string[] }>(workspace, "step", "--session", sessionId, "--fixture", fixture);
+      if (wrong.length > 0) stepFailures.push(...wrong.map((each) => `after live save ${saved}: ${each}`));
+      if (saved < saves) {
         lives.push({ ...metrics, save_total_ms: checkpointed.ms, image_bytes: imageBytes, chain: checkpointed.manifest.layers.length, snapshot: checkpointed.manifest.snapshot });
         continue;
       }
       hold({
-        fixture, sizeMib, run, phase: "save-live", ok: true, failure: null,
+        fixture, sizeMib, run, phase: "save-live", ok: stepFailures.length === 0, failure: stepFailures.length === 0 ? null : stepFailures.join("; "),
         metrics: { ...metrics, save_total_ms: checkpointed.ms, image_bytes: imageBytes, uploaded_over_needed: imageBytes ? liveSentBytes / imageBytes : null },
         details: { ...details, snapshot: checkpointed.manifest.snapshot, runsc_checkpoint_ms: checkpointed.manifest.pauseMs, upload_ms: checkpointed.manifest.uploadMs, chain: checkpointed.manifest.layers.length, lives },
       }, liveT0, Date.now());
