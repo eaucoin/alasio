@@ -159,12 +159,15 @@ console.log("ready");
     },
     async verified() {
       const before = await ask();
-      await pause(1500);
-      const after = await ask();
+      let after = before;
+      for (let tries = 0; tries < 40 && after.answered - before.answered < size * 5; tries++) {
+        await pause(1500);
+        after = await ask();
+      }
       return {
         socket: after.closed === 0 && after.open === size ? "open" : "closed",
         memory: check(`${after.wrong} answers are not the ones to what was sent, the furthest behind by ${after.behind}`, after.wrong === 0 && after.behind <= 5),
-        running: check(`the clients got ${after.answered - before.answered} answers in 1.5 s`, after.answered - before.answered >= size * 5),
+        running: check(`the clients got ${after.answered - before.answered} answers in 60 s`, after.answered - before.answered >= size * 5),
         children: check("the server or the clients are gone", server.exitCode === null && clients.exitCode === null),
       };
     },

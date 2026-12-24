@@ -29,7 +29,7 @@
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
@@ -486,6 +486,10 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
         await vm().api("PUT", "/snapshot/create", { ...snapshotOf(setup, files), snapshot_type: "Full" });
         const snapshotted = now();
         await kill();
+        // The save takes its files with it; the restore maps them by names of its own.
+        const mapped = { mem: join(staging, `${id}.run.mem`), state: join(staging, `${id}.run.state`) };
+        linkSync(files.mem, mapped.mem);
+        linkSync(files.state, mapped.state);
         const saved = fcmemSave(id, prefix, files, parent, snapshots, cache);
         const t1 = now();
         say(savedBy, {
@@ -498,7 +502,7 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
         writeFileSync("/proc/sys/vm/drop_caches", "1");
         const back = now();
         fc = await Firecracker.start(setup.firecracker, log);
-        await vm().api("PUT", "/snapshot/load", { snapshot_path: files.state, mem_backend: { backend_type: "File", backend_path: files.mem }, resume_vm: true });
+        await vm().api("PUT", "/snapshot/load", { snapshot_path: mapped.state, mem_backend: { backend_type: "File", backend_path: mapped.mem }, resume_vm: true });
         const loaded = now();
         const probe = driver("probe", [...endpoint, ...fixtureArgs, "--run-id", name, "--t0-ns", String(back)], RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS);
         say(savedBy, {
@@ -507,8 +511,8 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
           correctness: probe["correctness"] as Record<string, unknown>, details: { cycle, load_ms: ms(back, loaded), probe },
         });
         // The files the last restore ran from; this one's are mapped still.
-        rmSync(join(staging, `cycle-${cycle - 1}.mem`), { force: true });
-        rmSync(join(staging, `cycle-${cycle - 1}.state`), { force: true });
+        rmSync(join(staging, `cycle-${cycle - 1}.run.mem`), { force: true });
+        rmSync(join(staging, `cycle-${cycle - 1}.run.state`), { force: true });
         if (probe["ok"] !== true) break;
       }
       return;

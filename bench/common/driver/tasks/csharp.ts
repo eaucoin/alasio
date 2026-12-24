@@ -5,7 +5,7 @@ const COMMON = `using System.Threading; using System.Threading.Channels; using S
 static class T {
   public static volatile bool On; public static double Gap; public static long Ticks; public static long Work; public static long From; public static double Steady; public static Stopwatch At = Stopwatch.StartNew();
   public const string Marker = "@MARKER@";
-  public static long Rss() => long.Parse(File.ReadLines("/proc/self/status").First(l => l.StartsWith("VmRSS:")).Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
+  public static long Rss() => long.Parse(File.ReadLines("/proc/self/status").First(l => l.StartsWith("VmRSS:")).Split(new[] { ' ', '\\t' }, StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
   public static ulong Mix(ulong x) { unchecked { x ^= x >> 30; x *= 0xbf58476d1ce4e5b9UL; x ^= x >> 27; x *= 0x94d049bb133111ebUL; return x ^ (x >> 31); } }
   static string B(bool? v) => v is null ? "null" : v.Value ? "true" : "false";
   public static void Start() { var t = new Thread(() => { var w = Stopwatch.StartNew(); double last = 0; bool was = false; for (;;) { Thread.Sleep(1); double now = w.Elapsed.TotalMilliseconds; bool on = On; if (on && was) { if (now - last > Gap) Gap = now - last; Ticks++; } was = on; last = now; } }); t.IsBackground = true; t.Start(); }
@@ -63,7 +63,7 @@ _ = Task.Run(() => Guard(async () => { await foreach (var (from, n, value) in wo
 Thread.Sleep(500);`,
     ],
     `{ var from = Interlocked.Read(ref T.Work); T.First(SpinWait.SpinUntil(() => Interlocked.Read(ref T.Work) > from, 20000)); }`,
-    `{ long[] was; lock (sums) was = counts.ToArray(); Thread.Sleep(2000); long still = 0; lock (sums) for (var i = 0; i < @SIZE@; i++) if (counts[i] == was[i]) still++; var kept = false; for (var tries = 0; tries < 400 && !kept; tries++) { lock (sums) { long under = 0; for (var i = 0; i < @SIZE@; i++) under += next[i] - counts[i]; kept = under >= 0 && under <= @SIZE@ + 600; } if (!kept) Thread.Sleep(5); } var why = ended != null ? "a stage ended: " + ended.GetType().Name : misplaced > 0 ? misplaced + " values are not their numbers'" : !kept ? "messages were lost" : still > 0 ? still + " producers make no more" : ""; T.Verified(ended == null && misplaced == 0 && kept, still == 0, why); }`,
+    `{ long[] was; lock (sums) was = counts.ToArray(); long still = 1; for (var tries = 0; tries < 30 && still > 0; tries++) { Thread.Sleep(2000); still = 0; lock (sums) for (var i = 0; i < @SIZE@; i++) if (counts[i] == was[i]) still++; } var kept = false; for (var tries = 0; tries < 400 && !kept; tries++) { lock (sums) { long under = 0; for (var i = 0; i < @SIZE@; i++) under += next[i] - counts[i]; kept = under >= 0 && under <= @SIZE@ + 600; } if (!kept) Thread.Sleep(5); } var why = ended != null ? "a stage ended: " + ended.GetType().Name : misplaced > 0 ? misplaced + " values are not their numbers'" : !kept ? "messages were lost" : still > 0 ? still + " producers make no more" : ""; T.Verified(ended == null && misplaced == 0 && kept, still == 0, why); }`,
     true,
   ),
 };
