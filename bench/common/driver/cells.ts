@@ -339,6 +339,8 @@ export function cellProgram(runtime: Runtime, seed: number, { count, rough, stop
   }
   if (model.ints.size + model.lists.size + model.texts.size + model.fns.size === 0) declare();
   const last = read(true);
-  const saved = Math.min(before ?? 3 + below(Math.max(1, cells.length - 4)), cells.length);
+  const asked = Math.min(before ?? 3 + below(Math.max(1, cells.length - 4)), cells.length);
+  // Never between the end of a session's process and the cell that declares its imports anew, which the cell that goes on through the save needs.
+  const saved = cells[asked]?.code === tongue.prelude ? asked + 1 : asked;
   return { runtime, seed, cells: [...cells, last], before: saved, ...(stop !== undefined ? { during: { code: tongue.busy(stop), how: "ok" as const, out: "summed" } } : {}) };
 }
