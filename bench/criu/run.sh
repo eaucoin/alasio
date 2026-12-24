@@ -68,7 +68,7 @@ esac
 set -a
 . "$BENCH_DIR/store/store.env"
 set +a
-sudo --preserve-env=BENCH_CASES,BENCH_CONTROL,BENCH_RETURNS,BENCH_COLD,S3_ENDPOINT,S3_BUCKET,S3_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,GITHUB_RUN_ID,GITHUB_JOB,GITHUB_SHA \
+sudo --preserve-env=BENCH_CASES,BENCH_CONTROL,BENCH_RETURNS,BENCH_COLD,BENCH_FIRST,BENCH_MINUTES,S3_ENDPOINT,S3_BUCKET,S3_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,GITHUB_RUN_ID,GITHUB_JOB,GITHUB_SHA \
   "$(command -v node)" "$here/harness.ts" \
   --profile "$profile" --target "$target" --work "$work" --logs "$logs" \
   --host "$BENCH_DIR/host.json" --store "$BENCH_DIR/store.json" --dist "$GITHUB_WORKSPACE/bench/common/dist" \
