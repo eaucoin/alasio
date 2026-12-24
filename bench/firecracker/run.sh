@@ -52,6 +52,8 @@ curl -fsSLo "$work/firecracker.tgz" "https://github.com/firecracker-microvm/fire
 echo "$FIRECRACKER_SHA256  $work/firecracker.tgz" | sha256sum --check --strict
 tar -xzf "$work/firecracker.tgz" -C "$work"
 sudo install "$work/release-$FIRECRACKER_VERSION-x86_64/firecracker-$FIRECRACKER_VERSION-x86_64" /usr/local/bin/firecracker
+# Merges the pages a restored guest wrote into the memory it was restored from, for the saves and restores in a row.
+sudo install "$work/release-$FIRECRACKER_VERSION-x86_64/snapshot-editor-$FIRECRACKER_VERSION-x86_64" /usr/local/bin/snapshot-editor
 firecracker --version
 curl -fsSLo "$work/vmlinux" "$KERNEL_URL"
 echo "$KERNEL_SHA256  $work/vmlinux" | sha256sum --check --strict

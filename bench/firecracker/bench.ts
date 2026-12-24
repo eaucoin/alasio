@@ -29,7 +29,7 @@
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
@@ -482,10 +482,15 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
         const t0 = now();
         await vm().api("PATCH", "/vm", { state: "Paused" });
         const paused = now();
-        // Whole, as a guest restored from a file holds only the pages it touched since.
-        await vm().api("PUT", "/snapshot/create", { ...snapshotOf(setup, files), snapshot_type: "Full" });
+        // The first of the resident pages, each after it of the pages written since the restore, which Firecracker's own editor merges into the memory that restore ran from.
+        await vm().api("PUT", "/snapshot/create", snapshotOf(setup, files));
         const snapshotted = now();
         await kill();
+        if (cycle > 1) {
+          const base = join(staging, `cycle-${cycle - 1}.run.mem`);
+          run("snapshot-editor", ["edit-memory", "rebase", "--memory-path", base, "--diff-path", files.mem], STEP_MS);
+          renameSync(base, files.mem);
+        }
         // The save takes its files with it; the restore maps them by names of its own.
         const mapped = { mem: join(staging, `${id}.run.mem`), state: join(staging, `${id}.run.state`) };
         linkSync(files.mem, mapped.mem);
@@ -502,7 +507,7 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
         writeFileSync("/proc/sys/vm/drop_caches", "1");
         const back = now();
         fc = await Firecracker.start(setup.firecracker, log);
-        await vm().api("PUT", "/snapshot/load", { snapshot_path: mapped.state, mem_backend: { backend_type: "File", backend_path: mapped.mem }, resume_vm: true });
+        await vm().api("PUT", "/snapshot/load", { snapshot_path: mapped.state, mem_backend: { backend_type: "File", backend_path: mapped.mem }, track_dirty_pages: true, resume_vm: true });
         const loaded = now();
         const probe = driver("probe", [...endpoint, ...fixtureArgs, "--run-id", name, "--t0-ns", String(back)], RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS);
         say(savedBy, {
