@@ -38,7 +38,7 @@ const RCLONE = "/usr/local/bin/rclone";
 /** The release this job runs, as install.sh installs the variant's. */
 const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.14", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
 export const RCLONE_VERSION = "v1.76.1";
-const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.36@sha256:2511ad9b5ed6065b6d52d4d2841703d50542191e8917332fc6327b61861b5f17";
+const IMAGE = "ghcr.io/eaucoin/alasio-ci/run-51520796349-1/alasio-agent@sha256:e3e325fccf199f83acc347e6fa965e5539387976c51cfd006a16cce80809563b";
 
 /** runsc's state for the job's sandboxes. */
 const ROOT = "/run/gvbench";
