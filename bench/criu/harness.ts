@@ -204,7 +204,7 @@ async function driven(command: string, args: readonly string[]): Promise<Record<
 function criuErrors(log: string): string {
   if (!existsSync(log)) return "";
   const lines = readFileSync(log, "utf8").split("\n");
-  const at = lines.findIndex((line) => line.includes("Error"));
+  const at = lines.findIndex((line) => line.includes("Error ("));
   return at < 0 ? "" : ` (${log}: ${lines.slice(Math.max(0, at - 5), at + 1).join(" | ")})`;
 }
 
