@@ -161,19 +161,19 @@ test("a release at or past the first that takes copy-on-write checkpoints takes 
   const [current] = pins.gvisor.releases;
   assert.ok(current && copiesOnWrite(current.release, since), JSON.stringify(pins.gvisor.releases));
   assert.ok(flags(current?.release ?? "", since).includes("--cow=on"), current?.release);
-  // A pinned release before it, the one installations run now, takes none.
+  // A pinned release before it takes none.
   for (const { release } of pins.gvisor.releases.filter(({ release }) => !copiesOnWrite(release, since))) {
     assert.ok(!flags(release, since).some((flag) => flag.startsWith("--cow")), release);
   }
 });
 
-test("a pinned release before the first that takes copy-on-write checkpoints, as the one installations run now is, is given no copy-on-write flag beside the release that takes them", () => {
+test("a release before the first that takes copy-on-write checkpoints is given no copy-on-write flag beside a release that takes them", () => {
   const since = pins.gvisor.copiesOnWriteSince;
-  const before = pins.gvisor.releases.find(({ release }) => !copiesOnWrite(release, since))?.release;
-  assert.equal(before, "20261102.0-eaucoin.12");
-  const files = containerdFiles(pins.gvisor.releases.map(({ release }) => release), { systemd: false, copiesOnWriteSince: since });
+  const before = "20261102.0-eaucoin.12";
+  assert.ok(!copiesOnWrite(before, since));
+  const files = containerdFiles([pins.gvisor.releases[0]?.release ?? "", before], { systemd: false, copiesOnWriteSince: since });
   const of = (release: string) => runscFlags(files.get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "");
-  assert.ok(!of(before ?? "").some((flag) => flag.startsWith("--cow")), before);
+  assert.ok(!of(before).some((flag) => flag.startsWith("--cow")), before);
   assert.ok(of(pins.gvisor.releases[0]?.release ?? "").includes("--cow=on"));
 });
 

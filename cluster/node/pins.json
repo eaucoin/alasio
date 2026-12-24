@@ -26,12 +26,12 @@
     "copiesOnWriteSince": "20261102.0-eaucoin.13",
     "releases": [
       {
-        "release": "20261102.0-eaucoin.14",
-        "sha512": "03b2577fc8b8ceca2936280490f4d05159044fb3db702765647a65ed8e7c4218aa5a2e3fafc33288bcb9897c44ab97995cc52ba80d7cfb1b8ee178b1341d9c46"
+        "release": "20261102.0-eaucoin.15",
+        "sha512": "ff410dbeacfcdaa196315756aa4f40f7197f4c86050efb38ef98f2fd0cb39deb3f61ab0668f3c411eac118d0fa53ba7352f8374feb2ab102656e368642ca2fee"
       },
       {
-        "release": "20261102.0-eaucoin.12",
-        "sha512": "7da7363b2fcbb3700d1a8a474350a9deef3e7990817987be17f2c0b5ed8e4ac7bf67311b165257719b5a5d62cf88ac94fef795cce4ac2a13b56d45e70e63a86c"
+        "release": "20261102.0-eaucoin.14",
+        "sha512": "03b2577fc8b8ceca2936280490f4d05159044fb3db702765647a65ed8e7c4218aa5a2e3fafc33288bcb9897c44ab97995cc52ba80d7cfb1b8ee178b1341d9c46"
       }
     ]
   },
