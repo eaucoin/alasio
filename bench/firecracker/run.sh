@@ -87,7 +87,7 @@ sudo rm -rf "$work/rootfs" && mkdir "$work/rootfs"
 docker export "$container" | sudo tar -x -C "$work/rootfs"
 docker rm "$container" >/dev/null
 docker rmi "$IMAGE" >/dev/null
-sudo --preserve-env=BENCH_CASES "$here/../common/internet.sh" 172.16.0.0/30 "$work/rootfs"
+sudo --preserve-env=BENCH_CASES,BENCH_INTERNET "$here/../common/internet.sh" 172.16.0.0/30 "$work/rootfs"
 sudo install -m 0755 "$work/bench-init" "$work/rootfs/sbin/bench-init"
 size=$(( $(sudo du -sm "$work/rootfs" | cut -f1) * 11 / 10 + 512 ))
 truncate -s "${size}M" "$work/rootfs.ext4"
@@ -117,4 +117,4 @@ set +a
 sudo --preserve-env "$(command -v node)" "$here/bench.ts" \
   --work "$work" --profile "$profile" --out "$BENCH_DIR/results.jsonl" --logs "$BENCH_DIR/logs" \
   --host "$BENCH_DIR/host.json" --store "$BENCH_DIR/store.json" --driver "$here/../common/dist/driver.mjs" \
-  --s3 "$here/../common/store/s3.ts" --cases "${BENCH_CASES:-}" --runs "${BENCH_RUNS:-5}" "${small_pages[@]}" "${reference[@]}" "${chunks[@]}"
+  --s3 "$here/../common/store/s3.ts" --runs "${BENCH_RUNS:-5}" "${small_pages[@]}" "${reference[@]}" "${chunks[@]}"

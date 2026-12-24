@@ -48,7 +48,7 @@ sudo ip -n criu-bench address add 10.89.0.2/30 dev eth0
 sudo ip -n criu-bench link set eth0 up
 sudo ip -n criu-bench link set lo up
 sudo ip -n criu-bench route add default via 10.89.0.1
-sudo --preserve-env=BENCH_CASES "$here/../common/internet.sh" 10.89.0.0/30 "$work/rootfs"
+sudo --preserve-env=BENCH_CASES,BENCH_INTERNET "$here/../common/internet.sh" 10.89.0.0/30 "$work/rootfs"
 
 case "${BENCH_VARIANT:-all}" in
 all) knobs=() ;;
@@ -60,15 +60,17 @@ patched) knobs=(--lazy-pages-criu /usr/local/sbin/criu-patched --variants lazy -
 # Its connections kept: closed, a listener's port is bound a second time by the connection it accepted, and refused.
 whole) knobs=(--rounds none --tcp tcp-established --variant-suffix whole) ;;
 eager) knobs=(--variants eager) ;;
+# The tasks: connections within the instance kept, which bayma leaves open there.
+tasks) knobs=(--tcp tcp-established) ;;
 *) echo "criu has no variant $BENCH_VARIANT" >&2; exit 1 ;;
 esac
 
 set -a
 . "$BENCH_DIR/store/store.env"
 set +a
-sudo --preserve-env=S3_ENDPOINT,S3_BUCKET,S3_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,GITHUB_RUN_ID,GITHUB_JOB,GITHUB_SHA \
+sudo --preserve-env=BENCH_CASES,BENCH_CONTROL,BENCH_RETURNS,BENCH_COLD,S3_ENDPOINT,S3_BUCKET,S3_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,GITHUB_RUN_ID,GITHUB_JOB,GITHUB_SHA \
   "$(command -v node)" "$here/harness.ts" \
   --profile "$profile" --target "$target" --work "$work" --logs "$logs" \
   --host "$BENCH_DIR/host.json" --store "$BENCH_DIR/store.json" --dist "$GITHUB_WORKSPACE/bench/common/dist" \
-  --out "$BENCH_DIR/results.jsonl" --runs "${BENCH_RUNS:-5}" --cases "${BENCH_CASES:-}" "${knobs[@]}" \
+  --out "$BENCH_DIR/results.jsonl" --runs "${BENCH_RUNS:-5}" "${knobs[@]}" \
   2>&1 | tee "$logs/harness.log"
