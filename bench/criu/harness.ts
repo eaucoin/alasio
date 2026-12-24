@@ -24,7 +24,7 @@ import { dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 
 import { config as ociConfig } from "../common/oci/config.ts";
-import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
+import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, roundsOf, SETUP_TRIES } from "../common/plan.ts";
 import { list, remove, storeFromEnvironment, upload } from "../common/store/s3.ts";
 
 const here = dirname(new URL(import.meta.url).pathname);
@@ -1050,11 +1050,9 @@ const cases: Case[] = casesOf(process.env).map(({ fixture, size_mib }) => ({ fix
 mkdirSync(dirname(out), { recursive: true });
 try {
   await pauseCheck();
-  for (let number = 1; number <= Number(options.runs); number++) {
-    for (const c of cases) {
-      if (hasControl(process.env, number)) await unsaved(c, number);
-      await runCase(c, number);
-    }
+  for (const { run: number, asked } of roundsOf(process.env, Number(options.runs), cases)) {
+    if (hasControl(process.env, number)) await unsaved(asked, number);
+    await runCase(asked, number);
   }
 } finally {
   for (const name of ["instances.log", "runc.log"]) if (existsSync(join(work, name))) copyFileSync(join(work, name), join(logs, name));

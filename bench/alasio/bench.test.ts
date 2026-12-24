@@ -50,6 +50,7 @@ import {
   agentApi, agentOk, checkpointRequest, coldCaches, driver, endUnsaved, errorText, forgetWorkspace, gone, liveCheckpoint, loggedOf, msBetween, newSession, now, release, sleep,
   standbyArm, standbyFor,
 } from "./alasio.ts";
+import { roundsOf } from "../common/plan.ts";
 import { mixedLoad } from "./mixed.ts";
 import { bootLog, bootLogs, bucketBytes, countStore, dropPageCache, inAgentNetwork, k3sReady, probeStore, restoreReadPath, sandboxIdOf, sayK3sRestarted, sayRunner, shapeAgents, shaping, storeBytes, storeVersion, unshapeNodes, vacuum } from "./node.ts";
 import { emit, emitSpans, type Phase, type Result, shapingExpected, store } from "./results.ts";
@@ -406,16 +407,14 @@ after(() => tornDown(tearDown, unshapeNodes), { timeout: 30 * 60_000 });
 
 test(`alasio's sessions saved and restored, ${RUNS} runs of ${CASES.length} cases, through ${PROFILE}, ${VARIANT}`, { timeout: 330 * 60_000 }, async () => {
   if (MODE === "store") return await storeMeasures();
-  for (let run = 1; run <= RUNS; run++) {
-    for (const { fixture, size_mib } of CASES) {
-      const started = Date.now();
-      const runId = `${process.env["GITHUB_RUN_ID"] ?? "local"}-${PROFILE}-${fixture}-${size_mib}-${run}-${randomBytes(3).toString("hex")}`;
-      // Where the cluster itself fails under a run, what the runner says of it is kept before the run is.
-      await (VARIANT === "turn-replay" ? replayTurns(fixture, size_mib, run, runId) : runOnce(fixture, size_mib, run, runId)).catch(async (error: unknown) => {
-        await sayRunner(`${fixture}-${size_mib}-${run}-aborted`);
-        throw error;
-      });
-      console.error(`# ${fixture} ${size_mib} MiB run ${run} took ${Math.round((Date.now() - started) / 1000)} s`);
-    }
+  for (const { run, asked: { fixture, size_mib } } of roundsOf(process.env, RUNS, CASES)) {
+    const started = Date.now();
+    const runId = `${process.env["GITHUB_RUN_ID"] ?? "local"}-${PROFILE}-${fixture}-${size_mib}-${run}-${randomBytes(3).toString("hex")}`;
+    // Where the cluster itself fails under a run, what the runner says of it is kept before the run is.
+    await (VARIANT === "turn-replay" ? replayTurns(fixture, size_mib, run, runId) : runOnce(fixture, size_mib, run, runId)).catch(async (error: unknown) => {
+      await sayRunner(`${fixture}-${size_mib}-${run}-aborted`);
+      throw error;
+    });
+    console.error(`# ${fixture} ${size_mib} MiB run ${run} took ${Math.round((Date.now() - started) / 1000)} s`);
   }
 });
