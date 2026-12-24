@@ -35,7 +35,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
+import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, roundsOf, SETUP_TRIES } from "../common/plan.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -783,13 +783,13 @@ async function restore(o: RestoreOptions): Promise<Omit<Line, "variant" | "phase
 }
 
 mkdirSync(logs, { recursive: true });
-for (let runIndex = 1; runIndex <= runs; runIndex++) {
-  for (const [index, theCase] of cases.entries()) {
-    console.log(`run ${runIndex} of ${theCase.fixture}/${theCase.sizeMib}`);
-    for (const [each, setup] of SETUPS.entries()) {
-      if (!setup.cases(theCase)) continue;
-      if (hasControl(process.env, runIndex)) await runCase(theCase, runIndex, setup, false, true);
-      await runCase(theCase, runIndex, setup, runIndex === 1 && index === 0 && each === 0);
-    }
+let checked = false;
+for (const { run: runIndex, asked: theCase } of roundsOf(process.env, runs, cases)) {
+  console.log(`run ${runIndex} of ${theCase.fixture}/${theCase.sizeMib}`);
+  for (const [each, setup] of SETUPS.entries()) {
+    if (!setup.cases(theCase)) continue;
+    if (hasControl(process.env, runIndex)) await runCase(theCase, runIndex, setup, false, true);
+    await runCase(theCase, runIndex, setup, !checked && each === 0);
+    checked = true;
   }
 }

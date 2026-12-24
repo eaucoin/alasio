@@ -21,7 +21,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 
 import { config, HOOK } from "../common/oci/config.ts";
-import { type Case, casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
+import { type Case, casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, roundsOf, SETUP_TRIES } from "../common/plan.ts";
 
 const here = new URL(".", import.meta.url).pathname;
 const DRIVER = join(here, "../common/dist/driver.mjs");
@@ -986,13 +986,11 @@ async function main([profile]: readonly string[]): Promise<void> {
   // upstream's release the fork is built on; `fork`, the fork alone.
   const setup = { defaults: DEFAULTS, base: BASE, fork: FORK }[process.env["BENCH_VARIANT"] ?? ""] ?? TUNED;
   let checked = false;
-  for (let runNo = 1; runNo <= runs; runNo++) {
-    for (const asked of cases) {
-      console.log(`run ${runNo}: ${asked.fixture} ${asked.size_mib}, ${setup.name}`);
-      if (hasControl(process.env, runNo)) await unsaved(job, setup, asked, runNo);
-      await oneRun(job, setup, asked, runNo, !checked);
-      checked = true;
-    }
+  for (const { run: runNo, asked } of roundsOf(process.env, runs, cases)) {
+    console.log(`run ${runNo}: ${asked.fixture} ${asked.size_mib}, ${setup.name}`);
+    if (hasControl(process.env, runNo)) await unsaved(job, setup, asked, runNo);
+    await oneRun(job, setup, asked, runNo, !checked);
+    checked = true;
   }
 }
 
