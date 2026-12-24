@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { NODE_PINS } from "../../cli/src/cluster/node.ts";
 import { TARGET } from "../../test/e2e/harness.ts";
+import { type Case, casesOf, liveSavesOf } from "../common/plan.ts";
 
 function variable(name: string): string {
   const value = process.env[name];
@@ -50,8 +51,8 @@ const MIXED = /^mixed-(release|saves|fill|all)$/u.exec(VARIANT);
 if (!["as-shipped", "kept-cache", "whole", "restored", "trace", "cold-save", "turn-replay"].includes(VARIANT) && !CHAIN && !MIXED) {
   throw new Error(`BENCH_VARIANT is ${VARIANT}: no variant of the benchmark's (./settings.ts VARIANT)`);
 }
-/** The live saves a run takes before its release. */
-export const LIVE_SAVES = VARIANT === "whole" || VARIANT === "cold-save" ? 0 : CHAIN ? Number(CHAIN[1]) - 1 : 1;
+/** The live saves a run of the case takes before its release. */
+export const livesOf = (asked: Case): number => (VARIANT === "whole" || VARIANT === "cold-save" ? 0 : CHAIN ? Number(CHAIN[1]) - 1 : liveSavesOf(asked));
 /** The load a mixed variant's restores run beside, or null. */
 export const MIXED_LOAD = (MIXED?.[1] ?? null) as "release" | "saves" | "fill" | "all" | null;
 /**
@@ -77,14 +78,8 @@ export const COMMON = new URL("../common/", import.meta.url);
 export const readCommon = (relative: string): string => readFileSync(new URL(relative, COMMON), "utf8");
 export const PROFILES = JSON.parse(readCommon("store/profiles.json")) as Readonly<Record<string, { readonly emulated: boolean }>>;
 if (!PROFILES[PROFILE]) throw new Error(`BENCH_PROFILE is ${PROFILE}, not one of ${Object.keys(PROFILES).join(", ")}`);
-const ALL_CASES = JSON.parse(readCommon("cases.json")) as readonly { readonly fixture: string; readonly size_mib: number }[];
-const ASKED = (process.env["BENCH_CASES"] ?? "").split(/[\s,]+/u).filter(Boolean);
-/** The cases asked, as fixture/MiB, of the benchmark's fixtures at any size; every case of cases.json where none is. */
-export const CASES = ASKED.length === 0 ? ALL_CASES : ASKED.map((asked) => {
-  const [fixture = "", size = ""] = asked.split("/");
-  if (!ALL_CASES.some((each) => each.fixture === fixture) || !/^[1-9][0-9]*$/u.test(size)) throw new Error(`BENCH_CASES asks for ${asked}, no fixture/MiB of the benchmark's fixtures`);
-  return { fixture, size_mib: Number(size) };
-});
+/** The cases asked (BENCH_CASES, bench/common/plan.ts); every case of cases.json where none is. */
+export const CASES = casesOf(process.env);
 
 /**
  * The target alasio is installed on: the host alone. The harness runs node, nsenter, iptables and

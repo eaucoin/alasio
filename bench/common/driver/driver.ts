@@ -398,7 +398,7 @@ const saysLoopbackKept = (notice: string | null): boolean => notice !== null && 
  */
 export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixture, runId: string, t0 = now(), unchecked = false) {
   const t0Wall = Date.now();
-  const task = taking(endpoint, sessionId, (bayma, run) => probeTask(bayma, run, t0, t0Wall), Bayma.connectWhenUp);
+  const task = taking(endpoint, sessionId, (bayma, run) => probeTask(bayma, run, t0, t0Wall, unchecked), Bayma.connectWhenUp);
   if (task !== null) return task;
   return controlling(endpoint, sessionId, async (bayma) => {
     const connected = now();
@@ -448,12 +448,12 @@ export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixt
   }, Bayma.connectWhenUp);
 }
 
-/** The probe of a task: its first answer, then everything it holds read back. */
-async function probeTask(bayma: Bayma, run: Run, t0: bigint, t0Wall: number) {
+/** The probe of a task: its first answer, then everything it holds read back, which ends it; `unchecked`, its first answer alone. */
+async function probeTask(bayma: Bayma, run: Run, t0: bigint, t0Wall: number, unchecked: boolean) {
   const connected = now();
   const { value: first, notice } = await firstOfTask(bayma, run, source);
   const firstEnd = now();
-  const verified = await verifyTask(bayma, run, source).catch((error: unknown) => ({ failures: [`verify failed: ${String(error instanceof Error ? error.message : error).slice(0, 3000)}`] }) as Record<string, unknown>);
+  const verified: Record<string, unknown> = unchecked ? { failures: [] } : await verifyTask(bayma, run, source).catch((error: unknown) => ({ failures: [`verify failed: ${String(error instanceof Error ? error.message : error).slice(0, 3000)}`] }) as Record<string, unknown>);
   const verifyEnd = now();
   const failures = failuresOf(verified, first, "marker" in verified ? markerOfVerify(run) : null);
   const kind = (name: string) => (verified[name] ?? null) as boolean | null;

@@ -402,6 +402,8 @@ async function start(run: Run): Promise<Instance> {
 function end(instance: Instance): void {
   spawnSync("runc", ["--root", RUNC_ROOT, "kill", instance.id, "KILL"], { stdio: "ignore" });
   spawnSync("runc", ["--root", RUNC_ROOT, "delete", "--force", instance.id], { stdio: "ignore" });
+  // What the kernel still holds of its connections would keep the next restore of them from their addresses.
+  spawnSync("nsenter", [`--net=${NETNS}`, "ss", "--tcp", "--all", "--kill"], { stdio: "ignore" });
   try {
     process.kill(Number(readFileSync(instance.holder, "utf8")), "SIGKILL");
   } catch {
