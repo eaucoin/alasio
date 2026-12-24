@@ -7,6 +7,7 @@
  *   node driver.mjs gaps   --url U [--header ...] --session S --fixture F
  *   node driver.mjs probe  --url U [--header ...] --session S --fixture F --run-id R [--t0-ns T]
  *   node driver.mjs first  --url U [--header ...] --session S --fixture F
+ *   node driver.mjs step   --url U [--header ...] --session S
  *   node driver.mjs close  --url U [--header ...] --session S
  *   node driver.mjs code   --fixture F --method M
  *   node driver.mjs now
@@ -25,6 +26,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 import { codeOf, kindsOf, RUNTIMES } from "./runtimes.ts";
+import { failuresOf, firstOfTask, isTaskOrGroup, markerOfVerify, type Run, runOf, setupTask, stepTask, verifyTask, watchTask } from "./task-run.ts";
 
 export const FIXTURES = ["idle", "poller", "fan-out", "saturating", "saturating-4", "repl-bun", "repl-bun-checkpointed", "repl-python", "repl-python-checkpointed", "runtimes"] as const;
 export type Fixture = (typeof FIXTURES)[number];
@@ -64,6 +66,7 @@ interface ExecAnswer {
   readonly stdout_text?: string;
   readonly stderr_text?: string;
   readonly error_text?: string;
+  readonly result_text?: string;
   readonly notice?: string;
 }
 
@@ -100,7 +103,7 @@ export function timedFetch(asked: Asked, fetchImpl: typeof fetch = fetch): (url:
 }
 
 /** A connected client of a bayma. */
-class Bayma {
+export class Bayma {
   private readonly client: Client;
 
   private constructor(client: Client) {
@@ -142,14 +145,17 @@ class Bayma {
     let answer = await this.call<ExecAnswer>("exec", { session_id: sessionId, code, yield_time_ms: 300_000 });
     let stdout = answer.stdout_text ?? "";
     let stderr = answer.stderr_text ?? "";
+    // What a Lean session's commands say comes as the exec's result.
+    let result = answer.result_text ?? "";
     const notice = answer.notice ?? null;
     while (answer.done === false) {
       answer = await this.call<ExecAnswer>("wait", { session_id: sessionId, exec_id: answer.exec_id, from_seq: answer.next_seq, yield_time_ms: 300_000 });
       stdout += answer.stdout_text ?? "";
       stderr += answer.stderr_text ?? "";
+      result += answer.result_text ?? "";
     }
     if (answer.error_text) throw new Error(`the exec failed: ${answer.error_text}${notice === null ? "" : `; bayma's notice: ${notice}`}`);
-    return { stdout, stderr, notice };
+    return { stdout: stdout + (stdout === "" ? result : ""), stderr, notice };
   }
 
   /** Runs `code`, which prints `BENCH:<json>`, and parses that line; with the exec's stderr. */
@@ -158,6 +164,23 @@ class Bayma {
     const line = stdout.split("\n").findLast((each) => each.startsWith("BENCH:"));
     if (line === undefined) throw new Error(`the exec printed no result: ${stdout.slice(-2000)}`);
     return { value: JSON.parse(line.slice("BENCH:".length)) as T, stderr, notice };
+  }
+
+  private readonly taken = new Set<string>();
+
+  /** Takes control of the sessions it has not taken yet. */
+  async take(...ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      if (this.taken.has(id)) continue;
+      await this.call("session.acquire_controller", { session_id: id });
+      this.taken.add(id);
+    }
+  }
+
+  /** Lets go of every session taken, those `more` names among them. */
+  async release(...more: readonly string[]): Promise<void> {
+    for (const id of [...this.taken, ...more]) await this.call("session.release_controller", { session_id: id }).catch(() => undefined);
+    this.taken.clear();
   }
 
   close(): Promise<void> {
@@ -222,6 +245,7 @@ export interface SetupOptions {
 export async function setup(endpoint: Endpoint, { fixture, sizeMib, runId, rateMibS, workspace, sides }: SetupOptions): Promise<Record<string, unknown>> {
   const bayma = await Bayma.connect(endpoint);
   try {
+    if (isTaskOrGroup(fixture)) return await setupTask(bayma, { fixture, sizeMib, runId, workspace }, source);
     const { session } = await bayma.call<{ session: { session_id: string } }>("session.create", { runtime: runtimeOf(fixture), title: `bench ${fixture} ${runId}`, cwd: workspace });
     const started = now();
     const { value: installed } = await bayma.bench<Record<string, unknown>>(session.session_id, installer(fixture, { fixture, sizeMib, runId, rateMibS, workspace }));
@@ -317,10 +341,10 @@ async function checkRuntimes(bayma: Bayma, sessionId: string): Promise<Record<st
   return said;
 }
 
-export const mark = (endpoint: Endpoint, sessionId: string, fixture: Fixture) =>
+export const mark = (endpoint: Endpoint, sessionId: string, fixture: Fixture) => watched(endpoint, sessionId, "mark") ??
   controlling(endpoint, sessionId, async (bayma) => ({ ...(await bayma.bench<Record<string, unknown>>(sessionId, call(fixture, "mark"))).value, at_ns: String(now()) }));
 
-export const gaps = (endpoint: Endpoint, sessionId: string, fixture: Fixture) =>
+export const gaps = (endpoint: Endpoint, sessionId: string, fixture: Fixture) => watched(endpoint, sessionId, "gaps") ??
   controlling(endpoint, sessionId, async (bayma) => ({ ...(await bayma.bench<Record<string, unknown>>(sessionId, call(fixture, "gaps"))).value, at_ns: String(now()) }));
 
 /**
@@ -328,7 +352,28 @@ export const gaps = (endpoint: Endpoint, sessionId: string, fixture: Fixture) =>
  * verify after it, which reads every page: a restore that is the load beside another's, not one measured.
  */
 export const first = (endpoint: Endpoint, sessionId: string, fixture: Fixture) =>
+  taking(endpoint, sessionId, async (bayma, run) => ({ ...(await firstOfTask(bayma, run, source)).value, at_ns: String(now()) }), Bayma.connectWhenUp) ??
   controlling(endpoint, sessionId, async (bayma) => ({ ...(await bayma.bench<Record<string, unknown>>(sessionId, call(fixture, "first"))).value, at_ns: String(now()) }), Bayma.connectWhenUp);
+
+/** As controlling, for a run of a task (./task-run.ts), whose sessions it takes and leaves to the next command's client; null where `session` is a session's id. */
+function taking<T>(endpoint: Endpoint, session: string, use: (bayma: Bayma, run: Run) => Promise<T>, connect = Bayma.connect): Promise<T> | null {
+  const run = runOf(session);
+  if (run === null) return null;
+  return (async () => {
+    const bayma = await connect(endpoint);
+    try {
+      return await use(bayma, run);
+    } finally {
+      await bayma.release();
+      await bayma.close();
+    }
+  })();
+}
+
+const watched = (endpoint: Endpoint, session: string, call: "mark" | "gaps") => taking(endpoint, session, async (bayma, run) => ({ ...(await watchTask(bayma, run, source, call)), at_ns: String(now()) }));
+
+/** What a run does between two saves of it: a long session's next calls. */
+export const step = (endpoint: Endpoint, session: string) => taking(endpoint, session, (bayma, run) => stepTask(bayma, run)) ?? Promise.resolve({});
 
 /** What a fixture's verify answers. */
 interface Verified {
@@ -353,6 +398,8 @@ const saysLoopbackKept = (notice: string | null): boolean => notice !== null && 
  */
 export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixture, runId: string, t0 = now(), unchecked = false) {
   const t0Wall = Date.now();
+  const task = taking(endpoint, sessionId, (bayma, run) => probeTask(bayma, run, t0, t0Wall), Bayma.connectWhenUp);
+  if (task !== null) return task;
   return controlling(endpoint, sessionId, async (bayma) => {
     const connected = now();
     const { value: first, stderr: firstStderr, notice } = await bayma.bench<Record<string, unknown>>(sessionId, call(fixture, "first"));
@@ -401,10 +448,45 @@ export async function probe(endpoint: Endpoint, sessionId: string, fixture: Fixt
   }, Bayma.connectWhenUp);
 }
 
+/** The probe of a task: its first answer, then everything it holds read back. */
+async function probeTask(bayma: Bayma, run: Run, t0: bigint, t0Wall: number) {
+  const connected = now();
+  const { value: first, notice } = await firstOfTask(bayma, run, source);
+  const firstEnd = now();
+  const verified = await verifyTask(bayma, run, source).catch((error: unknown) => ({ failures: [`verify failed: ${String(error instanceof Error ? error.message : error).slice(0, 3000)}`] }) as Record<string, unknown>);
+  const verifyEnd = now();
+  const failures = failuresOf(verified, first, "marker" in verified ? markerOfVerify(run) : null);
+  const kind = (name: string) => (verified[name] ?? null) as boolean | null;
+  return {
+    t0_ns: String(t0),
+    t0_wall_ms: t0Wall,
+    first_request_ns: connecting.first_request_ns,
+    initialize_answered_ns: connecting.initialize_answered_ns,
+    initialized_ns: connecting.initialized_ns,
+    refusals: connecting.refusals,
+    connected_ns: String(connected),
+    first_exec_end_ns: String(firstEnd),
+    verify_end_ns: String(verifyEnd),
+    first_exec_ms: ms(t0, firstEnd),
+    verify_ms: ms(firstEnd, verifyEnd),
+    notice,
+    ok: failures.length === 0,
+    failure: failures.length === 0 ? null : failures.join("; "),
+    correctness: { marker: !failures.includes("the marker is not the run's"), memory: kind("memory"), children: kind("children"), file: kind("file"), socket: (verified["socket"] ?? null) as Verified["socket"], running: kind("running"), notice, notice_agrees: null },
+    workload_rss_bytes: Number(verified["rss_bytes"] ?? 0),
+    first,
+    first_stderr: "",
+    verified,
+  };
+}
+
 export async function close(endpoint: Endpoint, sessionId: string): Promise<Record<string, unknown>> {
   const bayma = await Bayma.connect(endpoint);
   try {
-    await bayma.call("session.close", { session_id: sessionId });
+    for (const { id } of runOf(sessionId)?.held ?? [{ id: sessionId }]) {
+      await bayma.take(id);
+      await bayma.call("session.close", { session_id: id });
+    }
     return { closed: sessionId };
   } finally {
     await bayma.close();
@@ -428,6 +510,8 @@ export function endpointOf(values: { readonly url?: string | undefined; readonly
 }
 
 function fixtureOf(value: string | undefined): Fixture {
+  // A task goes by its run's word once it is set up (./task-run.ts).
+  if (value !== undefined && isTaskOrGroup(value)) return value as Fixture;
   const found = FIXTURES.find((fixture) => fixture === value);
   if (!found) throw new Error(`--fixture is one of ${FIXTURES.join(", ")}`);
   return found;
@@ -488,8 +572,9 @@ async function main(argv: readonly string[]): Promise<unknown> {
   if (command === "probe") {
     return probe(endpoint, sessionId, fixtureOf(values.fixture), required(values["run-id"], "run-id"), values["t0-ns"] ? BigInt(values["t0-ns"]) : now(), values.unchecked);
   }
+  if (command === "step") return step(endpoint, sessionId);
   if (command === "close") return close(endpoint, sessionId);
-  throw new Error(`no command ${command}: setup, setup-runtime, warm-dotnet, mark, gaps, first, probe, close, code or now`);
+  throw new Error(`no command ${command}: setup, setup-runtime, warm-dotnet, mark, gaps, first, step, probe, close, code or now`);
 }
 
 // Run as a program, not imported, nor bundled into another's (../driver/build.ts).

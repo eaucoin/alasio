@@ -10,12 +10,12 @@
  * root, with the store's variables (../common/store/s3.ts) in the environment.
  *
  *   node harness.ts --profile P --work DIR --host host.json --store store.json --dist DIR
- *     --out results.jsonl [--target host] [--runs 5] [--cases 'idle/16 poller/200 ...']
+ *     --out results.jsonl [--target host] [--runs 5]
  *     [--rounds converge|phaul|none] [--pre-dump-mode read|splice] [--stop full|chain]
  *     [--variants 'lazy eager'] [--lazy-pages-criu criu] [--variant-suffix S]
  *
- * --dist is common's bundles (driver.mjs, s3.mjs); --cases, `<fixture>/<MiB>` words, all of
- * ../common/cases.json where empty.
+ * --dist is common's bundles (driver.mjs, s3.mjs). Its cases, and how each is saved and restored, are the
+ * environment's (../common/plan.ts); BENCH_COLD, there, is of its two restores, warm and cold: fetch the eager one.
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -24,6 +24,7 @@ import { dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 
 import { config as ociConfig } from "../common/oci/config.ts";
+import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
 import { list, remove, storeFromEnvironment, upload } from "../common/store/s3.ts";
 
 const here = dirname(new URL(import.meta.url).pathname);
@@ -61,6 +62,17 @@ const PAGE = 4096;
  * Standard (85 MB/s) takes. Past it the restore fails, and says so (README.md).
  */
 const RESTORE_TIMEOUT_MS = 300_000;
+/** How much longer its verify may take, which works through what it holds. */
+const VERIFY_ALLOWANCE_MS = 900_000;
+/** How long the driver has to set a case up, and to answer any other command. */
+const SETUP_TIMEOUT_MS = 1_800_000;
+const DRIVER_TIMEOUT_MS = 600_000;
+
+/**
+ * The cases that hold a C# session: no pre-dump, as CRIU 4.3.1 dumps no memfd .NET maps twice on top of a pre-dump,
+ * which has no image of it.
+ */
+const wholeAlone = (fixture: string): boolean => fixture.startsWith("csharp-") || ["runtimes", "long-session", "cells", "cell-programs", "system-programs"].includes(fixture);
 
 const now = (): bigint => process.hrtime.bigint();
 const msBetween = (from: bigint, to: bigint): number => Number(to - from) / 1e6;
@@ -77,7 +89,6 @@ const { values: options } = parseArgs({
     logs: { type: "string" },
     out: { type: "string" },
     runs: { type: "string", default: "5" },
-    cases: { type: "string", default: "" },
     rounds: { type: "string", default: "converge" },
     "pre-dump-mode": { type: "string", default: "read" },
     stop: { type: "string", default: "full" },
@@ -182,7 +193,9 @@ async function within<T>(promise: Promise<T>, ms: number, late: string): Promise
 
 /** The JSON object a driver command prints. */
 async function driven(command: string, args: readonly string[]): Promise<Record<string, unknown>> {
-  const { status, stdout, stderr } = await started(process.execPath, [driver, command, ...args]).ended;
+  const ran = started(process.execPath, [driver, command, ...args]);
+  const limit = command === "setup" ? SETUP_TIMEOUT_MS : command === "probe" ? RESTORE_TIMEOUT_MS + VERIFY_ALLOWANCE_MS : DRIVER_TIMEOUT_MS;
+  const { status, stdout, stderr } = await within(ran.ended, limit, `driver ${command} had not ended within ${limit / 1000} s`).finally(() => ran.child.kill("SIGKILL"));
   if (status !== 0) throw new Error(`driver ${command}: ${stderr.trim().slice(-4000)}`);
   return JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
 }
@@ -489,8 +502,8 @@ function emit(run: Run, phase: string, variant: string, ok: boolean, failure: st
   appendFileSync(out, `${JSON.stringify(line)}\n`);
 }
 
-function prepare(c: Case, run: number): Run {
-  const runId = `${c.fixture}-${c.sizeMib}-${profile}-${run}`;
+function prepare(c: Case, run: number, name = ""): Run {
+  const runId = `${c.fixture}-${c.sizeMib}-${profile}-${run}${name}`;
   const dir = join(work, "runs", runId);
   const attach = join(dir, "attach");
   rmSync(dir, { recursive: true, force: true });
@@ -562,7 +575,7 @@ interface Saved {
  * `manifest-<kind>/chain.json`, which the restores read the order of the image's directories
  * from, last.
  */
-async function save(run: Run, instance: Instance, kind: "live" | "stop", base: readonly string[] | null): Promise<Saved> {
+async function save(run: Run, instance: Instance, kind: string, stops: boolean, base: readonly string[] | null): Promise<Saved> {
   const before = await bucketBytes(run);
   const t0 = now();
   const done: Round[] = [];
@@ -574,7 +587,7 @@ async function save(run: Run, instance: Instance, kind: "live" | "stop", base: r
     });
   };
   let parent = base?.at(-1) ?? null;
-  if (base && rounds !== "none") {
+  if (base && rounds !== "none" && !wholeAlone(run.fixture)) {
     do {
       const round = checkpoint(run, instance, `${kind}-pre${done.length + 1}`, parent, "pre-dump");
       done.push(round);
@@ -582,7 +595,7 @@ async function save(run: Run, instance: Instance, kind: "live" | "stop", base: r
       parent = round.name;
     } while (goesOn(done));
   }
-  const dump = checkpoint(run, instance, kind, parent, kind === "live" ? "leave-running" : "stop");
+  const dump = checkpoint(run, instance, kind, parent, stops ? "stop" : "leave-running");
   put(kind);
   const chain = [...(base ?? []), ...done.map(({ name }) => name), kind];
   const manifest = join(run.stage, `manifest-${kind}`);
@@ -751,7 +764,7 @@ interface Probed {
  * page and ends (lazy), or when `runc restore` returns (eager: CRIU loads every page before the
  * tasks run on).
  */
-async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chain: readonly string[], index: number): Promise<void> {
+async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chain: readonly string[], index: number, keep = false, more: Record<string, unknown> = {}): Promise<Instance | null> {
   const phase = `restore-${warmth}`;
   const restoreDir = join(run.dir, `restore-${index}`);
   const workDir = join(restoreDir, "work");
@@ -759,8 +772,9 @@ async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chai
   const instance = bundleOf(run.attach);
   let images: Images | null = null;
   let daemon: Helper | null = null;
+  let kept = false;
   const t0 = now();
-  const left = ((deadline) => () => Math.max(0, deadline - Date.now()))(Date.now() + RESTORE_TIMEOUT_MS);
+  const left = ((deadline) => () => Math.max(0, deadline - Date.now()))(Date.now() + RESTORE_TIMEOUT_MS + VERIFY_ALLOWANCE_MS);
   const probe = started(process.execPath, [driver, "probe", ...run.endpoint, "--session", run.session, "--fixture", run.fixture, "--run-id", run.runId, "--t0-ns", String(t0)]);
   try {
     images = warmth === "warm" ? staged(run, chain) : variant === "lazy" ? await mounted(run, restoreDir) : await downloaded(run, restoreDir);
@@ -782,7 +796,7 @@ async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chai
       throw new Error(`${(error as Error).message}${criuErrors(join(workDir, "restore.log"))}`);
     }
     const restored = now();
-    const probed = await within(Promise.race([probe.ended, stopsBefore(instance, probe.ended)]), left(), `the probe had not answered within the restore's bound of ${RESTORE_TIMEOUT_MS / 1000} s`);
+    const probed = await within(Promise.race([probe.ended, stopsBefore(instance, probe.ended)]), left(), `the probe had not answered within the restore's bound of ${(RESTORE_TIMEOUT_MS + VERIFY_ALLOWANCE_MS) / 1000} s`);
     if (probed.status !== 0) {
       const state = spawnSync("runc", ["--root", RUNC_ROOT, "state", instance.id], { encoding: "utf8" });
       const daemonSaid = daemon ? ` criu lazy-pages: ${daemon.child.exitCode === null ? "running" : `ended ${daemon.child.exitCode}`}.` : "";
@@ -790,12 +804,13 @@ async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chai
       throw new Error(`the probe failed: ${probed.stderr.trim().slice(-4000)} (the instance: ${(state.stdout || state.stderr).replace(/\s+/gu, " ").trim()}.${daemonSaid} The kernel: ${kernel})`);
     }
     const said = JSON.parse(probed.stdout.trim().split("\n").at(-1) ?? "") as Probed;
+    if (said.first_exec_ms > RESTORE_TIMEOUT_MS) throw new Error(`the first exec answered ${Math.round(said.first_exec_ms)} ms after the restore was asked, past the ${RESTORE_TIMEOUT_MS / 1000} s a restore has`);
     const helpers = [...(daemon ? [daemon] : []), ...images.helpers];
     const current = cgroupBytes(instance, "memory.current");
     const memory = current === null ? null : current + helpers.reduce((sum, each) => sum + rssUnder(each.child), 0);
     let resident = restored;
     if (daemon) {
-      const ended = await within(daemon.ended, left(), `criu lazy-pages had not loaded every page within the restore's bound of ${RESTORE_TIMEOUT_MS / 1000} s`);
+      const ended = await within(daemon.ended, left(), `criu lazy-pages had not loaded every page within the restore's bound of ${(RESTORE_TIMEOUT_MS + VERIFY_ALLOWANCE_MS) / 1000} s`);
       resident = now();
       if (ended.status !== 0) throw new Error(`criu lazy-pages failed: ${ended.stderr.trim()}${criuErrors(join(workDir, "lazy-pages.log"))}`);
     }
@@ -815,12 +830,15 @@ async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chai
       memory_peak_bytes: peak === null ? null : peak + helpersPeak,
       memory_bytes: memory,
       workload_rss_bytes: said.workload_rss_bytes,
-    }, said.correctness, { ...images.details, ready_ms: msBetween(t0, ready), runc_restore_ms: msBetween(ready, restored), cgroup_peak_bytes: peak, cgroup_current_bytes: current, helper_peak_bytes: helperPeaks, probe: said });
+    }, said.correctness, { ...images.details, ready_ms: msBetween(t0, ready), runc_restore_ms: msBetween(ready, restored), cgroup_peak_bytes: peak, cgroup_current_bytes: current, helper_peak_bytes: helperPeaks, probe: said, ...more });
+    kept = keep && said.ok;
+    return kept ? instance : null;
   } catch (error) {
     probe.child.kill("SIGKILL");
-    emit(run, phase, variant, false, (error as Error).message, nulls(RESTORE_METRICS), UNCHECKED, {});
+    emit(run, phase, variant, false, (error as Error).message, nulls(RESTORE_METRICS), UNCHECKED, more);
+    return null;
   } finally {
-    end(instance);
+    if (!kept) end(instance);
     if (daemon) kill(daemon);
     await images?.release().catch(() => {});
     keepLogs(run, restoreDir);
@@ -839,31 +857,128 @@ function putBack(run: Run): void {
   must("cp", ["-a", "--reflink=auto", copyOf(run), run.attach]);
 }
 
+/** The case set up in a new instance, up to SETUP_TRIES of them, a row of how it went; null where none was. */
+async function setUp(c: Case, number: number, first: Variant, name = ""): Promise<{ readonly run: Run; readonly instance: Instance } | null> {
+  const failures: string[] = [];
+  const from = now();
+  for (;;) {
+    const run = prepare(c, number, name);
+    let instance: Instance | null = null;
+    try {
+      instance = await start(run);
+      const { session_id, ...said } = await driven("setup", [...run.endpoint, "--fixture", run.fixture, "--size-mib", String(run.sizeMib), "--run-id", run.runId, "--rate-mib-s", String(host.copy_mib_s)]);
+      run.session = String(session_id);
+      emit(run, "setup", first, true, null, {}, UNCHECKED, { failures, setup_ms: msBetween(from, now()), said });
+      return { run, instance };
+    } catch (error) {
+      failures.push((error as Error).message);
+      if (instance) end(instance);
+      if (failures.length === SETUP_TRIES) {
+        emit(run, "setup", first, false, `not set up in ${SETUP_TRIES} tries: ${failures.at(-1)}`, {}, UNCHECKED, { failures });
+        removeTree(run.dir);
+        return null;
+      }
+    }
+  }
+}
+
+/** The case in an instance that is never saved, asked what a restored one is. */
+async function unsaved(c: Case, number: number): Promise<void> {
+  const first = variants[0] ?? "lazy";
+  const ready = await setUp(c, number, first, "-unsaved");
+  if (ready === null) return;
+  const { run, instance } = ready;
+  const session = [...run.endpoint, "--session", run.session, "--fixture", run.fixture];
+  try {
+    await driven("mark", session);
+    await sleep(5_000);
+    const gaps = await driven("gaps", session);
+    const failures: string[] = [];
+    for (let round = 1; round <= liveSavesOf({ fixture: c.fixture, size_mib: c.sizeMib }); round++) failures.push(...(((await driven("step", session))["failures"] as string[] | undefined) ?? []));
+    const probed = (await driven("probe", [...session, "--run-id", run.runId])) as unknown as Probed;
+    if (probed.failure !== null) failures.push(probed.failure);
+    emit(run, "unsaved", first, failures.length === 0, failures.length === 0 ? null : failures.join("; "), {
+      unavailable_ms: gaps["max_gap_ms"] as number, slowdown: (gaps["slowdown"] as number | null) ?? null, first_exec_ms: probed.first_exec_ms, verify_ms: probed.verify_ms, workload_rss_bytes: probed.workload_rss_bytes,
+    }, probed.correctness, { gaps, probe: probed });
+  } catch (error) {
+    emit(run, "unsaved", first, false, (error as Error).message, {}, UNCHECKED, {});
+  } finally {
+    end(instance);
+    removeTree(run.dir);
+  }
+}
+
+/** Saves the instance and restores it from the save, over and over, each time the one the last restore left; the first that goes wrong ends the run. */
+async function cycles(run: Run, first: Instance, variant: Variant, count: number): Promise<void> {
+  let instance: Instance | null = first;
+  for (let cycle = 1; cycle <= count && instance !== null; cycle++) {
+    const kind = `cycle-${cycle}`;
+    let saved: Saved;
+    try {
+      saved = await save(run, instance, kind, true, null);
+      emit(run, "save-stop", variant, true, null, saved.metrics, UNCHECKED, { ...saved.details, cycle });
+    } catch (error) {
+      emit(run, "save-stop", variant, false, (error as Error).message, nulls(SAVE_METRICS), UNCHECKED, { cycle });
+      return;
+    } finally {
+      end(instance);
+      instance = null;
+    }
+    dropCaches();
+    instance = await restore(run, variant, "warm", saved.chain, cycle, cycle < count, { cycle });
+    removeTree(join(run.stage, kind));
+  }
+}
+
 /**
  * One run of a case. Every phase of it is emitted: one that failed with
  * why, and each one after it, which then did not run, with the failure that stopped it.
  */
 async function runCase(c: Case, number: number): Promise<void> {
-  const run = prepare(c, number);
-  const order = number % 2 === 1 ? variants : [...variants].reverse();
+  const asked = { fixture: c.fixture, size_mib: c.sizeMib };
+  const ways = coldsOf(process.env);
+  const mine = variants.filter((variant) => (variant === "lazy" ? ways.lazy : ways.fetch));
+  const order = number % 2 === 1 ? mine : [...mine].reverse();
   // The saves are the same for every variant and go under the first.
-  const first = variants[0] ?? "lazy";
-  const phases = [["save-live", first], ["save-stop", first], ...order.map((variant) => ["restore-warm", variant]), ...order.map((variant) => ["restore-cold", variant])];
-  let instance: Instance | null = null;
-  const failSave = (phase: string) => (error: unknown) => {
-    emit(run, phase, first, false, (error as Error).message, nulls(SAVE_METRICS), UNCHECKED, {});
-    throw new Error(`${phase} failed`);
-  };
+  const first = mine[0] ?? "lazy";
+  const returns = returnsOf(process.env, asked, number);
+  const ready = await setUp(c, number, first);
+  if (ready === null) return;
+  const { run } = ready;
+  let instance: Instance | null = ready.instance;
+  const session = [...run.endpoint, "--session", run.session, "--fixture", run.fixture];
+  const phases = [
+    ["save-live", first], ["save-stop", first],
+    ...(returns.warm ? order.map((variant) => ["restore-warm", variant]) : []), ...(returns.cold ? order.map((variant) => ["restore-cold", variant]) : []),
+  ];
   try {
-    instance = await start(run);
-    const set = await driven("setup", [...run.endpoint, "--fixture", run.fixture, "--size-mib", String(run.sizeMib), "--run-id", run.runId, "--rate-mib-s", String(host.copy_mib_s)]);
-    run.session = String(set["session_id"]);
-    await driven("mark", [...run.endpoint, "--session", run.session, "--fixture", run.fixture]);
-    const live = await save(run, instance, "live", []).catch(failSave("save-live"));
-    const gaps = await driven("gaps", [...run.endpoint, "--session", run.session, "--fixture", run.fixture]);
-    emit(run, "save-live", first, true, null, { ...live.metrics, unavailable_ms: gaps["max_gap_ms"] as number, slowdown: (gaps["slowdown"] as number | null) ?? null }, UNCHECKED, { ...live.details, gaps, setup: set });
+    if (cyclesOf(asked) > 0) {
+      phases.length = 0;
+      instance = null;
+      await cycles(run, ready.instance, first, cyclesOf(asked));
+      return;
+    }
+    let chain: readonly string[] = [];
+    for (let round = 1; round <= liveSavesOf(asked); round++) {
+      // One that fails leaves the instance running, as runc does: the next save is tried all the same.
+      try {
+        await driven("mark", session);
+        const live = await save(run, instance, round === 1 ? "live" : `live-${round}`, false, []);
+        chain = live.chain;
+        const gaps = await driven("gaps", session);
+        const failures = ((await driven("step", session))["failures"] as string[] | undefined) ?? [];
+        emit(run, "save-live", first, failures.length === 0, failures.length === 0 ? null : `after the save: ${failures.join("; ")}`, { ...live.metrics, unavailable_ms: gaps["max_gap_ms"] as number, slowdown: (gaps["slowdown"] as number | null) ?? null }, UNCHECKED, { ...live.details, gaps, save: round });
+      } catch (error) {
+        emit(run, "save-live", first, false, (error as Error).message, nulls(SAVE_METRICS), UNCHECKED, { save: round });
+      }
+      if (stopSave !== "chain") for (const name of readdirSync(run.stage)) if (name.startsWith("live")) removeTree(join(run.stage, name));
+    }
     phases.shift();
-    const stop = await save(run, instance, "stop", stopSave === "chain" ? live.chain : null).catch(failSave("save-stop"));
+    const stop = await save(run, instance, "stop", true, stopSave === "chain" ? chain : null).catch((error: unknown) => {
+      emit(run, "save-stop", first, false, (error as Error).message, nulls(SAVE_METRICS), UNCHECKED, {});
+      phases.shift();
+      throw new Error("save-stop failed");
+    });
     emit(run, "save-stop", first, true, null, stop.metrics, UNCHECKED, stop.details);
     phases.shift();
     end(instance);
@@ -879,10 +994,7 @@ async function runCase(c: Case, number: number): Promise<void> {
       phases.shift();
     }
   } catch (error) {
-    const reason = (error as Error).message;
-    // A phase that failed has emitted its own row; the ones after it did not run.
-    if (/^save-(live|stop) failed$/u.test(reason)) phases.shift();
-    for (const [phase = "", variant = ""] of phases) emit(run, phase, variant, false, `not run: ${reason}`, nulls(phase.startsWith("save") ? SAVE_METRICS : RESTORE_METRICS), UNCHECKED, {});
+    for (const [phase = "", variant = ""] of phases) emit(run, phase, variant, false, `not run: ${(error as Error).message}`, nulls(phase.startsWith("save") ? SAVE_METRICS : RESTORE_METRICS), UNCHECKED, {});
   } finally {
     if (instance) end(instance);
     await remove(store, run.prefix).then(
@@ -932,16 +1044,16 @@ async function pauseCheck(): Promise<void> {
   }
 }
 
-const cases: Case[] = options.cases
-  ? options.cases.split(/\s+/u).filter(Boolean).map((word) => {
-    const [fixture = "", size = ""] = word.split("/");
-    return { fixture, sizeMib: Number(size) };
-  })
-  : (JSON.parse(readFileSync(join(here, "../common/cases.json"), "utf8")) as { fixture: string; size_mib: number }[]).map(({ fixture, size_mib }) => ({ fixture, sizeMib: size_mib }));
+const cases: Case[] = casesOf(process.env).map(({ fixture, size_mib }) => ({ fixture, sizeMib: size_mib }));
 mkdirSync(dirname(out), { recursive: true });
 try {
   await pauseCheck();
-  for (let number = 1; number <= Number(options.runs); number++) for (const c of cases) await runCase(c, number);
+  for (let number = 1; number <= Number(options.runs); number++) {
+    for (const c of cases) {
+      if (hasControl(process.env, number)) await unsaved(c, number);
+      await runCase(c, number);
+    }
+  }
 } finally {
   for (const name of ["instances.log", "runc.log"]) if (existsSync(join(work, name))) copyFileSync(join(work, name), join(logs, name));
 }

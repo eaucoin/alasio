@@ -21,6 +21,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 
 import { config, HOOK } from "../common/oci/config.ts";
+import { type Case, casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
 
 const here = new URL(".", import.meta.url).pathname;
 const DRIVER = join(here, "../common/dist/driver.mjs");
@@ -34,7 +35,8 @@ const DOWNLOAD = ["--at-once", "16", "--range-bytes", String(16 << 20)];
 
 const RUNSC = "/usr/local/bin/runsc";
 const RCLONE = "/usr/local/bin/rclone";
-export const GVISOR_RELEASE = "release-20261223.0";
+/** The release this job runs, as install.sh installs the variant's. */
+const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.14", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
 export const RCLONE_VERSION = "v1.76.1";
 const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.36@sha256:2511ad9b5ed6065b6d52d4d2841703d50542191e8917332fc6327b61861b5f17";
 
@@ -62,6 +64,8 @@ const sleep = (wait: number) => new Promise<void>((resolve) => setTimeout(resolv
 
 /** How long any one command may take: a run whose command hangs fails, and the job goes on. */
 const COMMAND_TIMEOUT_MS = 600_000;
+/** How long the driver has to set a case up: one that installs packages and a model, or runs hundreds of cells, takes minutes. */
+const SETUP_TIMEOUT_MS = 1_800_000;
 
 interface Ran {
   readonly code: number | null;
@@ -146,7 +150,7 @@ function peakSampler(pids: () => readonly number[]) {
 
 const token = randomBytes(32).toString("hex");
 const endpointArgs = ["--url", URL_, "--header", `Authorization: Bearer ${token}`];
-const driver = <T>(command: string, args: readonly string[]): Promise<T> => json<T>(run(process.execPath, [DRIVER, command, ...endpointArgs, ...args], { what: `the driver's ${command}` }));
+const driver = <T>(command: string, args: readonly string[]): Promise<T> => json<T>(run(process.execPath, [DRIVER, command, ...endpointArgs, ...args], { what: `the driver's ${command}`, ...(command === "setup" ? { timeoutMs: SETUP_TIMEOUT_MS } : {}) }));
 const s3 = <T>(args: readonly string[]): Promise<T> => json<T>(run(process.execPath, [S3, ...args]));
 
 /** The bytes of the objects under `prefix`. */
@@ -162,6 +166,12 @@ const bucketBytes = async (prefix: string): Promise<number> => (await s3<{ bytes
 interface Setup {
   /** What the run's files and logs are named by. */
   readonly name: string;
+  /** The system its results are of. */
+  readonly system: "gvisor" | "gvisor-base" | "gvisor-fork";
+  /** The flags every one of its runsc commands takes, besides its root and its logs. */
+  readonly flags: readonly string[];
+  /** Whether it is the fork, whose saves are deltas of the last and which reads the bucket itself (saveLayered, coldStore). */
+  readonly layered: boolean;
   /** The variant its saves, its warm restore and its fetched cold restore carry. */
   readonly variant: string;
   /** runsc's `--host-settings`: `adjust` sets the host's memory settings as gVisor recommends. */
@@ -178,6 +188,9 @@ interface Setup {
 
 const TUNED: Setup = {
   name: "tuned",
+  system: "gvisor",
+  flags: [],
+  layered: false,
   variant: "fetch",
   hostSettings: "adjust",
   // Written through the page cache, which the upload then reads: README.md, "Tuning".
@@ -191,7 +204,27 @@ const TUNED: Setup = {
   },
 };
 
-const DEFAULTS: Setup = { name: "defaults", variant: "defaults", hostSettings: "check", checkpoint: [], background: true, warmDirect: false, lazy: null };
+/** Upstream's release the fork is built on, as TUNED. */
+const BASE: Setup = { ...TUNED, name: "base", system: "gvisor-base" };
+
+/** The fork, by its own command line alone, with the flags alasio ships it with (cluster/node). */
+const FORK: Setup = {
+  name: "fork",
+  system: "gvisor-fork",
+  variant: "fork",
+  layered: true,
+  flags: [
+    "--dirty-tracking=wp", "--app-huge-pages=false", "--restore-validate-files=all", "--working-set-window=3s", "--working-set-after-save=if-none",
+    "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false",
+  ],
+  hostSettings: "adjust",
+  checkpoint: ["--compression=none"],
+  background: true,
+  warmDirect: false,
+  lazy: null,
+};
+
+const DEFAULTS: Setup = { system: "gvisor", flags: [], layered: false, name: "defaults", variant: "defaults", hostSettings: "check", checkpoint: [], background: true, warmDirect: false, lazy: null };
 
 /** The host's settings `--host-settings=adjust` changes (runsc/hostsettings), as they are now. */
 const HOST_SETTINGS = ["/sys/kernel/mm/transparent_hugepage/shmem_enabled", "/sys/kernel/mm/transparent_hugepage/defrag", "/proc/sys/vm/max_map_count"];
@@ -209,7 +242,7 @@ function putHostSettings(values: Record<string, string>): void {
 }
 
 /** runsc's flags for every command of a sandbox: its root, its logs in `logDir`, its host settings. */
-const runscFlags = (setup: Setup, logDir: string) => [`--root=${ROOT}`, `--debug-log=${logDir}/`, `--host-settings=${setup.hostSettings}`];
+const runscFlags = (setup: Setup, logDir: string) => [`--root=${ROOT}`, `--debug-log=${logDir}/`, `--host-settings=${setup.hostSettings}`, ...setup.flags];
 
 const runsc = (setup: Setup, logDir: string, args: readonly string[], allowFail = false) => run(RUNSC, [...runscFlags(setup, logDir), ...args], { allowFail });
 
@@ -332,7 +365,7 @@ function sentryWarnings(logDir: string): string {
  *; and how much longer its probe may take for the verify exec.
  */
 const RESTORE_DEADLINE_MS = 300_000;
-const VERIFY_ALLOWANCE_MS = 120_000;
+const VERIFY_ALLOWANCE_MS = 900_000;
 
 /** How long a probe runs before the harness records what the sandbox is doing. */
 const SLOW_PROBE_MS = 120_000;
@@ -362,11 +395,11 @@ const NULL_SAVE = { save_total_ms: null, unavailable_ms: null, pause_reported_ms
 const NULL_RESTORE = { first_exec_ms: null, verify_ms: null, resident_ms: null, resident_how: null, memory_peak_bytes: null, memory_bytes: null, workload_rss_bytes: null };
 const NULL_CORRECTNESS = { marker: null, memory: null, children: null, file: null, socket: null, running: null, notice: null };
 
-function rowOf(common: Common, at: { fixture: string; size: number; run: number }, variant: string, phase: string, result: { ok: boolean; failure: string | null; metrics: Row; correctness?: Row; details?: Row }, mounted = false): Row {
+function rowOf(common: Common, at: { system: string; fixture: string; size: number; run: number }, variant: string, phase: string, result: { ok: boolean; failure: string | null; metrics: Row; correctness?: Row; details?: Row }, mounted = false): Row {
   const restore = phase.startsWith("restore");
   return {
     schema: 3,
-    system: "gvisor",
+    system: at.system,
     variant,
     target: "host",
     fixture: at.fixture,
@@ -389,6 +422,21 @@ function rowOf(common: Common, at: { fixture: string; size: number; run: number 
   };
 }
 
+type At = Parameters<typeof rowOf>[1];
+
+/** What the driver's probe says. */
+interface Probed {
+  readonly ok: boolean;
+  readonly failure: string | null;
+  readonly first_exec_ms: number;
+  readonly verify_ms: number;
+  readonly workload_rss_bytes: number;
+  readonly correctness: Row;
+  readonly verify_end_ns: string;
+  readonly first: Row;
+  readonly verified: Row;
+}
+
 const failed = (error: unknown) => ({ ok: false, failure: error instanceof Error ? error.message : String(error), metrics: {} });
 
 // ---------------------------------------------------------------- a run
@@ -401,8 +449,8 @@ interface Paths {
   readonly attach: string;
   readonly attachSaved: string;
   readonly bundle: string;
-  readonly live: string;
-  readonly stop: string;
+  /** Its `n`th save's image: the live ones' first, the one that ends it after. */
+  readonly image: (n: number) => string;
   readonly prefix: string;
 }
 
@@ -416,8 +464,7 @@ function pathsOf(profile: string, setup: Setup, fixture: string, size: number, r
     attach: join(dir, "attach"),
     attachSaved: join(dir, "attach.saved"),
     bundle: join(dir, "bundle"),
-    live: join(dir, "image-live"),
-    stop: join(dir, "image-stop"),
+    image: (n) => join(dir, `image-${n}`),
     prefix: `gvisor/${profile}/${id}/`,
   };
 }
@@ -457,10 +504,12 @@ async function restore(
   runId: string,
   sessionId: string,
   name: string,
-  prepare: () => Promise<{ readonly imagePath: string; readonly direct: boolean; readonly helpers: () => readonly number[]; readonly details: Row; readonly helperPeakBytes?: number }>,
+  prepare: () => Promise<{ readonly imagePath: string; readonly direct: boolean; readonly helpers: () => readonly number[]; readonly details: Row; readonly helperPeakBytes?: number; readonly layers?: readonly string[] }>,
+  keep = false,
 ): Promise<{ ok: boolean; failure: string | null; metrics: Row; correctness?: Row; details: Row }> {
   const logDir = join(p.logs, name);
   mkdirSync(logDir, { recursive: true });
+  let kept = false;
   await netUp();
   try {
     let helperPeak = 0;
@@ -473,7 +522,7 @@ async function restore(
       sampler = peakSampler(prepared.helpers);
       const restoreStart = now();
       await sandboxCommand(setup, logDir, join(p.logs, `${name}.out`), [
-        "restore", "--detach", `--bundle=${p.bundle}`, `--image-path=${prepared.imagePath}`, ...(setup.background ? ["--background"] : []), ...(prepared.direct ? ["--direct-io=on"] : ["--direct-io=off"]), p.id,
+        "restore", "--detach", `--bundle=${p.bundle}`, `--image-path=${prepared.imagePath}`, ...(setup.background ? ["--background"] : []), ...(prepared.direct ? ["--direct-io=on"] : ["--direct-io=off"]), ...(prepared.layers ?? []).map((layer) => `--layer-path=${layer}`), p.id,
       ]);
       const restored = now();
       const waited = runsc(setup, logDir, ["wait", "--restore", p.id]).then(() => now());
@@ -489,9 +538,7 @@ async function restore(
       // What the sandbox runs, for the logs, where the probe takes long past any restore's time.
       const slow = setTimeout(() => void describeSandbox(setup, logDir, p.id, join(p.logs, `${name}.slow`)), SLOW_PROBE_MS);
       const probed = await Promise.race([ok(probe, "the probe"), failed, ended]).finally(() => clearTimeout(slow));
-      const said = JSON.parse(probed.stdout.trim().split("\n").at(-1) ?? "") as {
-        ok: boolean; failure: string | null; first_exec_ms: number; verify_ms: number; workload_rss_bytes: number; correctness: Row; verify_end_ns: string;
-      };
+      const said = JSON.parse(probed.stdout.trim().split("\n").at(-1) ?? "") as Probed;
       if (said.first_exec_ms > RESTORE_DEADLINE_MS) throw new Error(`the first exec answered ${Math.round(said.first_exec_ms)} ms after the restore was asked, past the ${RESTORE_DEADLINE_MS / 1000} s a restore has`);
       const left = RESTORE_DEADLINE_MS - msBetween(t0, now());
       const residentAt = await Promise.race([waited, sleep(Math.max(0, left)).then((): never => {
@@ -502,6 +549,7 @@ async function restore(
       helperPeak += sampler.stop();
       sampler = undefined;
       const log = bootLog(logDir);
+      kept = keep && said.ok;
       return {
         ok: said.ok,
         failure: said.failure,
@@ -517,6 +565,8 @@ async function restore(
         correctness: said.correctness,
         details: {
           ...prepared.details,
+          verified: said.verified,
+          first: said.first,
           prepare_ms: msBetween(t0, restoreStart),
           runsc_restore_ms: msBetween(restoreStart, restored),
           resident_after_verify_ms: msBetween(BigInt(said.verify_end_ns), residentAt),
@@ -531,8 +581,10 @@ async function restore(
       writeFileSync(join(p.logs, `${name}.probe.err`), (await probe.done).stderr);
     }
   } finally {
-    await endInstance(setup, logDir, p.id);
-    await netDown();
+    if (!kept) {
+      await endInstance(setup, logDir, p.id);
+      await netDown();
+    }
   }
 }
 
@@ -556,136 +608,274 @@ interface Gaps {
   readonly slowdown: number | null;
 }
 
+/** The images a sandbox was saved to so far, the last one's layers last: what the fork's next save is a delta of. */
+interface Chain {
+  readonly images: { readonly path: string; readonly digest: string; readonly bytes: number }[];
+}
+
 /**
- * A save: `runsc checkpoint` into the run's staging directory (live: `--leave-running`, the
- * fixture's window around it), then the image uploaded; done when its last object is in.
+ * Whether the fork's next save is whole rather than a delta: where the images it would read from are more than 16, the
+ * deltas as large as their base together, or one of them more than half its size, as alasio decides it.
  */
-async function save(setup: Setup, logDir: string, p: Paths, live: boolean, mark?: () => Promise<unknown>, gaps?: () => Promise<Gaps>) {
-  const image = live ? p.live : p.stop;
-  const prefix = `${p.prefix}${live ? "live" : "stop"}/`;
-  const before = await bucketBytes(prefix);
+function wholeDue({ images }: Chain): boolean {
+  if (images.length === 0 || images.length + 1 > 16) return true;
+  const sizes = images.map(({ bytes }) => bytes);
+  const base = Math.max(...sizes);
+  const deltas = sizes.toSpliced(sizes.indexOf(base), 1);
+  return deltas.reduce((sum, each) => sum + each, 0) >= base || deltas.some((each) => each * 2 > base);
+}
+
+/**
+ * The run's `n`th save: `runsc checkpoint` into the run's staging directory (live: `--leave-running`, the
+ * fixture's window around it), then the image uploaded; done when its last object is in. `nth` is which of the
+ * sandbox's own saves it is, whose log is in `logDir`.
+ */
+async function save(setup: Setup, logDir: string, p: Paths, chain: Chain, n: number, nth: number, live: boolean, mark?: () => Promise<unknown>, gaps?: () => Promise<Gaps>) {
+  const image = p.image(n);
+  const parent = setup.layered && !wholeDue(chain) ? chain.images.at(-1) : undefined;
+  if (parent === undefined) chain.images.length = 0;
+  const summaryFile = join(p.logs, `save-${n}.json`);
   await mark?.();
   const t0 = now();
-  await runsc(setup, logDir, ["checkpoint", `--image-path=${image}`, ...(live ? ["--leave-running"] : []), ...setup.checkpoint, `--save-restore-exec-argv=${HOOK.join(" ")}`, p.id]);
+  await runsc(setup, logDir, [
+    "checkpoint", `--image-path=${image}`, ...(live ? ["--leave-running"] : []), ...setup.checkpoint, `--save-restore-exec-argv=${HOOK.join(" ")}${setup.layered && live ? " --leave-running" : ""}`,
+    ...(setup.layered ? [`--summary-file=${summaryFile}`, ...(live ? ["--precopy=auto", "--precopy-throttle=on", "--direct"] : []), ...(parent === undefined ? [] : [`--parent-image-path=${parent.path}`])] : []),
+    p.id,
+  ]);
   const saved = now();
+  const summary = setup.layered ? (JSON.parse(readFileSync(summaryFile, "utf8")) as { image: { digest: string }; save?: { pause_ms?: number }; precopy?: { rounds?: number; bytes?: number } | null }) : null;
+  // The fork's images are kept once each, by their digest, where each restore finds those it reads from.
+  const prefix = `${p.prefix}${summary === null ? `image-${n}` : `layers/${summary.image.digest}`}/`;
   const upload = await s3<{ files: number; bytes: number }>(["upload", image, prefix]);
   const t1 = now();
   const window = await gaps?.();
-  const pause = savePause(bootLog(logDir), live ? 0 : 1, live);
+  if (summary !== null) chain.images.push({ path: image, digest: summary.image.digest, bytes: dirBytes(image) });
+  const pause = summary === null ? savePause(bootLog(logDir), nth, live) : { ms: summary.save?.pause_ms ?? null, lines: [] };
   return {
     ok: true,
-    failure: null,
+    failure: null as string | null,
     metrics: {
       save_total_ms: msBetween(t0, t1),
       ...(window ? { unavailable_ms: window.max_gap_ms, slowdown: window.slowdown } : {}),
       pause_reported_ms: pause.ms,
-      precopy_passes: 0,
-      precopy_bytes: 0,
+      precopy_passes: summary?.precopy?.rounds ?? 0,
+      precopy_bytes: summary?.precopy?.bytes ?? 0,
       image_bytes: dirBytes(image),
-      uploaded_bytes: (await bucketBytes(prefix)) - before,
+      uploaded_bytes: await bucketBytes(prefix),
     },
-    details: { checkpoint_ms: msBetween(t0, saved), upload_ms: msBetween(saved, t1), upload, files: dirFiles(image), ...(window ? { gaps: window } : {}), sentry: pause.lines },
+    details: { save: n, delta: parent !== undefined, checkpoint_ms: msBetween(t0, saved), upload_ms: msBetween(saved, t1), upload, files: dirFiles(image), ...(window ? { gaps: window } : {}), sentry: pause.lines, ...(summary === null ? {} : { summary }) } as Row,
   };
 }
 
+interface Ready {
+  readonly sessionId: string;
+  readonly said: Row;
+}
+
+/** An instance booted and its case set up in it. */
+async function bootAndSetUp(job: Job, setup: Setup, p: Paths, logDir: string, { fixture, size_mib }: Case, runId: string): Promise<Ready> {
+  await makeAttach(p.attach);
+  writeBundle(p.bundle, p.id, p.attach);
+  mkdirSync(logDir, { recursive: true });
+  if (setup.hostSettings === "check") putHostSettings(job.runnerSettings);
+  await netUp();
+  await sandboxCommand(setup, logDir, join(logDir, "instance.out"), ["run", "--detach", `--bundle=${p.bundle}`, p.id]);
+  await portUp(120_000);
+  const said = await driver<Row>("setup", ["--fixture", fixture, "--size-mib", String(size_mib), "--run-id", runId, "--rate-mib-s", String(job.copyMibS)]);
+  return { sessionId: String(said["session_id"]), said };
+}
+
+/** As bootAndSetUp, a new instance up to SETUP_TRIES times; a row of how it went, and null where none was set up. */
+async function setUp(job: Job, setup: Setup, p: Paths, logDir: string, at: At, asked: Case, runId: string): Promise<Ready | null> {
+  const failures: string[] = [];
+  const from = now();
+  for (let tries = 1; tries <= SETUP_TRIES; tries++) {
+    try {
+      const ready = await bootAndSetUp(job, setup, p, logDir, asked, runId);
+      const { session_id: _, ...said } = ready.said;
+      emit(job, rowOf(job.common, at, setup.variant, "setup", { ok: true, failure: null, metrics: {}, details: { failures, setup_ms: msBetween(from, now()), said } }));
+      return ready;
+    } catch (error) {
+      failures.push(`${error instanceof Error ? error.message : String(error)}; ${sentryWarnings(logDir)}`);
+      await endInstance(setup, logDir, p.id);
+      await netDown();
+      rmSync(p.attach, { recursive: true, force: true });
+    }
+  }
+  emit(job, rowOf(job.common, at, setup.variant, "setup", { ok: false, failure: `not set up in ${SETUP_TRIES} tries: ${failures.at(-1)}`, metrics: {}, details: { failures } }));
+  return null;
+}
+
+/** The case in an instance that is never saved, asked what a restored one is: what it does wrong, or slower, is no restore's. */
+async function unsaved(job: Job, setup: Setup, asked: Case, runNo: number): Promise<void> {
+  const at = { system: setup.system, fixture: asked.fixture, size: asked.size_mib, run: runNo };
+  const p = pathsOf(job.common.profile, { ...setup, name: `${setup.name}-unsaved` }, asked.fixture, asked.size_mib, runNo);
+  const logDir = join(p.logs, "instance");
+  const runId = `unsaved-${p.id}-${process.env["GITHUB_RUN_ID"] ?? "local"}`;
+  rmSync(p.dir, { recursive: true, force: true });
+  rmSync(p.logs, { recursive: true, force: true });
+  const ready = await setUp(job, setup, p, logDir, at, asked, runId);
+  if (ready === null) return;
+  const { sessionId } = ready;
+  const session = ["--session", sessionId, "--fixture", asked.fixture];
+  try {
+    await driver("mark", session);
+    await sleep(5_000);
+    const window = await driver<Gaps>("gaps", session);
+    const failures: string[] = [];
+    for (let round = 1; round <= liveSavesOf(asked); round++) failures.push(...((await driver<{ failures?: string[] }>("step", session)).failures ?? []));
+    const said = JSON.parse((await run(process.execPath, [DRIVER, "probe", ...endpointArgs, ...session, "--run-id", runId], { timeoutMs: RESTORE_DEADLINE_MS + VERIFY_ALLOWANCE_MS })).stdout.trim().split("\n").at(-1) ?? "") as Probed;
+    const failure = [...failures, ...(said.failure === null ? [] : [said.failure])].join("; ");
+    emit(job, rowOf(job.common, at, setup.variant, "unsaved", {
+      ok: failure === "", failure: failure === "" ? null : failure,
+      metrics: { unavailable_ms: window.max_gap_ms, slowdown: window.slowdown, first_exec_ms: said.first_exec_ms, verify_ms: said.verify_ms, workload_rss_bytes: said.workload_rss_bytes },
+      correctness: said.correctness, details: { gaps: window, verified: said.verified, first: said.first },
+    }));
+  } catch (error) {
+    emit(job, rowOf(job.common, at, setup.variant, "unsaved", failed(error)));
+  } finally {
+    await endInstance(setup, logDir, p.id);
+    await netDown();
+    rmSync(p.dir, { recursive: true, force: true });
+  }
+}
+
 /**
- * One run of `setup`: setup, save-live, save-stop, restore-warm, and the cold restores (both
- * variants' for the tuned setup, odd runs fetched first, even runs through the mount first).
+ * One run of `setup`: setup, its live saves, save-stop, restore-warm, and the cold restores (both variants' for the
+ * tuned setup, odd runs fetched first, even runs through the mount first).
  */
-async function oneRun(job: Job, setup: Setup, fixture: string, size: number, runNo: number, pauseCheck: boolean): Promise<void> {
-  const at = { fixture, size, run: runNo };
+async function oneRun(job: Job, setup: Setup, asked: Case, runNo: number, pauseCheck: boolean): Promise<void> {
+  const { fixture, size_mib: size } = asked;
+  const at = { system: setup.system, fixture, size, run: runNo };
   const p = pathsOf(job.common.profile, setup, fixture, size, runNo);
   const runId = `gvisor-${job.common.profile}-${p.id}-${process.env["GITHUB_RUN_ID"] ?? "local"}`;
   const variant = setup.variant;
+  const returns = returnsOf(process.env, asked, runNo);
+  const colds = coldsOf(process.env);
   rmSync(p.dir, { recursive: true, force: true });
   rmSync(p.logs, { recursive: true, force: true });
-  await makeAttach(p.attach);
-  writeBundle(p.bundle, p.id, p.attach);
   const logDir = join(p.logs, "instance");
-  mkdirSync(logDir, { recursive: true });
-  if (setup.hostSettings === "check") putHostSettings(job.runnerSettings);
-
-  let sessionId = "";
-  let stopped: string | null = null;
-  let settings: Record<string, string> = {};
+  const ready = await setUp(job, setup, p, logDir, at, asked, runId);
+  if (ready === null) return cleanRun(p);
+  const { sessionId } = ready;
+  const session = ["--session", sessionId, "--fixture", fixture];
+  const settings = hostSettings();
   const saved = (result: Awaited<ReturnType<typeof save>>) => ({ ...result, details: { ...result.details, host_settings: settings } });
-  await netUp();
+  const chain: Chain = { images: [] };
+  let stopped: string | null = null;
+  let taken = 0;
   try {
-    await sandboxCommand(setup, logDir, join(p.logs, "instance.out"), ["run", "--detach", `--bundle=${p.bundle}`, p.id]);
-    settings = hostSettings();
-    await portUp(120_000);
-    const ready = await driver<{ session_id: string }>("setup", ["--fixture", fixture, "--size-mib", String(size), "--run-id", runId, "--rate-mib-s", String(job.copyMibS)]);
-    sessionId = ready.session_id;
-
     if (pauseCheck) await checkPause(setup, logDir, p.id, sessionId, fixture);
+    if (cyclesOf(asked) > 0) return await cycles(job, setup, p, logDir, at, asked, runId, sessionId, chain);
 
-    try {
-      const mark = () => driver("mark", ["--session", sessionId, "--fixture", fixture]);
-      const gaps = () => driver<Gaps>("gaps", ["--session", sessionId, "--fixture", fixture]);
-      emit(job, rowOf(job.common, at, variant, "save-live", saved(await save(setup, logDir, p, true, mark, gaps))));
-    } catch (error) {
-      emit(job, rowOf(job.common, at, variant, "save-live", failed(error)));
-    } finally {
-      rmSync(p.live, { recursive: true, force: true });
+    const mark = () => driver("mark", session);
+    const gaps = () => driver<Gaps>("gaps", session);
+    for (let round = 1; round <= liveSavesOf(asked); round++) {
+      try {
+        const result = saved(await save(setup, logDir, p, chain, taken, taken, true, mark, gaps));
+        const { failures = [] } = await driver<{ failures?: string[] }>("step", session);
+        emit(job, rowOf(job.common, at, variant, "save-live", failures.length === 0 ? result : { ...result, ok: false, failure: `after the save: ${failures.join("; ")}` }));
+      } catch (error) {
+        emit(job, rowOf(job.common, at, variant, "save-live", failed(error)));
+      } finally {
+        if (!setup.layered) rmSync(p.image(taken), { recursive: true, force: true });
+        taken += 1;
+      }
     }
     try {
-      emit(job, rowOf(job.common, at, variant, "save-stop", saved(await save(setup, logDir, p, false))));
+      emit(job, rowOf(job.common, at, variant, "save-stop", saved(await save(setup, logDir, p, chain, taken, taken, false))));
     } catch (error) {
       stopped = error instanceof Error ? error.message : String(error);
       emit(job, rowOf(job.common, at, variant, "save-stop", failed(error)));
     }
-  } catch (error) {
-    if (error instanceof PauseCheckFailed) throw error;
-    // The instance never got as far as its saves.
-    stopped = error instanceof Error ? error.message : String(error);
-    for (const phase of ["save-live", "save-stop"]) emit(job, rowOf(job.common, at, variant, phase, failed(error)));
   } finally {
     await endInstance(setup, logDir, p.id);
     await netDown();
   }
 
-  const fetched = { variant, lazy: false };
-  const colds = setup.lazy === null ? [fetched] : runNo % 2 === 1 ? [fetched, { variant: setup.lazy.variant, lazy: true }] : [{ variant: setup.lazy.variant, lazy: true }, fetched];
+  const restores: { variant: string; phase: string; lazy: boolean; go: () => ReturnType<typeof restore> }[] = [
+    // The image directory the save staged, from the runner's disk: no restore starts with any of it in the page cache.
+    ...(returns.warm ? [{ variant, phase: "restore-warm", lazy: false, go: () => restore(setup, p, fixture, runId, sessionId, "warm", async () => staged(setup, p, chain, taken)) }] : []),
+    ...(!returns.cold ? [] : setup.layered ? [{ variant, phase: "restore-cold", lazy: false, go: () => coldStore(setup, p, chain, fixture, runId, sessionId) }] : [
+      ...(colds.fetch || setup.lazy === null ? [{ variant, phase: "restore-cold", lazy: false, go: () => coldFetch(setup, p, taken, fixture, runId, sessionId) }] : []),
+      ...(colds.lazy && setup.lazy !== null ? [{ variant: setup.lazy.variant, phase: "restore-cold", lazy: true, go: () => coldLazy(job, setup, setup.lazy?.mount ?? [], p, taken, fixture, runId, sessionId) }] : []),
+    ].sort((a, b) => (runNo % 2 === 1 ? 1 : -1) * (Number(a.lazy) - Number(b.lazy)))),
+  ];
   if (stopped !== null) {
-    const why = { ok: false, failure: `not reached: save-stop failed: ${stopped}`, metrics: {} };
-    emit(job, rowOf(job.common, at, variant, "restore-warm", why));
-    for (const cold of colds) emit(job, rowOf(job.common, at, cold.variant, "restore-cold", why, cold.lazy));
+    for (const each of restores) emit(job, rowOf(job.common, at, each.variant, each.phase, { ok: false, failure: `not reached: save-stop failed: ${stopped}`, metrics: {} }, each.lazy));
     await cleanRun(p);
     return;
   }
   await run("cp", ["-a", "--reflink=auto", p.attach, p.attachSaved]);
-
-  // The image directory the save staged, from the runner's disk: no restore starts with any of
-  // it in the page cache.
-  try {
-    await dropCaches();
-    emit(job, rowOf(job.common, at, variant, "restore-warm", await restore(setup, p, fixture, runId, sessionId, "warm", async () => ({
-      imagePath: p.stop, direct: setup.warmDirect, helpers: () => [], details: { source: "staged image directory" },
-    }))));
-  } catch (error) {
-    emit(job, rowOf(job.common, at, variant, "restore-warm", failed(error)));
-  }
-  rmSync(p.stop, { recursive: true, force: true });
-
-  for (const cold of colds) {
+  for (const [index, each] of restores.entries()) {
     try {
-      await rewindAttach(p);
+      if (index > 0) await rewindAttach(p);
       await dropCaches();
-      const restored = setup.lazy !== null && cold.lazy ? await coldLazy(job, setup, setup.lazy.mount, p, fixture, runId, sessionId) : await coldFetch(setup, p, fixture, runId, sessionId);
-      emit(job, rowOf(job.common, at, cold.variant, "restore-cold", restored, cold.lazy));
+      emit(job, rowOf(job.common, at, each.variant, each.phase, await each.go(), each.lazy));
     } catch (error) {
-      emit(job, rowOf(job.common, at, cold.variant, "restore-cold", failed(error), cold.lazy));
+      emit(job, rowOf(job.common, at, each.variant, each.phase, failed(error), each.lazy));
     }
   }
   await cleanRun(p);
 }
 
+/** The image the save staged, and those it reads from, on the runner's disk. */
+const staged = (setup: Setup, p: Paths, chain: Chain, n: number) => ({
+  imagePath: p.image(n), direct: setup.warmDirect, helpers: () => [], details: { source: "staged image directory", images: Math.max(1, chain.images.length) }, layers: chain.images.slice(0, -1).map(({ path }) => path),
+});
+
+/** Saves the sandbox and restores it from the save, over and over, each time the one the last restore left; the first that goes wrong ends the run. */
+async function cycles(job: Job, setup: Setup, p: Paths, first: string, at: At, asked: Case, runId: string, sessionId: string, chain: Chain): Promise<void> {
+  let logDir = first;
+  for (let cycle = 0; cycle < cyclesOf(asked); cycle++) {
+    try {
+      const saved = await save(setup, logDir, p, chain, cycle, 0, false);
+      emit(job, rowOf(job.common, at, setup.variant, "save-stop", { ...saved, details: { ...saved.details, cycle: cycle + 1 } }));
+    } catch (error) {
+      emit(job, rowOf(job.common, at, setup.variant, "save-stop", { ...failed(error), details: { cycle: cycle + 1 } }));
+      break;
+    } finally {
+      await endInstance(setup, logDir, p.id);
+      await netDown();
+    }
+    try {
+      await dropCaches();
+      const back = await restore(setup, p, asked.fixture, runId, sessionId, `cycle-${cycle + 1}`, async () => staged(setup, p, chain, cycle), cycle + 1 < cyclesOf(asked));
+      emit(job, rowOf(job.common, at, setup.variant, "restore-warm", { ...back, details: { ...back.details, cycle: cycle + 1 } }));
+      if (!back.ok) break;
+    } catch (error) {
+      emit(job, rowOf(job.common, at, setup.variant, "restore-warm", { ...failed(error), details: { cycle: cycle + 1 } }));
+      break;
+    }
+    logDir = join(p.logs, `cycle-${cycle + 1}`);
+    // Every image but those the next restore reads from.
+    for (const name of readdirSync(p.dir)) if (name.startsWith("image-") && !chain.images.some(({ path }) => path === join(p.dir, name)) && name !== `image-${cycle}`) rmSync(join(p.dir, name), { recursive: true, force: true });
+    if (!setup.layered) rmSync(p.image(cycle), { recursive: true, force: true });
+  }
+  await cleanRun(p);
+}
+
+/** Cold, the fork's own way: its checkpoint gofer reads the image and those it refers to from the bucket, as the sandbox runs. */
+function coldStore(setup: Setup, p: Paths, chain: Chain, fixture: string, runId: string, sessionId: string) {
+  return restore(setup, p, fixture, runId, sessionId, "cold-store", async () => {
+    const image = join(p.dir, "store-options");
+    mkdirSync(image, { recursive: true });
+    const layers = `${p.prefix}layers/`;
+    writeFileSync(join(image, "s3_opts.json"), JSON.stringify({
+      endpoint: process.env["S3_ENDPOINT"], region: process.env["S3_REGION"] ?? "us-east-1", bucket: process.env["S3_BUCKET"] ?? "snapshots", addressing: "path",
+      object_prefix: `${layers}${chain.images.at(-1)?.digest ?? ""}/`, layers_prefix: layers, read_parallel: 16, pages_retry: "while-running",
+      credentials: { access_key_id: process.env["AWS_ACCESS_KEY_ID"], secret_access_key: process.env["AWS_SECRET_ACCESS_KEY"] },
+    }), { mode: 0o600 });
+    return { imagePath: image, direct: false, helpers: () => [], details: { source: "bucket, read by the checkpoint gofer", images: chain.images.length } };
+  });
+}
+
 /** Cold, fetched: the image downloaded whole from the bucket, then restored from the runner's disk. */
-function coldFetch(setup: Setup, p: Paths, fixture: string, runId: string, sessionId: string) {
+function coldFetch(setup: Setup, p: Paths, n: number, fixture: string, runId: string, sessionId: string) {
   const image = join(p.dir, "image-fetched");
   return restore(setup, p, fixture, runId, sessionId, "cold-fetch", async () => {
     const started = now();
-    const download = background(process.execPath, [S3, ...DOWNLOAD, "download", `${p.prefix}stop/`, image]);
+    const download = background(process.execPath, [S3, ...DOWNLOAD, "download", `${p.prefix}image-${n}/`, image]);
     const sampler = peakSampler(() => (download.child.pid === undefined ? [] : [download.child.pid]));
     const got = JSON.parse((await ok(download, "the download")).stdout.trim()) as { files: number; bytes: number };
     // Just written, the image is in the page cache: read through it, not past it.
@@ -697,7 +887,7 @@ function coldFetch(setup: Setup, p: Paths, fixture: string, runId: string, sessi
  * Cold, `lazy`: the bucket mounted with rclone, the sandbox restored from the mount, its pages
  * read as it touches them and in the background, the pages file preloaded behind them.
  */
-async function coldLazy(job: Job, setup: Setup, flags: readonly string[], p: Paths, fixture: string, runId: string, sessionId: string) {
+async function coldLazy(job: Job, setup: Setup, flags: readonly string[], p: Paths, n: number, fixture: string, runId: string, sessionId: string) {
   const mount = join(p.dir, "mount");
   const cache = join(p.dir, "rclone-cache");
   mkdirSync(mount, { recursive: true });
@@ -707,7 +897,7 @@ async function coldLazy(job: Job, setup: Setup, flags: readonly string[], p: Pat
     return await restore(setup, p, fixture, runId, sessionId, "cold-lazy", async () => {
       const started = now();
       rclone = background(RCLONE, [
-        "mount", `bench:${process.env["S3_BUCKET"] ?? "snapshots"}/${p.prefix}stop`, mount,
+        "mount", `bench:${process.env["S3_BUCKET"] ?? "snapshots"}/${p.prefix}image-${n}`, mount,
         ...flags,
         "--cache-dir", cache,
         "--log-file", join(p.logs, "rclone.log"),
@@ -771,10 +961,7 @@ class PauseCheckFailed extends Error {
 async function main([profile]: readonly string[]): Promise<void> {
   if (!profile || !BENCH_DIR) throw new Error("usage: BENCH_DIR=<dir> node harness.ts <profile>");
   const runs = Number(process.env["BENCH_RUNS"] || 5);
-  const asked = (process.env["BENCH_CASES"] ?? "").split(/[\s,]+/u).filter(Boolean);
-  const all = JSON.parse(readFileSync(join(here, "../common/cases.json"), "utf8")) as { fixture: string; size_mib: number }[];
-  const cases = all.filter(({ fixture, size_mib }) => asked.length === 0 || asked.includes(`${fixture}/${size_mib}`));
-  if (cases.length === 0) throw new Error(`no case of ${asked.join(" ")}`);
+  const cases = casesOf(process.env);
   const host = JSON.parse(readFileSync(join(BENCH_DIR, "host.json"), "utf8")) as Row;
   const job: Job = {
     common: { host, store: JSON.parse(readFileSync(join(BENCH_DIR, "store.json"), "utf8")) as Row, profile, emulated: profile !== "local" },
@@ -795,18 +982,16 @@ async function main([profile]: readonly string[]): Promise<void> {
   mkdirSync(WORK, { recursive: true });
   await netDown();
   await prepareRootfs();
-  // The job's variant: `all` and `tuned` are the tuned setup; `defaults`, runsc and the
-  // runner as they come, whose saves and background restores are now the tuned setup's too.
-  const variantAsked = process.env["BENCH_VARIANT"] ?? "all";
-  const setups = variantAsked === "tuned" ? [TUNED] : variantAsked === "defaults" ? [DEFAULTS] : [TUNED];
+  // The job's variant: `all` and `tuned` are the tuned setup; `defaults`, runsc and the runner as they come; `base`,
+  // upstream's release the fork is built on; `fork`, the fork alone.
+  const setup = { defaults: DEFAULTS, base: BASE, fork: FORK }[process.env["BENCH_VARIANT"] ?? ""] ?? TUNED;
   let checked = false;
   for (let runNo = 1; runNo <= runs; runNo++) {
-    for (const { fixture, size_mib } of cases) {
-      for (const setup of setups) {
-        console.log(`run ${runNo}: ${fixture} ${size_mib} MiB, ${setup.name}`);
-        await oneRun(job, setup, fixture, size_mib, runNo, !checked);
-        checked = true;
-      }
+    for (const asked of cases) {
+      console.log(`run ${runNo}: ${asked.fixture} ${asked.size_mib}, ${setup.name}`);
+      if (hasControl(process.env, runNo)) await unsaved(job, setup, asked, runNo);
+      await oneRun(job, setup, asked, runNo, !checked);
+      checked = true;
     }
   }
 }

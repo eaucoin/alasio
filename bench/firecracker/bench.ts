@@ -21,8 +21,11 @@
  * chunks fetched in place of E2B's 4 MiB (`prefetch-16mib-chunks`), our tuning beyond E2B's.
  *
  *   node bench.ts --work <dir> --profile <p> --out <results.jsonl> --logs <dir> --host <host.json>
- *     --store <store.json> --driver <driver.mjs> --s3 <s3.ts> [--cases 'poller/256 idle/16'] [--runs 5]
+ *     --store <store.json> --driver <driver.mjs> --s3 <s3.ts> [--runs 5]
  *     [--small-pages] [--chunk-16mib]
+ *
+ * Its cases, and how each is saved and restored, are the environment's (../common/plan.ts); BENCH_COLD=lazy leaves the
+ * restores that prefetch alone.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -31,6 +34,8 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+import { casesOf, coldsOf, cyclesOf, hasControl, liveSavesOf, returnsOf, SETUP_TRIES } from "../common/plan.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -42,7 +47,6 @@ const { values: options } = parseArgs({
     store: { type: "string" },
     driver: { type: "string" },
     s3: { type: "string" },
-    cases: { type: "string", default: "" },
     runs: { type: "string", default: "5" },
     "small-pages": { type: "boolean", default: false },
     "chunk-16mib": { type: "boolean", default: false },
@@ -63,15 +67,12 @@ const host = JSON.parse(readFileSync(option("host"), "utf8")) as { readonly copy
 const storeProbe = JSON.parse(readFileSync(option("store"), "utf8")) as Record<string, unknown>;
 const runs = Number(options.runs);
 
-type Fixture = "idle" | "poller" | "fan-out" | "saturating" | "repl-bun" | "repl-python" | "runtimes";
 interface Case {
-  readonly fixture: Fixture;
+  readonly fixture: string;
   readonly sizeMib: number;
 }
-/** Every system's cases. */
-const CASES: readonly Case[] = (JSON.parse(readFileSync(new URL("../common/cases.json", import.meta.url), "utf8")) as readonly { readonly fixture: Fixture; readonly size_mib: number }[])
-  .map(({ fixture, size_mib }) => ({ fixture, sizeMib: size_mib }));
-const cases = options.cases?.trim() ? CASES.filter(({ fixture, sizeMib }) => options.cases?.split(/[\s,]+/u).includes(`${fixture}/${sizeMib}`)) : CASES;
+const cases: readonly Case[] = casesOf(process.env).map(({ fixture, size_mib }) => ({ fixture, sizeMib: size_mib }));
+const planned = ({ fixture, sizeMib }: Case) => ({ fixture, size_mib: sizeMib });
 
 const VARIANTS = ["prefetch", "no-prefetch", "prefetch-16mib-chunks", "4k", "fcmem-on-e2b-fork", "fcmem-on-e2b-fork-no-prefetch", "e2b-handler", "e2b-handler-no-prefetch"] as const;
 type Variant = (typeof VARIANTS)[number];
@@ -138,7 +139,7 @@ const SETUPS: readonly Setup[] = [
     ],
   }] : []),
 ];
-const PHASES = ["save-live", "save-stop", "restore-warm", "restore-cold"] as const;
+const PHASES = ["setup", "unsaved", "save-live", "save-stop", "restore-warm", "restore-cold"] as const;
 type Phase = (typeof PHASES)[number];
 
 /** The guest: its address on the tap, bayma's MCP endpoint there, and its kernel's command line. */
@@ -148,7 +149,8 @@ const BOOT_ARGS = [
   "root=/dev/vda", "ro", "init=/sbin/bench-init", `ip=${GUEST}::172.16.0.1:255.255.255.252::eth0:off`,
 ].join(" ");
 const MEMORY_MIB = 5120;
-const ATTACH_BYTES = 2 * 1024 ** 3;
+/** Its holes take no room on the runner's disk; a task that installs a language model fills some 3 GiB. */
+const ATTACH_BYTES = 10 * 1024 ** 3;
 const CGROUP = "/sys/fs/cgroup/bench";
 
 const now = (): bigint => process.hrtime.bigint();
@@ -163,14 +165,17 @@ const run = (file: string, args: readonly string[], timeout = 0): string => exec
  * for ever, and is a failure of its own rather than the job's.
  */
 const DRIVER_TIMEOUT_MS = 600_000;
+/** How long it has to set a case up: one that installs packages and a model, or runs hundreds of cells, takes minutes. */
+const SETUP_TIMEOUT_MS = 1_800_000;
 
 /** The driver's answer to a command. */
 function driver(command: string, args: readonly string[], timeout = DRIVER_TIMEOUT_MS): Record<string, unknown> {
   return JSON.parse(run(process.execPath, [driverPath, command, ...args], timeout)) as Record<string, unknown>;
 }
 
-/** How long after t0 a restore has for its first exec and its every page. */
+/** How long after t0 a restore has for its first exec, and how much longer its verify may take, which works through what it holds. */
 const RESTORE_LIMIT_MS = 300_000;
+const VERIFY_ALLOWANCE_MS = 900_000;
 
 const s3 = (...args: string[]): Record<string, unknown> => JSON.parse(run(process.execPath, [s3Path, ...args])) as Record<string, unknown>;
 
@@ -333,6 +338,7 @@ interface Line {
 
 let pauseCheck: Record<string, unknown> | null = null;
 class PauseCheckFailed extends Error {}
+class NotSetUp extends Error {}
 
 function write(theCase: Case, runIndex: number, setup: Setup, line: Line): void {
   const result = {
@@ -362,8 +368,8 @@ function write(theCase: Case, runIndex: number, setup: Setup, line: Line): void 
 }
 
 /** One run of a case: its lines, written as each phase ends. */
-async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause: boolean): Promise<void> {
-  const name = `${theCase.fixture}-${theCase.sizeMib}-${runIndex}${setup.suffix}`;
+async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause: boolean, control = false): Promise<void> {
+  const name = `${theCase.fixture}-${theCase.sizeMib}-${runIndex}${setup.suffix}${control ? "-unsaved" : ""}`;
   const variants = setup.restorers.map(({ variant }) => variant);
   const log = join(logs, `${name}.log`);
   const prefix = `firecracker/${process.env["GITHUB_RUN_ID"] ?? "local"}/${name}`;
@@ -383,32 +389,80 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
     done.add(line.phase);
   };
   let fc: Firecracker | null = null;
-  try {
+  const boot = async (): Promise<{ readonly bootMs: number; readonly installed: Record<string, unknown> }> => {
     attachDisk(attach, token);
     fc = await Firecracker.start(setup.firecracker, log);
     await fc.api("PUT", "/boot-source", { kernel_image_path: join(work, "vmlinux"), boot_args: BOOT_ARGS });
     await fc.api("PUT", "/drives/rootfs", { drive_id: "rootfs", path_on_host: join(work, "rootfs.ext4"), is_root_device: true, is_read_only: true });
     await fc.api("PUT", "/drives/attach", { drive_id: "attach", path_on_host: attach, is_root_device: false, is_read_only: false });
     await fc.api("PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: "06:00:ac:10:00:02" });
-    await fc.api("PUT", "/machine-config", { vcpu_count: 2, mem_size_mib: MEMORY_MIB, huge_pages: setup.hugePages });
+    await fc.api("PUT", "/machine-config", { vcpu_count: 2, mem_size_mib: MEMORY_MIB, huge_pages: cyclesOf(planned(theCase)) > 0 ? "None" : setup.hugePages });
     const booted = now();
     await fc.api("PUT", "/actions", { action_type: "InstanceStart" });
     await listening(8765, 120_000);
     const bootMs = ms(booted, now());
-    const rate = theCase.fixture === "saturating" ? ["--rate-mib-s", String(host.copy_mib_s)] : [];
-    const installed = driver("setup", [...endpoint, "--fixture", theCase.fixture, "--size-mib", String(theCase.sizeMib), "--run-id", name, ...rate]);
+    const rate = theCase.fixture.startsWith("saturating") ? ["--rate-mib-s", String(host.copy_mib_s)] : [];
+    return { bootMs, installed: driver("setup", [...endpoint, "--fixture", theCase.fixture, "--size-mib", String(theCase.sizeMib), "--run-id", name, ...rate], SETUP_TIMEOUT_MS) };
+  };
+  /** The case set up in a new instance, up to SETUP_TRIES of them. */
+  const setUp = async (): ReturnType<typeof boot> => {
+    const failures: string[] = [];
+    const from = now();
+    for (;;) {
+      try {
+        const ready = await boot();
+        const { session_id: _, ...said } = ready.installed;
+        say(savedBy, { phase: "setup", ok: true, failure: null, details: { failures, setup_ms: ms(from, now()), said } });
+        return ready;
+      } catch (error) {
+        failures.push(String(error instanceof Error ? error.message : error));
+        await kill();
+        if (failures.length === SETUP_TRIES) {
+          say(savedBy, { phase: "setup", ok: false, failure: `not set up in ${SETUP_TRIES} tries: ${failures.at(-1)}`, details: { failures } });
+          throw new NotSetUp();
+        }
+      }
+    }
+  };
+  const kill = async (): Promise<void> => {
+    const ending = fc;
+    fc = null;
+    await ending?.kill();
+  };
+  /** The instance, where one runs: read anew each time, as a restore of a cycle puts its own there. */
+  const vm = (): Firecracker => {
+    if (fc === null) throw new Error("no instance runs");
+    return fc;
+  };
+  try {
+    const { bootMs, installed } = await setUp();
     const session = String(installed["session_id"]);
     const fixtureArgs = ["--session", session, "--fixture", theCase.fixture];
+    if (control) {
+      driver("mark", [...endpoint, ...fixtureArgs]);
+      await sleep(5_000);
+      const window = driver("gaps", [...endpoint, ...fixtureArgs]);
+      const failures: string[] = [];
+      for (let round = 1; round <= liveSavesOf(planned(theCase)); round++) failures.push(...((driver("step", [...endpoint, ...fixtureArgs])["failures"] as string[] | undefined) ?? []));
+      const probe = driver("probe", [...endpoint, ...fixtureArgs, "--run-id", name], RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS);
+      if (typeof probe["failure"] === "string") failures.push(probe["failure"]);
+      say(savedBy, {
+        phase: "unsaved", ok: failures.length === 0, failure: failures.length === 0 ? null : failures.join("; "),
+        metrics: { unavailable_ms: Number(window["max_gap_ms"]), slowdown: (window["slowdown"] as number | null) ?? null, first_exec_ms: Number(probe["first_exec_ms"]), verify_ms: Number(probe["verify_ms"]), workload_rss_bytes: Number(probe["workload_rss_bytes"]) },
+        correctness: probe["correctness"] as Record<string, unknown>, details: { gaps: window, probe },
+      });
+      return;
+    }
 
     if (checkPause) {
       // The ticker against Firecracker's own pause, once a job.
       driver("mark", [...endpoint, ...fixtureArgs]);
       const pausing = now();
-      await fc.api("PATCH", "/vm", { state: "Paused" });
+      await vm().api("PATCH", "/vm", { state: "Paused" });
       const paused = now();
       await sleep(1000);
       const resuming = now();
-      await fc.api("PATCH", "/vm", { state: "Resumed" });
+      await vm().api("PATCH", "/vm", { state: "Resumed" });
       const resumed = now();
       const gaps = driver("gaps", [...endpoint, ...fixtureArgs]);
       const gap = Number(gaps["max_gap_ms"]);
@@ -420,45 +474,93 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
       if (!pauseCheck["ok"]) throw new PauseCheckFailed(`the ticker saw ${gap} ms of a pause it should see as ${least} to ${most} ms`);
     }
 
+    if (cyclesOf(planned(theCase)) > 0) {
+      let parent: string | null = null;
+      for (let cycle = 1; cycle <= cyclesOf(planned(theCase)); cycle++) {
+        const id = `cycle-${cycle}`;
+        const files = { mem: join(staging, `${id}.mem`), state: join(staging, `${id}.state`) };
+        const t0 = now();
+        await vm().api("PATCH", "/vm", { state: "Paused" });
+        const paused = now();
+        // Whole, as a guest restored from a file holds only the pages it touched since.
+        await vm().api("PUT", "/snapshot/create", { ...snapshotOf(setup, files), snapshot_type: "Full" });
+        const snapshotted = now();
+        await kill();
+        const saved = fcmemSave(id, prefix, files, parent, snapshots, cache);
+        const t1 = now();
+        say(savedBy, {
+          phase: "save-stop", ok: true, failure: null,
+          metrics: { save_total_ms: ms(t0, t1), pause_reported_ms: ms(paused, snapshotted), precopy_passes: 0, precopy_bytes: 0, image_bytes: saved["image_bytes"] as number, uploaded_bytes: bucketBytes(`${prefix}/${id}/`) },
+          details: { cycle, fcmem: saved },
+        });
+        parent = id;
+        run("sync", [], STEP_MS);
+        writeFileSync("/proc/sys/vm/drop_caches", "1");
+        const back = now();
+        fc = await Firecracker.start(setup.firecracker, log);
+        await vm().api("PUT", "/snapshot/load", { snapshot_path: files.state, mem_backend: { backend_type: "File", backend_path: files.mem }, resume_vm: true });
+        const loaded = now();
+        const probe = driver("probe", [...endpoint, ...fixtureArgs, "--run-id", name, "--t0-ns", String(back)], RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS);
+        say(savedBy, {
+          phase: "restore-warm", ok: probe["ok"] === true, failure: (probe["failure"] as string | null) ?? null,
+          metrics: { first_exec_ms: Number(probe["first_exec_ms"]), verify_ms: Number(probe["verify_ms"]), resident_ms: ms(back, BigInt(String(probe["verify_end_ns"]))), resident_how: "touched", workload_rss_bytes: Number(probe["workload_rss_bytes"]) },
+          correctness: probe["correctness"] as Record<string, unknown>, details: { cycle, load_ms: ms(back, loaded), probe },
+        });
+        // The files the last restore ran from; this one's are mapped still.
+        rmSync(join(staging, `cycle-${cycle - 1}.mem`), { force: true });
+        rmSync(join(staging, `cycle-${cycle - 1}.state`), { force: true });
+        if (probe["ok"] !== true) break;
+      }
+      return;
+    }
+
     // save-live
-    step(`save-live ${name}`);
-    const live = { mem: join(staging, "live.mem"), state: join(staging, "live.state") };
-    driver("mark", [...endpoint, ...fixtureArgs]);
+    let parent: string | null = null;
     let t0 = now();
-    await fc.api("PATCH", "/vm", { state: "Paused" });
-    const paused = now();
-    await fc.api("PUT", "/snapshot/create", snapshotOf(setup, live));
-    const snapshotted = now();
-    await fc.api("PATCH", "/vm", { state: "Resumed" });
-    const resumed = now();
-    const liveStaged = stagedBytes(live.mem);
-    const liveSaved = fcmemSave("live", prefix, live, null, snapshots, cache);
     let t1 = now();
-    const gaps = driver("gaps", [...endpoint, ...fixtureArgs]);
-    say(savedBy, {
-      phase: "save-live",
-      ok: true,
-      failure: null,
-      metrics: {
-        save_total_ms: ms(t0, t1), unavailable_ms: Number(gaps["max_gap_ms"]), pause_reported_ms: ms(paused, resumed),
-        slowdown: (gaps["slowdown"] as number | null) ?? null, precopy_passes: 0, precopy_bytes: 0,
-        image_bytes: liveSaved["image_bytes"] as number, uploaded_bytes: bucketBytes(`${prefix}/live/`),
-      },
-      details: { boot_ms: bootMs, setup: installed, gaps, snapshot_ms: ms(paused, snapshotted), fcmem: liveSaved, staged_bytes: liveStaged, restored_by: variants },
-    });
+    for (let round = 1; round <= liveSavesOf(planned(theCase)); round++) {
+      step(`save-live ${name} ${round}`);
+      const id = round === 1 ? "live" : `live-${round}`;
+      const live = { mem: join(staging, "live.mem"), state: join(staging, "live.state") };
+      driver("mark", [...endpoint, ...fixtureArgs]);
+      t0 = now();
+      await vm().api("PATCH", "/vm", { state: "Paused" });
+      const paused = now();
+      await vm().api("PUT", "/snapshot/create", snapshotOf(setup, live));
+      const snapshotted = now();
+      await vm().api("PATCH", "/vm", { state: "Resumed" });
+      const resumed = now();
+      const liveStaged = stagedBytes(live.mem);
+      const liveSaved = fcmemSave(id, prefix, live, parent, snapshots, cache);
+      t1 = now();
+      parent = id;
+      const gaps = driver("gaps", [...endpoint, ...fixtureArgs]);
+      const failures = (driver("step", [...endpoint, ...fixtureArgs])["failures"] as string[] | undefined) ?? [];
+      say(savedBy, {
+        phase: "save-live",
+        ok: failures.length === 0,
+        failure: failures.length === 0 ? null : `after the save: ${failures.join("; ")}`,
+        metrics: {
+          save_total_ms: ms(t0, t1), unavailable_ms: Number(gaps["max_gap_ms"]), pause_reported_ms: ms(paused, resumed),
+          slowdown: (gaps["slowdown"] as number | null) ?? null, precopy_passes: 0, precopy_bytes: 0,
+          image_bytes: liveSaved["image_bytes"] as number, uploaded_bytes: bucketBytes(`${prefix}/${id}/`),
+        },
+        details: { boot_ms: bootMs, save: round, gaps, snapshot_ms: ms(paused, snapshotted), fcmem: liveSaved, staged_bytes: liveStaged, restored_by: variants },
+      });
+      rmSync(live.state);
+    }
 
     // save-stop
     step(`save-stop ${name}`);
     const stop = { mem: join(staging, "stop.mem"), state: join(staging, "stop.state") };
     t0 = now();
-    await fc.api("PATCH", "/vm", { state: "Paused" });
+    await vm().api("PATCH", "/vm", { state: "Paused" });
     const stopPaused = now();
-    await fc.api("PUT", "/snapshot/create", snapshotOf(setup, stop));
+    await vm().api("PUT", "/snapshot/create", snapshotOf(setup, stop));
     const stopSnapshotted = now();
-    await fc.kill();
-    fc = null;
+    await kill();
     const stopStaged = stagedBytes(stop.mem);
-    const stopSaved = fcmemSave("stop", prefix, stop, "live", snapshots, cache);
+    const stopSaved = fcmemSave("stop", prefix, stop, parent, snapshots, cache);
     t1 = now();
     say(savedBy, {
       phase: "save-stop",
@@ -471,14 +573,15 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
       details: { snapshot_ms: ms(stopPaused, stopSnapshotted), fcmem: stopSaved, staged_bytes: stopStaged, restored_by: variants },
     });
     rmSync(stop.state);
-    rmSync(live.state);
     // The workspace as the instance left it, which each restore is given anew.
     copySparse(attach, attachSaved);
 
     // The variants in turn, the first of them alternating by run, so neither always goes first.
     if (setup.restorers.some(({ handler }) => handler === "e2b")) run(join(work, "e2b-serve"), ["export", "--prefix", prefix, "--snapshot", "stop"]);
-    const order = runIndex % 2 === 1 ? setup.restorers : [...setup.restorers].reverse();
-    for (const phase of ["restore-warm", "restore-cold"] as const) {
+    const asked = setup.restorers.filter(({ prefetch }) => prefetch || coldsOf(process.env).fetch);
+    const order = runIndex % 2 === 1 ? asked : [...asked].reverse();
+    const returns = returnsOf(process.env, planned(theCase), runIndex);
+    for (const phase of [...(returns.warm ? ["restore-warm" as const] : []), ...(returns.cold ? ["restore-cold" as const] : [])]) {
       for (const restorer of order) {
         const { variant } = restorer;
         try {
@@ -492,10 +595,12 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
     }
   } catch (error) {
     if (error instanceof PauseCheckFailed) throw error;
+    // Its own line says so.
+    if (error instanceof NotSetUp) return;
     const failure = String(error instanceof Error ? error.message : error);
-    for (const phase of PHASES) if (!done.has(phase)) say(phase.startsWith("save") ? savedBy : variants, { phase, ok: false, failure: `${phase} not reached: ${failure}` });
+    for (const phase of control ? ["unsaved" as const] : PHASES.slice(2)) if (!done.has(phase)) say(phase.startsWith("save") ? savedBy : variants, { phase, ok: false, failure: `${phase} not reached: ${failure}` });
   } finally {
-    if (fc !== null) await fc.kill();
+    await kill();
     s3("delete", `${prefix}/`);
     rmSync(cache, { recursive: true, force: true });
     rmSync(snapshots, { recursive: true, force: true });
@@ -592,10 +697,10 @@ async function restore(o: RestoreOptions): Promise<Omit<Line, "variant" | "phase
     const loaded = now();
     let probe: Record<string, unknown>;
     try {
-      probe = driver("probe", [...o.endpoint, "--session", o.session, "--fixture", o.theCase.fixture, "--run-id", o.runId, "--t0-ns", String(t0)], Math.max(1, Math.ceil(RESTORE_LIMIT_MS - ms(t0, now()))));
+      probe = driver("probe", [...o.endpoint, "--session", o.session, "--fixture", o.theCase.fixture, "--run-id", o.runId, "--t0-ns", String(t0)], RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
-      throw new Error(`the first exec and the verify had not both answered ${RESTORE_LIMIT_MS / 1000} s after t0`);
+      throw new Error(`the first exec and the verify had not both answered ${(RESTORE_LIMIT_MS + VERIFY_ALLOWANCE_MS) / 1000} s after t0`);
     }
     const guest = hugetlb();
     hugetlbPeak = Math.max(hugetlbPeak, guest);
@@ -616,7 +721,7 @@ async function restore(o: RestoreOptions): Promise<Omit<Line, "variant" | "phase
     // The handler loads only what the guest touches, so its pages are all in once the verify,
     // which reads every page, has answered.
     const residentMs = ms(t0, BigInt(String(probe["verify_end_ns"])));
-    const late = residentMs > RESTORE_LIMIT_MS ? [`the pages were not all resident ${RESTORE_LIMIT_MS / 1000} s after t0`] : [];
+    const late = Number(probe["first_exec_ms"]) > RESTORE_LIMIT_MS ? [`the first exec answered more than ${RESTORE_LIMIT_MS / 1000} s after t0`] : [];
     const failures = [...(probe["failure"] === null || probe["failure"] === undefined ? [] : [String(probe["failure"])]), ...late];
     return {
       ok: probe["ok"] === true && late.length === 0,
@@ -674,7 +779,9 @@ for (let runIndex = 1; runIndex <= runs; runIndex++) {
   for (const [index, theCase] of cases.entries()) {
     console.log(`run ${runIndex} of ${theCase.fixture}/${theCase.sizeMib}`);
     for (const [each, setup] of SETUPS.entries()) {
-      if (setup.cases(theCase)) await runCase(theCase, runIndex, setup, runIndex === 1 && index === 0 && each === 0);
+      if (!setup.cases(theCase)) continue;
+      if (hasControl(process.env, runIndex)) await runCase(theCase, runIndex, setup, false, true);
+      await runCase(theCase, runIndex, setup, runIndex === 1 && index === 0 && each === 0);
     }
   }
 }

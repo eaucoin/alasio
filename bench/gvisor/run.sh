@@ -12,7 +12,7 @@ if [ "$target" != host ]; then
   echo "gvisor runs on the host target alone, not $target" >&2
   exit 2
 fi
-sudo "$here/install.sh"
+sudo --preserve-env=BENCH_VARIANT "$here/install.sh"
 set -a
 . "$BENCH_DIR/store/store.env"
 set +a

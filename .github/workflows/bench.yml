@@ -22,7 +22,7 @@ on:
         type: string
         default: "as-shipped"
       cases:
-        description: "Fixture cases, as fixture/MiB (bench/common/cases.json's, all of them if empty)"
+        description: "Fixture cases, as fixture/MiB (bench/common/cases.json's, all of them if empty), or a task's with a range of sizes, as cell-programs/1-20 (bench/common/plan.ts)"
         type: string
         default: ""
       runs:
@@ -83,7 +83,7 @@ jobs:
           matrix=$(jq --null-input --compact-output \
             --argjson profiles "$(words "$PROFILES")" --argjson variants "$(words "$VARIANTS")" --argjson systems "$(words "$SYSTEMS")" \
             --argjson known "$(jq --compact-output 'keys' bench/common/store/profiles.json)" '
-            {gvisor: ["all", "defaults"], firecracker: ["all", "extras", "chunk-16mib"], criu: ["all", "patched", "phaul", "splice", "chain", "whole", "eager"]} as $others
+            {gvisor: ["all", "defaults", "base", "fork"], firecracker: ["all", "extras", "chunk-16mib"], criu: ["all", "patched", "phaul", "splice", "chain", "whole", "eager", "tasks"]} as $others
             | [$variants[] | select(test("^(as-shipped|kept-cache|whole|restored|trace|cold-save|turn-replay|mixed-(release|saves|fill|all)|chain-[1-9][0-9]*)$") | not) | select(. as $v | [$others[][]] | index($v) | not)] as $unknown
             | if ($systems - ["alasio"] - ($others | keys)) != [] then "::error::no system \($systems | join(", "))\n" | halt_error(1)
               elif ($profiles - $known) != [] then "::error::no profile \($profiles - $known | join(", "))\n" | halt_error(1)
@@ -201,6 +201,8 @@ jobs:
           failed=$(jq --slurp '[.[] | select(.ok | not)] | length' "$BENCH_DIR/results.jsonl")
           total=$(jq --slurp 'length' "$BENCH_DIR/results.jsonl")
           echo "$failed of $total lines failed"
+          # A comparison's failures are its results: said, and no job's failure (BENCH_FAILURES=kept among its settings).
+          [ "${BENCH_FAILURES:-}" != kept ] || { jq --compact-output 'select(.ok | not) | {fixture, size_mib, run, phase, failure: (.failure | .[0:300])}' "$BENCH_DIR/results.jsonl" | head -n 100; exit 0; }
           [ "$failed" -eq 0 ] || { jq --compact-output 'select(.ok | not) | {fixture, size_mib, run, phase, failure}' "$BENCH_DIR/results.jsonl" | head -n 40; echo "::error::$failed of $total lines failed"; exit 1; }
       - name: Upload the results
         if: always()
