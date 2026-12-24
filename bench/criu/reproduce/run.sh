@@ -18,10 +18,18 @@ once() {
   mkdir -p "$dir/images"
   setsid "$@" >"$dir/out" 2>&1 </dev/null & pid=$!
   sleep "$nap"
-  if ! criu dump --tree "$pid" --images-dir "$dir/images" --log-file dump.log -v4 >/dev/null 2>&1; then
+  if [ "$way" = unsaved ]; then
+    # The control: the same program, left alone.
+    [ "$name" = timers ] || kill -USR1 "$pid"
+    wait "$pid" 2>/dev/null
+    said=$(grep ' of ' "$dir/out" | tail -n 1)
+    [[ $said =~ ^([0-9]+)\ of\ ([0-9]+)\  ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && ok=true
+  elif ! criu dump --tree "$pid" --images-dir "$dir/images" --log-file dump.log -v4 >/dev/null 2>&1; then
     said="dump: $(grep -m 3 'Error' "$dir/images/dump.log" | tr '\n' ' ')"; kill -9 -- "-$pid" 2>/dev/null
   else
     wait "$pid" 2>/dev/null
+    # The dumped children go to init, which takes a moment to let their pids go.
+    sleep 3
     local lazy=() daemon=""
     if [ "$way" = lazy ]; then criu lazy-pages --images-dir "$dir/images" --log-file lazy.log -v4 >/dev/null 2>&1 & daemon=$!; sleep 1; lazy=(--lazy-pages); fi
     if ! criu restore --images-dir "$dir/images" --log-file restore.log -v4 --restore-detached "${lazy[@]}" >/dev/null 2>&1; then
@@ -40,6 +48,6 @@ once() {
   rm -rf "$dir"
 }
 
-for number in $(seq "$tries"); do once timers "$number" 2 whole "$work/timers" 2000; done
-for count in 200 500 700 1000; do once "processes-$count" 1 8 whole "$work/processes" "$count"; done
+for number in $(seq "$tries"); do once timers "$number" 2 whole "$work/timers" 2000; once timers "$((number + 100))" 2 unsaved "$work/timers" 2000; done
+for count in 200 400 500 600 700 1000; do once "processes-$count" 1 8 whole "$work/processes" "$count"; once "processes-$count" 101 8 unsaved "$work/processes" "$count"; done
 for count in 1000 4000 10000; do once "threads-$count" 1 5 whole "$work/threads" "$count"; once "threads-$count" 2 5 lazy "$work/threads" "$count"; done
