@@ -8,11 +8,13 @@ import { createHash } from "node:crypto";
 
 import { type Cell, cellProgram, type CellProgram, RUNTIMES_OF_CELLS } from "./cells.ts";
 import type { Bayma } from "./driver.ts";
+import { saveAtMs } from "./fuzz.ts";
+import { systemPrograms } from "./system-programs.ts";
 import { isTask, stopFile, taskCells } from "./tasks.ts";
 import type { Call, Runtime, Task } from "./tasks/task.ts";
 
 /** Groups: several sessions in one sandbox, a small Python one beside them. */
-const GROUPS = ["long-session", "cells", "sessions", "cell-programs"] as const;
+const GROUPS = ["long-session", "cells", "sessions", "cell-programs", "system-programs"] as const;
 type Group = (typeof GROUPS)[number];
 const isGroup = (name: string): name is Group => (GROUPS as readonly string[]).includes(name);
 export const isTaskOrGroup = (name: string): boolean => isTask(name) || isGroup(name);
@@ -172,6 +174,50 @@ const longCalls = (programs: readonly CellProgram[]) => Array.from({ length: ALL
 const keep = (said: Said) => `import json\nprint("BENCH:" + json.dumps(bench.keep(json.loads(${JSON.stringify(JSON.stringify(said))}))))`;
 const KEPT = 'import json\nprint("BENCH:" + json.dumps(bench.kept))';
 
+/** Writes a file of the workspace, from the small Python session. */
+const writeFile = (bayma: Bayma, companion: string, path: string, text: string) => bench(bayma, companion, `with open(${JSON.stringify(path)}, "w") as out:\n    out.write(${JSON.stringify(text)})\nprint("BENCH:{}")`);
+
+async function setupSystemPrograms(bayma: Bayma, { sizeMib, workspace }: TaskParams, companion: string, source: Source, failures: string[]): Promise<Held[]> {
+  const held: Held[] = [{ id: companion }];
+  for (const program of systemPrograms(sizeMib, workspace, source)) {
+    await writeFile(bayma, companion, `${workspace}/${program.language}.steps`, program.text);
+    const id = await created(bayma, program.runtime, workspace, failures);
+    held.push({ id });
+    for (const [index, cell] of program.start.entries()) {
+      const ended = await run(bayma, id, cell);
+      if (ended.status !== "ok") throw new Error(`the ${program.language} interpreter's cell ${index} ended ${ended.status}: ${ended.error.slice(-2500)}`);
+    }
+  }
+  return held;
+}
+
+/** Ends each program, and has it read back all it holds: how that differs from what its steps make it. */
+async function verifySystemPrograms(bayma: Bayma, { sizeMib, workspace }: TaskParams, held: readonly Held[], source: Source): Promise<{ readonly failures: string[]; readonly programs: Said }> {
+  const failures: string[] = [];
+  const said: Said = {};
+  for (const [index, program] of systemPrograms(sizeMib, workspace, source).entries()) {
+    const id = held[index + 1]?.id ?? "";
+    const wrong: string[] = [];
+    let count = 0;
+    try {
+      const halted = (await bench(bayma, id, program.halt)).value as { count: number; ended: boolean; failure: string };
+      count = halted.count;
+      if (!halted.ended) wrong.push("its steps do not go on");
+      else {
+        const { code, differ } = program.stop(count);
+        const read = (await bench(bayma, id, code)).value as { said: Record<string, string>; failure: string };
+        if (read.failure !== "") wrong.push(read.failure);
+        wrong.push(...differ(read.said));
+      }
+    } catch (error) {
+      wrong.push(String(error instanceof Error ? error.message : error).slice(0, 1500));
+    }
+    said[program.language] = { count, wrong };
+    if (wrong.length > 0) failures.push(`${program.language}, program ${sizeMib}, after ${count} steps: ${wrong.slice(0, 8).join("; ")}${wrong.length > 8 ? `; and ${wrong.length - 8} more` : ""}`);
+  }
+  return { failures, programs: said };
+}
+
 async function setupGroup(bayma: Bayma, params: TaskParams, companion: string, failures: string[]): Promise<Held[]> {
   const programs = programsOf(params);
   const held: Held[] = [{ id: companion }];
@@ -258,7 +304,8 @@ export async function setupTask(bayma: Bayma, params: TaskParams, source: Source
     for (const cell of cellsOf({ ...params, fixture: "beside" }, source).define) await bench(bayma, id, cell);
     return id;
   };
-  if (isGroup(params.fixture)) held = await setupGroup(bayma, params, await beside(), failures);
+  if (params.fixture === "system-programs") held = await setupSystemPrograms(bayma, params, await beside(), source, failures);
+  else if (isGroup(params.fixture)) held = await setupGroup(bayma, params, await beside(), failures);
   else {
     const task = cellsOf(params, source);
     const id = await created(bayma, task.runtime, params.workspace, failures);
@@ -282,7 +329,15 @@ export async function setupTask(bayma: Bayma, params: TaskParams, source: Source
   return { session_id: wordOf({ params, held }), fixture: params.fixture, size_mib: params.sizeMib, install_ms: took, start_failures: failures, ...installed, ...steady };
 }
 
-export const watchTask = (bayma: Bayma, { params, held }: Run, source: Source, call: "mark" | "gaps"): Promise<Said> => watch(bayma, params, source, held, call);
+export async function watchTask(bayma: Bayma, { params, held }: Run, source: Source, call: "mark" | "gaps"): Promise<Said> {
+  // The system programs go as the first save nears, which comes at the moment of theirs their seed gives.
+  if (params.fixture === "system-programs" && call === "mark") {
+    await bayma.take(held[0]?.id ?? "");
+    await writeFile(bayma, held[0]?.id ?? "", `${params.workspace}/go`, "");
+    await sleep(saveAtMs(params.sizeMib));
+  }
+  return watch(bayma, params, source, held, call);
+}
 
 /** What a task's next message asks: its first answer after a restore. */
 export async function firstOfTask(bayma: Bayma, { params, held }: Run, source: Source): Promise<{ readonly value: Said; readonly notice: string | null }> {
@@ -301,7 +356,7 @@ export async function firstOfTask(bayma: Bayma, { params, held }: Run, source: S
 export async function verifyTask(bayma: Bayma, { params, held }: Run, source: Source): Promise<Said> {
   await bayma.take(...held.map(({ id }) => id));
   if (isGroup(params.fixture)) {
-    const { failures, programs } = await verifyGroup(bayma, params, held);
+    const { failures, programs } = await (params.fixture === "system-programs" ? verifySystemPrograms(bayma, params, held, source) : verifyGroup(bayma, params, held));
     const kept = (await watchVerify(bayma, params, source, held[0]?.id ?? ""));
     return { ...kept, memory: failures.length === 0 && kept["memory"] === true, failures: [...failures, ...(kept["failures"] as string[])], programs };
   }

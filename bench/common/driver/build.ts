@@ -7,7 +7,9 @@ import { readFileSync } from "node:fs";
 
 import { build } from "esbuild";
 
-const fixtures = ["bench.bun.js", "fan-out.py", "repl.bun.js", "repl.py", "tasks.bun.js", "tasks.py"];
+import { FIXTURES_OF_PROGRAMS } from "./system-programs.ts";
+
+const fixtures = ["bench.bun.js", "fan-out.py", "repl.bun.js", "repl.py", "tasks.bun.js", "tasks.py", ...FIXTURES_OF_PROGRAMS];
 const sources = Object.fromEntries(fixtures.map((name) => [name, readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")]));
 const path = (relative: string) => new URL(relative, import.meta.url).pathname;
 
