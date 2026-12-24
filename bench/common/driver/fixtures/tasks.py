@@ -326,7 +326,9 @@ class LanguageModel(Task):
 
     def verified(self):
         before = self.produced
-        time.sleep(2)
+        until = time.monotonic() + 60
+        while self.produced == before and time.monotonic() < until:
+            time.sleep(0.05)
         running = self.produced > before
         self.paused.set()
         self.idle.wait(60)

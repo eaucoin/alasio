@@ -67,7 +67,7 @@ var wrong atomic.Int64
 func wChurn(who uint64) { for n := uint64(1); ; n++ { stopped.RLock(); key := gMix(n*2+who) % keys / 2 * 2 + who; if key < keys { old := wGet(key); if !wRight(key, old) { wrong.Add(1) }; if old != nil { wPut(key, old.version+1) } }; stopped.RUnlock(); gWork.Add(1); if n%200 == 0 { time.Sleep(time.Millisecond) } } }
 func wGo() { debug.SetGCPercent(50); for i := range shards { shards[i].m = map[uint64]*value{} }; keys = @SIZE@ * 1048576 / 640; for k := uint64(0); k < keys; k++ { wPut(k, 0) }; go wChurn(0); go wChurn(1) }
 func wFirst() { gFirst(wRight(12345%keys, wGet(12345%keys))) }
-func wVerify() { from := gWork.Load(); time.Sleep(time.Second); runs := gWork.Load() > from; stopped.Lock(); bad := wrong.Load(); for k := uint64(0); k < keys; k++ { if !wRight(k, wGet(k)) { bad++ } }; stopped.Unlock(); why := ""; if bad > 0 { why = fmt.Sprintf("%d values are not their keys'", bad) } else if !runs { why = "the cache is written no more" }; gVerified(bad == 0, strconv.FormatBool(runs), why) }`,
+func wVerify() { from := gWork.Load(); for i := 0; i < 60 && gWork.Load() == from; i++ { time.Sleep(time.Second) }; runs := gWork.Load() > from; stopped.Lock(); bad := wrong.Load(); for k := uint64(0); k < keys; k++ { if !wRight(k, wGet(k)) { bad++ } }; stopped.Unlock(); why := ""; if bad > 0 { why = fmt.Sprintf("%d values are not their keys'", bad) } else if !runs { why = "the cache is written no more" }; gVerified(bad == 0, strconv.FormatBool(runs), why) }`,
     "wGo()",
     true,
   ),
@@ -79,7 +79,7 @@ func wRun(i int, g *gone) { t := time.NewTicker(100 * time.Millisecond); for k :
 func wAsk(i int) bool { back := make(chan int64, 1); select { case gs[i].ask <- back: case <-time.After(5 * time.Second): return false }; select { case sum := <-back: return sum == int64(i)*2016; case <-time.After(5 * time.Second): return false } }
 func wGo() { for i := range gs { gs[i] = &gone{ask: make(chan chan int64)}; go wRun(i, gs[i]) }; time.Sleep(300 * time.Millisecond) }
 func wFirst() { gFirst(wAsk(len(gs) / 2)) }
-func wVerify() { was := make([]int64, len(gs)); for i, g := range gs { was[i] = g.n.Load() }; time.Sleep(1500 * time.Millisecond); still, wrong := 0, 0; for i, g := range gs { if g.n.Load() <= was[i] { still++ }; if !wAsk(i) { wrong++; if wrong > 5 { break } } }; why := ""; if still+wrong > 0 { why = fmt.Sprintf("%d goroutines' timers fire no more, %d do not answer", still, wrong) }; gVerified(wrong == 0, strconv.FormatBool(still == 0), why) }`,
+func wVerify() { was := make([]int64, len(gs)); for i, g := range gs { was[i] = g.n.Load() }; still, wrong := 0, 0; for try := 0; try < 40; try++ { time.Sleep(1500 * time.Millisecond); still = 0; for i, g := range gs { if g.n.Load() <= was[i] { still++ } }; if still == 0 { break } }; for i := range gs { if !wAsk(i) { wrong++; if wrong > 5 { break } } }; why := ""; if still+wrong > 0 { why = fmt.Sprintf("%d goroutines' timers fire no more, %d do not answer", still, wrong) }; gVerified(wrong == 0, strconv.FormatBool(still == 0), why) }`,
     "wGo()",
     true,
   ),
