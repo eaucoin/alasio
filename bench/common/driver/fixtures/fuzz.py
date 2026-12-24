@@ -1,8 +1,5 @@
-# The interpreter in Python of the fuzzer's programs (../fuzz.ts says what each step does), installed into
-# a bayma Python session by the driver's setup exec, which prepends `PARAMS = {...}`. It takes the steps of
-# the file `steps`, one after another, in a thread; `stop` has it end after the step it is at, and says
-# how many it took and what it reads back of everything it holds.
-import hashlib
+# The interpreter in Python of the random system programs (../fuzz.ts says what each step does), run in a thread of a
+# Python session.
 import json
 import os
 import signal
@@ -70,8 +67,8 @@ def exactly(read, n):
 
 class Bench:
     def __init__(self):
-        self.marker = hashlib.sha256(f"{PARAMS['runId']}/{PARAMS['fixture']}".encode()).hexdigest()
-        self.steps = [tuple(map(int, line.split())) for line in PARAMS["steps"].splitlines()]
+        with open(os.path.join(PARAMS["workspace"], "python.steps")) as steps:
+            self.steps = [tuple(map(int, line.split())) for line in steps]
         self.count = 0
         self.acc = START
         self.failure = None
@@ -93,9 +90,9 @@ class Bench:
             far.settimeout(20)
             self.sockets.append((near, far))
         listener.close()
-        self.folder = os.path.join(PARAMS["workspace"], "fuzz")
+        self.folder = os.path.join(PARAMS["workspace"], "fuzz-python")
         os.makedirs(self.folder, exist_ok=True)
-        os.makedirs("/tmp/fuzz", exist_ok=True)
+        os.makedirs("/tmp/fuzz-python", exist_ok=True)
         self.started = time.monotonic()
 
     def _handler(self, index):
@@ -107,11 +104,13 @@ class Bench:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
+        while not os.path.exists(os.path.join(PARAMS["workspace"], "go")):
+            time.sleep(0.001)
         try:
             while self.count < len(self.steps) and not self.stopping.is_set():
                 self.take(*self.steps[self.count])
                 self.count += 1
-                time.sleep(0.002)
+                time.sleep(0.004)
         except BaseException as error:
             self.failure = f"step {self.count} {self.steps[self.count]}: {type(error).__name__}: {error}"
         self.ended.set()
@@ -141,7 +140,7 @@ class Bench:
         elif code == 2:
             del self.blocks[a]
         elif code == 3:
-            path = f"{self.folder if b else '/tmp/fuzz'}/{a}"
+            path = f"{self.folder if b else '/tmp/fuzz-python'}/{a}"
             self.files[a] = [path, os.open(path, os.O_CREAT | os.O_TRUNC | os.O_RDWR, 0o644), 0]
         elif code == 4:
             _, fd, _ = self.files[a]
@@ -191,8 +190,8 @@ class Bench:
             timer.start()
         elif code == 17:
             before = self.signals[a]
-            signal.pthread_kill(threading.get_ident(), (signal.SIGUSR1, signal.SIGUSR2)[a])
-            # Python runs a handler in the main thread, between two of its instructions: before the next, or they would be one.
+            signal.pthread_kill(threading.main_thread().ident, (signal.SIGUSR1, signal.SIGUSR2)[a])
+            # Python runs a handler in its main thread, which the signal must wake; and before the next is raised, or the two would be one.
             deadline = time.monotonic() + 20
             while self.signals[a] == before:
                 if time.monotonic() > deadline:
@@ -238,9 +237,6 @@ class Bench:
         os.close(say)
         return said
 
-    def status(self):
-        return {"marker": self.marker, "count": self.count, "steps": len(self.steps), "failure": self.failure, "ended": self.ended.is_set(), "running_ms": (time.monotonic() - self.started) * 1000}
-
     def stop(self, held):
         # `held`: the bytes each queue should hold, by the model, for a queue is read to its end only by knowing it.
         said = {}
@@ -256,6 +252,9 @@ class Bench:
             for queue, n in enumerate(held):
                 if n:
                     said[f"queue {queue}"] = str(digest_bytes(self._pull(queue, n)))
+            # The copies first: a fork holds the children's pipes open too.
+            for id, copy in self.copies.items():
+                said[f"copy {id}"] = str(self._copy(copy))
             for id, (child, waiting) in self.children.items():
                 child.stdin.close()
                 h = START
@@ -265,21 +264,19 @@ class Bench:
                 child.wait(20)
             for id, thread in self.threads.items():
                 said[f"thread {id}"] = str(self._join(thread))
-            for id, copy in self.copies.items():
-                said[f"copy {id}"] = str(self._copy(copy))
             time.sleep(1.8)
             said["acc"] = str(self.acc)
             said["timers"] = str(self.fired)
             said["signals"] = f"{self.signals[0]} {self.signals[1]}"
         except BaseException as error:
-            return {"count": self.count, "failure": f"reading back: {type(error).__name__}: {error}", "said": said}
-        return {"count": self.count, "failure": self.failure, "said": said}
+            return {"failure": self.failure or f"reading back: {type(error).__name__}: {error}", "said": said}
+        return {"failure": self.failure or "", "said": said}
 
     def halt(self):
         self.stopping.set()
-        return {"ended": self.ended.wait(60), "count": self.count, "failure": self.failure}
+        return {"ended": self.ended.wait(60), "count": self.count, "failure": self.failure or ""}
 
 
 bench = Bench()
 bench.start()
-print("BENCH:" + json.dumps(bench.status()))
+print("BENCH:" + json.dumps({"steps": len(bench.steps)}))

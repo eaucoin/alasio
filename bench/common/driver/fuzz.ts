@@ -1,11 +1,10 @@
 /**
- * Random programs, and what each must hold after any of its steps. A program is a list of concrete
- * steps made from its seed (generate), which an interpreter of a page in C, Python or JavaScript
- * (fixtures/fuzz.*) takes one after another in the background of a session, a few milliseconds
- * apart, while the sandbox is saved at a moment the seed gives. The expectation never comes from the
- * sandbox: it is worked out here (expected), from the steps alone, for the number of them the restored
- * program says it took, and is compared with what the program then reads back of its memory, files,
- * pipes, sockets, processes, threads, timers and signals.
+ * Random system programs, and what each must hold after any of its steps. A program is a list of concrete steps made
+ * from its seed (generate), which an interpreter of a page or two in each language (./fixtures/fuzz.*) takes one after
+ * another in the background of a session, a few milliseconds apart, while the sandbox is saved. The expectation never
+ * comes from the sandbox: it is worked out here (expected), from the steps alone, for the number of them the restored
+ * program says it took, and is compared with what the program then reads back of its memory, files, pipes, sockets,
+ * processes, threads, timers and signals.
  *
  * Steps, as `code a b c`, one a line:
  *   0 new block a, of b pages, each stamped with the tag c + its index
@@ -32,7 +31,12 @@
  *  21 unmap page b of block a, for good (C)
  *  22 add b to the event counter (C: an eventfd)
  */
-export type FuzzLanguage = "c" | "python" | "bun";
+export const LANGUAGES = ["c", "cpp", "python", "bun", "rust", "go", "csharp"] as const;
+export type FuzzLanguage = (typeof LANGUAGES)[number];
+/** The steps a language's programs never take, as its own library has no such thing. */
+const LACKS: Readonly<Record<FuzzLanguage, readonly number[]>> = {
+  c: [], cpp: [18, 19, 20, 21, 22], python: [20, 21, 22], bun: [17, 18, 19, 20, 21, 22], rust: [17, 18, 19, 20, 21, 22], go: [18, 19, 20, 21, 22], csharp: [18, 19, 20, 21, 22],
+};
 export type Step = readonly [code: number, a: number, b: number, c: number];
 
 export const STEPS = 3000;
@@ -132,10 +136,12 @@ function take(state: State, [code, a, b, c]: Step): void {
   }
 }
 
-/** The program of `seed`, and when its sandbox is saved, in ms from its start. */
-export function generate(seed: number, language: FuzzLanguage): { readonly steps: readonly Step[]; readonly saveAtMs: number } {
-  const below = numbers(seed);
-  const saveAtMs = 200 + below(2800);
+/** When the sandbox of the programs of `seed` is saved, in ms from their start. */
+export const saveAtMs = (seed: number): number => 200 + numbers(seed)(2800);
+
+/** The program of `seed` in `language`. */
+export function generate(seed: number, language: FuzzLanguage): readonly Step[] {
+  const below = numbers(seed * LANGUAGES.length + LANGUAGES.indexOf(language) + 1_000_000);
   const state = fresh();
   const steps: Step[] = [];
   let ids = 1;
@@ -147,11 +153,11 @@ export function generate(seed: number, language: FuzzLanguage): { readonly steps
   // A program's own taste: how often each kind of step comes, so that programs differ in kind and not in order alone.
   const weights = Array.from({ length: 23 }, () => (below(5) === 0 ? 0 : 1 + below(10)));
   const possible = (code: number): Step | undefined => {
+    if (LACKS[language].includes(code)) return undefined;
     const tag = () => (tags += 1 + below(64));
     switch (code) {
       case 0: return state.blocks.size < 40 ? [0, ids++, 1 + (below(6) === 0 ? below(256) : below(16)), (tags += 300)] : undefined;
       case 1: case 20: case 21: {
-        if (code !== 1 && language !== "c") return undefined;
         const block = pick(state.blocks);
         if (!block) return undefined;
         const page = below(block[1].length);
@@ -173,10 +179,10 @@ export function generate(seed: number, language: FuzzLanguage): { readonly steps
       case 14: return state.threads.size < (language === "bun" ? 4 : 16) ? [14, ids++, 0, below(1 << 30)] : undefined;
       case 15: { const thread = pick(state.threads.keys()); return thread === undefined ? undefined : [15, thread, 0, 0]; }
       case 16: return [16, 0, 1 + below(5) * below(400), 0];
-      case 17: return language === "bun" ? undefined : [17, below(2), 0, 0];
-      case 18: { if (language === "bun" || state.copies.size >= 4) return undefined; const block = pick(state.blocks.keys()); return block === undefined ? undefined : [18, ids++, block, 0]; }
+      case 17: return [17, below(2), 0, 0];
+      case 18: { if (state.copies.size >= 4) return undefined; const block = pick(state.blocks.keys()); return block === undefined ? undefined : [18, ids++, block, 0]; }
       case 19: { const copy = pick(state.copies.keys()); return copy === undefined ? undefined : [19, copy, 0, 0]; }
-      case 22: return language === "c" ? [22, 0, 1 + below(9), 0] : undefined;
+      case 22: return [22, 0, 1 + below(9), 0];
       default: return undefined;
     }
   };
@@ -196,11 +202,11 @@ export function generate(seed: number, language: FuzzLanguage): { readonly steps
     take(state, step);
     steps.push(step);
   }
-  return { steps, saveAtMs };
+  return steps;
 }
 
 /** What the program of `steps` holds once it has taken `count` of them, as its interpreter says it: a value by name. */
-export function expected(steps: readonly Step[], count: number): Record<string, string> {
+export function expected(language: FuzzLanguage, steps: readonly Step[], count: number): { readonly said: Record<string, string>; readonly queues: readonly number[] } {
   const state = fresh();
   for (const step of steps.slice(0, count)) take(state, step);
   const said: Record<string, string> = { acc: String(state.acc) };
@@ -215,9 +221,9 @@ export function expected(steps: readonly Step[], count: number): Record<string, 
   for (const [id, c] of state.threads) said[`thread ${id}`] = String(threadsNumber(c));
   for (const [id, digest] of state.copies) said[`copy ${id}`] = String(digest);
   said["timers"] = String(state.timers);
-  said["signals"] = `${state.signals[0]} ${state.signals[1]}`;
+  if (!LACKS[language].includes(17)) said["signals"] = `${state.signals[0]} ${state.signals[1]}`;
   if (state.events > 0) said["events"] = String(state.events);
-  return said;
+  return { said, queues: state.queues.map(({ length }) => length) };
 }
 
 /** How `actual` differs from `wanted`: a line each, none where they agree. */
