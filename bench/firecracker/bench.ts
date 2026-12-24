@@ -515,7 +515,6 @@ async function runCase(theCase: Case, runIndex: number, setup: Setup, checkPause
         rmSync(join(staging, `cycle-${cycle - 1}.run.state`), { force: true });
         // Nothing reads the node's copies and the bucket's of these saves: a hundred of them would fill the disk. The next save compares with this one's sums alone.
         rmSync(cache, { recursive: true, force: true });
-        rmSync(join(snapshots, `cycle-${cycle - 1}`), { recursive: true, force: true });
         s3("delete", `${prefix}/cycle-${cycle}/`);
         if (cycle % 10 === 0) await fetch("http://127.0.0.1:9333/vol/vacuum?garbageThreshold=0.01");
         if (probe["ok"] !== true) break;
