@@ -7,7 +7,7 @@ set -euo pipefail
 
 # The release, by the job's variant (harness.ts): the fork alasio runs, upstream's it is built on, or upstream's latest.
 case "${BENCH_VARIANT:-all}" in
-  fork) gvisor=https://github.com/eaucoin/gvisor/releases/download/release-20261102.0-eaucoin.14 asset=gvisor-x86_64.tar.zstd ;;
+  fork) gvisor=https://github.com/eaucoin/gvisor/releases/download/release-20261102.0-eaucoin.15 asset=gvisor-x86_64.tar.zstd ;;
   base) gvisor=https://storage.googleapis.com/gvisor/releases/release/20261102.0/x86_64 asset=gvisor.tar.zstd ;;
   *) gvisor=https://storage.googleapis.com/gvisor/releases/release/20261223.0/x86_64 asset=gvisor.tar.zstd ;;
 esac
