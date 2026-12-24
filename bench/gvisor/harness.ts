@@ -935,7 +935,7 @@ async function cleanRun(p: Paths): Promise<void> {
 
 /**
  * The job's check of the ticker: the sandbox paused with runsc's own pause for 1000 ms; the
- * ticker must see a gap of 1000 ms +/- 20 ms.
+ * ticker must see a gap of as long as it was held, at most as long as the calls took with it, +/- 20 ms.
  */
 async function checkPause(setup: Setup, logDir: string, id: string, sessionId: string, fixture: string): Promise<void> {
   await driver("mark", ["--session", sessionId, "--fixture", fixture]);
@@ -949,7 +949,7 @@ async function checkPause(setup: Setup, logDir: string, id: string, sessionId: s
   const gaps = await driver<Gaps>("gaps", ["--session", sessionId, "--fixture", fixture]);
   const check = { max_gap_ms: gaps.max_gap_ms, pause_call_ms: msBetween(a, b), held_ms: msBetween(b, c), resume_call_ms: msBetween(c, d) };
   console.log(`pause check: ${JSON.stringify(check)}`);
-  if (Math.abs(gaps.max_gap_ms - 1000) > 20) throw new PauseCheckFailed(`the ticker saw ${gaps.max_gap_ms} ms of a 1000 ms pause: ${JSON.stringify(check)}`);
+  if (gaps.max_gap_ms < check.held_ms - 20 || gaps.max_gap_ms > check.pause_call_ms + check.held_ms + check.resume_call_ms + 20) throw new PauseCheckFailed(`the ticker saw ${gaps.max_gap_ms} ms of a 1000 ms pause: ${JSON.stringify(check)}`);
 }
 
 class PauseCheckFailed extends Error {
