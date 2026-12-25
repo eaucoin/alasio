@@ -23,6 +23,7 @@ import type { V1CronJob, V1Deployment, V1Pod, V1Service, V1StatefulSet } from "@
 import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, selectorLabels } from "../../cli/src/manifests/common.ts";
 import { FILER, FILER_STORE, FILER_STORE_USERS, GATEWAY, MASTER, VOLUME_SERVER } from "../../cli/src/manifests/object-store.ts";
+import { MOUNT_PATHS } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { JUICEFS_ADMIN, VALKEY, WORKSPACES_CREDENTIALS } from "../../cli/src/manifests/workspace-storage.ts";
 import { WORKSPACES_ROOT } from "../../src/node-agent/names.ts";
 import type { NetMode } from "../../src/sandbox/index.ts";
@@ -104,7 +105,8 @@ int main(int argc, char **argv) {
   if (argc < 2 || fd < 0 || ftruncate(fd, size) != 0) return 1;
   char *mapped = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (mapped == MAP_FAILED) return 1;
-  if (argc > 2) memset(mapped, 'x', size);
+  // A page at a time, in no order, as a hash table fills.
+  for (size_t page = 0, pages = size / 4096; argc > 2 && page < pages; page++) memset(mapped + page * 40503 % pages * 4096, 'x', 4096);
   memcpy(mapped, "hello", 5);
   memcpy(mapped + 60000, "world", 5);
   return msync(mapped, size, MS_SYNC) != 0 || munmap(mapped, size) != 0 || close(fd) != 0;
@@ -357,6 +359,14 @@ export function workspaceStorage(): void {
       assert.match(await inSession(none, 'console.log(require("fs").readFileSync("/proc/version","utf8"))'), /gvisor/u);
       const said = (await inWorkspaceOk(none, FILE_OPERATIONS)).trim().split("\n");
       assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "mmap-large", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
+      // The large mapping made the mount wait, never run out of memory, which ends it and with it every workspace's open files on the node.
+      const mounts = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("workspace-mount")) });
+      assert.ok(mounts.length > 0, "no workspace mount runs");
+      for (const { metadata } of mounts) {
+        const [most, high, events = ""] = (await kube.execOk(NAMESPACE, metadata?.name ?? "", ["sh", "-c", `cd "${MOUNT_PATHS.cgroup}" && cat memory.max memory.high && tr '\\n' ' ' < memory.events`], { container: "workspace-mount" })).split("\n");
+        assert.equal(Number(high), Math.floor(Number(most) / 4 / 4096) * 3 * 4096, `${metadata?.name}: ${most}, ${high}`);
+        assert.match(events, /\boom 0 oom_kill 0 /u, `${metadata?.name} ran out of memory: ${events}`);
+      }
     });
 
     test("a workspace takes no more than its quota", async () => {

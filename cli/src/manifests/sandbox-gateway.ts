@@ -664,6 +664,8 @@ export interface MountPaths {
   readonly resolve: string;
   /** Where the node's FUSE connections are, as the node's mount namespace has them, fusectl's mount, made where it is not there. */
   readonly fuseConnections: string;
+  /** The mount's container's cgroup, as its shell says it. */
+  readonly cgroup: string;
 }
 
 /**
@@ -705,6 +707,7 @@ export const MOUNT_PATHS: MountPaths = {
   inNode: "nsenter -t 1 -m --",
   resolve: "getent hosts",
   fuseConnections: "/sys/fs/fuse/connections",
+  cgroup: "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)",
 };
 
 /**
@@ -742,9 +745,15 @@ export const MOUNT_PATHS: MountPaths = {
  * pod that replaces it starts beside it (maxSurge), takes its FUSE session over, and only then is
  * it deleted, idle, its juicefs ended already, which its readiness keeps it from until then
  * (workspaceMountReady). `paths` are MOUNT_PATHS but for tests.
+ *
+ * What it holds with the page cache of the blocks it keeps on the node's disk is held to three
+ * quarters of its memory limit (memory.high), past which the kernel has it wait and takes that
+ * cache back: held to the limit alone, a mount whose session writes a large mapped file at random
+ * had the kernel find no memory, half a GiB of clean cache notwithstanding, and end the mount's
+ * container for it, or fail the page a session waited for.
  */
 export function workspaceMountScript(root: string, cacheSizeMiB: number, bufferMiB: number, paths: MountPaths = MOUNT_PATHS, serveWaitSeconds = MOUNT_SERVE_WAIT_SECONDS): string {
-  const { run, bin, state, cache, juicefs, mountinfo, inNode, resolve, fuseConnections } = paths;
+  const { run, bin, state, cache, juicefs, mountinfo, inNode, resolve, fuseConnections, cgroup } = paths;
   return [
     // The FUSE connection of the node's mount at the root aborted, where its mount there, the
     // topmost, is a FUSE file system's: every request on it fails, those no process will ever
@@ -767,6 +776,9 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, bufferM
     `  for tick in 1 2 3 4 5; do sleep 1; [ -e "$run/answered" ] && return 0; done`,
     "  return 1",
     "}",
+    // Before the first juicefs: the memory it is to wait at, short of the limit it would be ended at.
+    `group="${cgroup}"; most=$(cat "$group/memory.max" 2>/dev/null)`,
+    `case $most in ""|*[!0-9]*) ;; *) echo $((most / 4 * 3)) > "$group/memory.high" || echo "could not have the mount's memory held short of its limit" >&2;; esac`,
     // `url`, its host a Service's name given as its address, by the pod's DNS.
     "resolved() {",
     '  scheme=${1%%://*}; rest=${1#*://}; auth=""',
