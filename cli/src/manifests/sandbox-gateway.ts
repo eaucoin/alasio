@@ -97,7 +97,7 @@ import { durationSeconds, type InstallConfig, type Scale } from "./config.ts";
 import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
 import { nodesAdmittedToStore, STORE_FROM_NODES_POLICY } from "./node-agent.ts";
 import { boundBudget } from "./disruption.ts";
-import { FILER_STORE } from "./object-store.ts";
+import { FILER_STORE, goMemoryLimit } from "./object-store.ts";
 import { priority, priorityClassName } from "./priorities.ts";
 import { type ScaledObject, scaledObject } from "./scalers.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -679,6 +679,22 @@ export const MOUNT_RESTARTED = "will restart in";
 /** How long the node keeps a workspace mount's pod's log of its juicefs, in days (workspaceMountScript). */
 export const MOUNT_LOGS_KEPT_DAYS = 14;
 
+/** JuiceFS's own default of its buffers, in MiB, and the least it takes (pkg/chunk/cached_store.go). */
+const JUICEFS_BUFFERS_MIB = { default: 300, least: 33 } as const;
+
+/**
+ * What a mount of `resources` buffers of what is written and read, in MiB: an eighth of its
+ * memory limit. juicefs lets what waits to be uploaded reach twice it before a write waits
+ * (pkg/vfs/writer.go Write), and reads ahead by four fifths of it, so at its default of 300 MiB a
+ * session that writes faster than the bucket takes it, as one that fills a large file it maps
+ * does, has the kernel's OOM killer end a mount of 1 GiB, and with it every open file of every
+ * workspace on the node, a mapped one's next page a SIGBUS.
+ */
+export function mountBufferMiB(resources: { readonly limits?: { readonly memory?: string } }): number {
+  const limit = resources.limits?.memory;
+  return limit === undefined ? JUICEFS_BUFFERS_MIB.default : Math.min(JUICEFS_BUFFERS_MIB.default, Math.max(JUICEFS_BUFFERS_MIB.least, Math.floor(memoryBytes(limit) / 8 / 2 ** 20)));
+}
+
 export const MOUNT_PATHS: MountPaths = {
   run: MOUNT_RUN,
   bin: JUICEFS_BIN,
@@ -727,7 +743,7 @@ export const MOUNT_PATHS: MountPaths = {
  * it deleted, idle, its juicefs ended already, which its readiness keeps it from until then
  * (workspaceMountReady). `paths` are MOUNT_PATHS but for tests.
  */
-export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: MountPaths = MOUNT_PATHS, serveWaitSeconds = MOUNT_SERVE_WAIT_SECONDS): string {
+export function workspaceMountScript(root: string, cacheSizeMiB: number, bufferMiB: number, paths: MountPaths = MOUNT_PATHS, serveWaitSeconds = MOUNT_SERVE_WAIT_SECONDS): string {
   const { run, bin, state, cache, juicefs, mountinfo, inNode, resolve, fuseConnections } = paths;
   return [
     // The FUSE connection of the node's mount at the root aborted, where its mount there, the
@@ -808,7 +824,7 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, paths: 
     "fi",
     `${inNode} mkdir -p ${root}`,
     `if [ -n "$termed" ]; then echo "told to stop before its juicefs started, so it starts none"; exit 0; fi`,
-    `TMPDIR=${state} ${inNode} "$node_juicefs" mount --no-bgjob --metrics 0.0.0.0:${JUICEFS_METRICS_PORT} --bucket "$bucket" --cache-dir ${cache} --cache-size ${cacheSizeMiB} "$meta" ${root} >> "$run/juicefs.log" 2>&1 &`,
+    `TMPDIR=${state} ${inNode} "$node_juicefs" mount --no-bgjob --metrics 0.0.0.0:${JUICEFS_METRICS_PORT} --bucket "$bucket" --cache-dir ${cache} --cache-size ${cacheSizeMiB} --buffer-size ${bufferMiB} "$meta" ${root} >> "$run/juicefs.log" 2>&1 &`,
     "pid=$!",
     // Told to stop as it started, before its PID was known: passed on now.
     `[ -z "$termed" ] || kill -TERM "$pid"`,
@@ -928,8 +944,8 @@ function workspaceMount(config: InstallConfig, mountServices: Kept["mountService
             name: WORKSPACE_MOUNT_COMPONENT,
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["sh", "-c", workspaceMountScript(WORKSPACES_ROOT, config.workspaceStorage.cacheSizeMiB)],
-            env: [TINI_SUBREAPER, credential("META_URL", "metaurl"), credential("BUCKET", "bucket"), credential("ACCESS_KEY", "access-key"), credential("SECRET_KEY", "secret-key")],
+            args: ["sh", "-c", workspaceMountScript(WORKSPACES_ROOT, config.workspaceStorage.cacheSizeMiB, mountBufferMiB(config.workspaceStorage.mount.resources))],
+            env: [TINI_SUBREAPER, ...(goMemoryLimit(config.workspaceStorage.mount.resources).env ?? []), credential("META_URL", "metaurl"), credential("BUCKET", "bucket"), credential("ACCESS_KEY", "access-key"), credential("SECRET_KEY", "secret-key")],
             ports: [{ name: "metrics", containerPort: JUICEFS_METRICS_PORT }],
             readinessProbe: { exec: { command: ["sh", "-c", workspaceMountReady(WORKSPACES_ROOT)] }, periodSeconds: 2 },
             securityContext: { privileged: true },

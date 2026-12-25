@@ -141,7 +141,7 @@ function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = f
   }
   const env = { ...process.env, META_URL: "redis://:a%40secret@alasio-valkey.alasio.svc.cluster.local:6379/1", BUCKET: "http://alasio-seaweedfs.alasio.svc.cluster.local:8333/workspaces", ...given };
   // A group of its own, so whatever it started is ended with it.
-  const child = spawn("sh", ["-c", workspaceMountScript(root, 1024, paths, serveWaitSeconds)], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const child = spawn("sh", ["-c", workspaceMountScript(root, 1024, 128, paths, serveWaitSeconds)], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let out = "";
   child.stdout?.on("data", (chunk: Buffer) => (out += chunk.toString()));
   child.stderr?.on("data", (chunk: Buffer) => (out += chunk.toString()));

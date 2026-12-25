@@ -94,21 +94,26 @@ t_flock() { (flock -x 9 && sleep 3) 9>lock & sleep 1; if flock -n -x lock true; 
 t_mmap() {
   cat > /tmp/mmap.c <<'EOF'
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
   int fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0644);
-  if (argc < 2 || fd < 0 || ftruncate(fd, 65536) != 0) return 1;
-  char *mapped = mmap(0, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  size_t size = argc < 3 ? 65536 : strtoul(argv[2], 0, 10) << 20;
+  if (argc < 2 || fd < 0 || ftruncate(fd, size) != 0) return 1;
+  char *mapped = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (mapped == MAP_FAILED) return 1;
+  if (argc > 2) memset(mapped, 'x', size);
   memcpy(mapped, "hello", 5);
   memcpy(mapped + 60000, "world", 5);
-  return msync(mapped, 65536, MS_SYNC) != 0 || munmap(mapped, 65536) != 0 || close(fd) != 0;
+  return msync(mapped, size, MS_SYNC) != 0 || munmap(mapped, size) != 0 || close(fd) != 0;
 }
 EOF
   gcc -o /tmp/mmap /tmp/mmap.c && /tmp/mmap mapped && [ "$(head -c 5 mapped)" = hello ] && [ "$(tail -c +60001 mapped | head -c 5)" = world ]
 }
+# More than the node's mount holds of what it has not uploaded, written as fast as memory is, which it is to slow, not to die of.
+t_mmap_large() { /tmp/mmap filled 512 && [ "$(head -c 5 filled)" = hello ] && [ "$(stat -c %s filled)" = 536870912 ] && [ "$(tail -c 3 filled)" = xxx ] && rm filled; }
 t_large() { dd if=/dev/urandom of=large bs=1M count=100 2>/dev/null && sync large && a=$(sha256sum < large) && [ "$(stat -c %s large)" = 104857600 ] && b=$(cat large | sha256sum) && [ "$a" = "$b" ] && rm large && [ ! -e large ]; }
 t_small() { mkdir small && i=0 && while [ $i -lt 1000 ]; do echo $i > small/$i || return 1; i=$((i + 1)); done && [ "$(ls small | wc -l)" = 1000 ] && [ "$(cat small/999)" = 999 ]; }
 t_git() {
@@ -123,6 +128,7 @@ check symlink t_symlink
 check chmod t_chmod
 check flock t_flock
 check mmap t_mmap
+check mmap-large t_mmap_large
 check large-file t_large
 check small-files t_small
 check git t_git

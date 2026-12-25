@@ -4273,11 +4273,14 @@ describe("the sandbox service", () => {
       { name: "run", mountPath: "/run/alasio" },
     ]);
     assert.deepEqual(mount.spec?.template.spec?.volumes?.[1], { name: "state", hostPath: { path: "/var/lib/alasio/juicefs-state", type: "DirectoryOrCreate" } });
-    assert.deepEqual(juicefs?.args, ["sh", "-c", workspaceMountScript("/var/lib/alasio/workspaces", 1024)]);
-    assert.match(juicefs?.args?.[2] ?? "", /nsenter -t 1 -m -- "\$node_juicefs" mount --no-bgjob --metrics 0\.0\.0\.0:9567 --bucket "\$bucket" --cache-dir \/var\/lib\/alasio\/juicefs-cache --cache-size 1024 "\$meta" \/var\/lib\/alasio\/workspaces /u);
+    assert.deepEqual(juicefs?.args, ["sh", "-c", workspaceMountScript("/var/lib/alasio/workspaces", 1024, 128)]);
+    assert.match(juicefs?.args?.[2] ?? "", /nsenter -t 1 -m -- "\$node_juicefs" mount --no-bgjob --metrics 0\.0\.0\.0:9567 --bucket "\$bucket" --cache-dir \/var\/lib\/alasio\/juicefs-cache --cache-size 1024 --buffer-size 128 "\$meta" \/var\/lib\/alasio\/workspaces /u);
+    // What it buffers held to what its memory limit has room for, and its collector run before the kernel's OOM killer would.
+    const buffers = (memory: string) => one<V1DaemonSet>(install({ workspaceStorage: { mount: { resources: { limits: { memory } } } } }), "DaemonSet", "alasio-workspace-mount").spec?.template.spec?.containers[0]?.args?.[2]?.match(/--buffer-size (\d+)/u)?.[1];
+    assert.deepEqual([buffers("256Mi"), buffers("2Gi"), buffers("8Gi")], ["33", "256", "300"]);
     assert.deepEqual(juicefs?.readinessProbe?.exec?.command, ["sh", "-c", workspaceMountReady("/var/lib/alasio/workspaces")]);
     // Given the metadata engine's URL and the bucket's, which it resolves by the pod's DNS, and the bucket's keys.
-    assert.deepEqual(juicefs?.env?.map(({ name, value, valueFrom }) => `${name}=${value ?? valueFrom?.secretKeyRef?.key}`), ["TINI_SUBREAPER=1", "META_URL=metaurl", "BUCKET=bucket", "ACCESS_KEY=access-key", "SECRET_KEY=secret-key"]);
+    assert.deepEqual(juicefs?.env?.map(({ name, value, valueFrom }) => `${name}=${value ?? valueFrom?.secretKeyRef?.key}`), ["TINI_SUBREAPER=1", "GOMEMLIMIT=614MiB", "META_URL=metaurl", "BUCKET=bucket", "ACCESS_KEY=access-key", "SECRET_KEY=secret-key"]);
     assert.equal(mount.spec?.template.metadata?.labels?.["alasio.dev/workload"], "juicefs-admin");
   });
 
