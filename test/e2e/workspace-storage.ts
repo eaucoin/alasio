@@ -356,7 +356,7 @@ export function workspaceStorage(): void {
     test("a workspace on JuiceFS does in gVisor what tools ask of a file system", async () => {
       assert.match(await inSession(none, 'console.log(require("fs").readFileSync("/proc/version","utf8"))'), /gvisor/u);
       const said = (await inWorkspaceOk(none, FILE_OPERATIONS)).trim().split("\n");
-      assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
+      assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "mmap-large", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
     });
 
     test("a workspace takes no more than its quota", async () => {
