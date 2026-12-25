@@ -83,7 +83,7 @@ jobs:
           matrix=$(jq --null-input --compact-output \
             --argjson profiles "$(words "$PROFILES")" --argjson variants "$(words "$VARIANTS")" --argjson systems "$(words "$SYSTEMS")" \
             --argjson known "$(jq --compact-output 'keys' bench/common/store/profiles.json)" '
-            {gvisor: ["all", "defaults", "base", "fork"], firecracker: ["all", "extras", "chunk-16mib"], criu: ["all", "patched", "phaul", "splice", "chain", "whole", "eager", "tasks", "reproduce"]} as $others
+            {gvisor: ["all", "defaults", "base", "fork", "reproduce"], firecracker: ["all", "extras", "chunk-16mib"], criu: ["all", "patched", "phaul", "splice", "chain", "whole", "eager", "tasks", "reproduce"]} as $others
             | [$variants[] | select(test("^(as-shipped|kept-cache|whole|restored|trace|cold-save|turn-replay|mixed-(release|saves|fill|all)|chain-[1-9][0-9]*)$") | not) | select(. as $v | [$others[][]] | index($v) | not)] as $unknown
             | if ($systems - ["alasio"] - ($others | keys)) != [] then "::error::no system \($systems | join(", "))\n" | halt_error(1)
               elif ($profiles - $known) != [] then "::error::no profile \($profiles - $known | join(", "))\n" | halt_error(1)

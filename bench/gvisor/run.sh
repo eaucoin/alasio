@@ -12,6 +12,13 @@ if [ "$target" != host ]; then
   echo "gvisor runs on the host target alone, not $target" >&2
   exit 2
 fi
+if [ "${BENCH_VARIANT:-}" = reproduce ]; then
+  # What the programs found, as a small program under runsc alone.
+  mkdir -p "$BENCH_DIR/logs/gvisor"
+  trap 'sudo chown -R "$(id -u):$(id -g)" "$BENCH_DIR"' EXIT
+  sudo bash "$here/reproduce/run.sh" "$BENCH_DIR/results.jsonl" "$BENCH_DIR/logs/gvisor" "${BENCH_RUNS:-5}"
+  exit
+fi
 sudo --preserve-env=BENCH_VARIANT "$here/install.sh"
 set -a
 . "$BENCH_DIR/store/store.env"
