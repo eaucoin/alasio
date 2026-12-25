@@ -359,7 +359,7 @@ function write(theCase: Case, runIndex: number, setup: Setup, line: Line): void 
     correctness: { ...nullCorrectness, ...line.correctness },
     host,
     store: storeProbe,
-    versions: { system: setup.version, bayma: "0.15.17", seaweedfs: "4.54", toxiproxy: "2.13.0", guest_kernel: "6.1.188" },
+    versions: { system: setup.version, bayma: "0.15.19", seaweedfs: "4.54", toxiproxy: "2.13.0", guest_kernel: "6.1.188" },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details: { pause_check: pauseCheck, ...line.details },
