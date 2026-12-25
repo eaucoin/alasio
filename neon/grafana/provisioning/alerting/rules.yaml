@@ -1,8 +1,15 @@
 # alasio's alert rules, evaluated every minute on the lake through its query endpoint,
-# each alerting through the Telegram bot (policies.yaml). A rule whose query fails, the
-# lake's endpoint being down, alerts as a data source error. They count main's turns and
+# each alerting through the Telegram bot (policies.yaml). They count main's turns and
 # telemetry alone: a branch environment's (tagged alasio.branch) show on the Agents
 # dashboard, and page no one.
+#
+# An alert's message is its title and its summary (templates.yaml): one short sentence or
+# two, in plain words, of what it means to who runs alasio and what to do. What else there
+# is to know goes in the description, which Grafana alone shows.
+#
+# A rule whose query fails, as each does while the lake's endpoint is busy or down, stays as
+# it was: that says nothing of what the rule watches. One rule alone, that monitoring has no
+# data, tells of it, once it has lasted an hour.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -14,11 +21,13 @@ groups:
         title: A service of the stack is down
         condition: down
         for: 2m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: critical}
         annotations:
-          summary: "{{ $labels.service }} has answered none of the collector's scrapes for three minutes."
+          summary: "{{ $labels.service }} has not answered for five minutes."
+          description: "Whether the collector's scrapes of it answered in the last three minutes, for two more."
         data:
           - refId: up
             relativeTimeRange: {from: 180, to: 0}
@@ -51,15 +60,18 @@ groups:
               expression: up
               conditions: [{evaluator: {type: lt, params: [1]}}]
 
+      # Three in ten minutes, of whichever conversations: a turn that fails says so in its chat,
+      # so one alone is no news to who sent it.
       - uid: alasio-turns-failing
         title: Turns are failing
         condition: failing
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $values.failed }} of the turns of {{ $labels.conversation }} failed in the last ten minutes."
+          summary: "{{ $values.failed.Value }} turns failed in the last ten minutes. The Agents dashboard shows which."
         data:
           - refId: failed
             relativeTimeRange: {from: 600, to: 0}
@@ -76,15 +88,13 @@ groups:
                 body_type: raw
                 body_content_type: text/plain
                 data: |
-                  select SpanAttributes['alasio.conversation.id'] as conversation, count(*) as failed
+                  select count(*) as failed
                   from otel.traces
                   where SpanName = 'alasio.turn' and ServiceName = 'alasio' and ResourceAttributes['alasio.branch'] is null
                     and (StatusCode = 'Error' or SpanAttributes['alasio.turn.outcome'] = 'failed')
                     and Timestamp > now()::timestamp - interval 10 minute
-                  group by 1
               root_selector: ""
               columns:
-                - {selector: conversation, text: conversation, type: string}
                 - {selector: failed, text: failed, type: number}
           - refId: failing
             datasourceUid: __expr__
@@ -92,17 +102,19 @@ groups:
               refId: failing
               type: threshold
               expression: failed
-              conditions: [{evaluator: {type: gt, params: [0]}}]
+              conditions: [{evaluator: {type: gt, params: [2]}}]
 
       - uid: alasio-telemetry-absent
-        title: Telemetry is absent
+        title: Monitoring has no data
         condition: absent
-        for: 5m
+        for: 1h
+        keepFiringFor: 15m
         noDataState: Alerting
-        execErrState: Error
-        labels: {severity: critical}
+        execErrState: Alerting
+        labels: {severity: warning}
         annotations:
-          summary: "No metric has reached the lake for five minutes: its intake, the log, or the stack's collector, is down."
+          summary: "alasio's monitoring has had no data for an hour. Chats are not affected, but no other alert can come until it is back."
+          description: "No metric reached the lake, or the lake answered no query: its intake, the log, the stack's collector, or its query endpoint is down."
         data:
           - refId: points
             relativeTimeRange: {from: 300, to: 0}
@@ -137,11 +149,13 @@ groups:
         title: The object store is filling its disk
         condition: filling
         for: 10m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.server }} may fill {{ $values.left }}% more of its disk before it takes no more writes, past its minFreeSpace, and once none of the volume servers takes any, nor does the object store: give its disk room, or the store a volume server on another."
+          summary: "{{ $labels.server }} has {{ $values.left.Value }}% of its disk left. Once full, nothing more can be saved: give it a larger disk."
+          description: "What a volume server's disk may fill before it takes no more writes, past its minFreeSpace. Once none of the volume servers takes any, nor does the object store: give its disk room, or the store a volume server on another."
         data:
           - refId: left
             relativeTimeRange: {from: 300, to: 0}
@@ -179,11 +193,13 @@ groups:
         title: A node's disk is nearly full
         condition: full
         for: 10m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.node }}'s disk is {{ $values.used }}% full. Images, the caches of those stargz-snapshotter's daemon pulls lazily, which kubelet's image GC does not see, and the stack's volumes share it; a full one fails what reads them."
+          summary: "The disk of {{ $labels.node }} is {{ $values.used.Value }}% full."
+          description: "Images, the caches of those stargz-snapshotter's daemon pulls lazily, which kubelet's image GC does not see, and the stack's volumes share it; a full one fails what reads them."
         data:
           - refId: used
             relativeTimeRange: {from: 600, to: 0}
@@ -223,11 +239,13 @@ groups:
         title: A Valkey nears its memory limit
         condition: near
         for: 5m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.valkey }} holds {{ $values.held }}% of what it may: at its limit it refuses writes. Give it more: the filer store's objectStore.bundled.filerStore.entries, workspace storage's workspaceStorage.valkey.maxmemory."
+          summary: "{{ $labels.valkey }} uses {{ $values.held.Value }}% of its memory limit. At the limit it refuses writes."
+          description: "Give it more: the filer store's objectStore.bundled.filerStore.entries, workspace storage's workspaceStorage.valkey.maxmemory."
         data:
           - refId: held
             relativeTimeRange: {from: 300, to: 0}
@@ -266,11 +284,13 @@ groups:
         title: The object store keeps fewer copies than it should
         condition: under
         for: 90m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $values.volumes }} volumes of the object store's collection {{ $labels.collection }} have had fewer copies than objectStore.bundled.replication keeps for longer than the hourly lifecycle pass takes to copy them again: is a volume server lost, or has none of the others room?"
+          summary: "{{ $values.volumes.Value }} volumes of stored data have had too few copies for over an hour. Is a volume server lost or full?"
+          description: "The volumes of the object store's collection {{ $labels.collection }} have fewer copies than objectStore.bundled.replication keeps, for longer than the hourly lifecycle pass takes to copy them again."
         data:
           - refId: volumes
             relativeTimeRange: {from: 300, to: 0}
@@ -309,11 +329,13 @@ groups:
         title: Computes are not waking
         condition: failing
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: critical}
         annotations:
-          summary: "{{ $values.failed }} wakes of Neon's computes failed in the last ten minutes: connections to them are refused."
+          summary: "The database failed to start {{ $values.failed.Value }} times in the last ten minutes, and what needs it is refused."
+          description: "Wakes of Neon's computes, as neon-control counts them."
         data:
           - refId: failed
             relativeTimeRange: {from: 600, to: 0}
@@ -361,11 +383,13 @@ groups:
         title: Restores are falling back
         condition: falling
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ humanizePercentage $values.failed.Value }} of the restores from snapshots in the last hour fell back to bayma's checkpoints for a failure."
+          summary: "{{ humanizePercentage $values.failed.Value }} of the sessions that came back in the last hour lost their live state, and came back from their checkpoints."
+          description: "The restores from snapshots that fell back to bayma's checkpoints for a failure. The sandbox gateway's log says why of each."
         data:
           - refId: failed
             relativeTimeRange: {from: 7200, to: 0}
@@ -414,11 +438,13 @@ groups:
         title: Releases are failing
         condition: failing
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ humanizePercentage $values.failed.Value }} of the session releases in the last hour failed; a release whose sandbox ended unsaved lost its REPLs."
+          summary: "{{ humanizePercentage $values.failed.Value }} of the idle sessions put away in the last hour were not saved as they should be."
+          description: "The session releases that failed. One whose sandbox ended unsaved lost its REPLs' live state."
         data:
           - refId: failed
             relativeTimeRange: {from: 7200, to: 0}
@@ -464,11 +490,13 @@ groups:
         title: Folder binds are failing
         condition: failing
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $values.held.Value }} folder conversations' bayma failed to start three times in a row: their turns run without its REPL tools until they are restarted (alasio status says why)."
+          summary: "{{ $values.held.Value }} folder conversations have no code tools, as bayma failed to start for them three times. alasio status says why."
+          description: "Their turns run without bayma's REPL tools until they are restarted."
         data:
           - refId: held
             relativeTimeRange: {from: 300, to: 0}
@@ -509,11 +537,13 @@ groups:
         title: A read replica trails its primary
         condition: lagging
         for: 15m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.compute }} has had {{ $values.bytes }} bytes of WAL yet to replay for fifteen minutes: the lake's loads from it trail alasio's writes."
+          summary: "{{ $labels.compute }} has been behind for fifteen minutes, so the dashboards are too."
+          description: "It has over 256 MiB of WAL yet to replay: the lake's loads from it trail alasio's writes."
         data:
           - refId: bytes
             relativeTimeRange: {from: 300, to: 0}
@@ -553,11 +583,13 @@ groups:
         title: Telemetry waits in the log
         condition: behind
         for: 10m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $values.waiting }} records of the stack's telemetry wait in the log for the lake's intake, more than four of its batches: it does not keep up. Let it run more replicas, lake.intake.scaling's max, which the log's topics take as many partitions as."
+          summary: "Telemetry comes faster than it is stored, so the dashboards are behind."
+          description: "More records of the stack's telemetry wait in the log for the lake's intake than four of its batches hold. Let it run more replicas, lake.intake.scaling's max, which the log's topics take as many partitions as."
         data:
           - refId: waiting
             relativeTimeRange: {from: 300, to: 0}
@@ -602,11 +634,13 @@ groups:
         title: The log keeps less telemetry than its retention
         condition: shorter
         for: 1h
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "The log keeps {{ $values.short }} h less of a telemetry topic's records than log.retention says: its share of the log's volume, three quarters of log.storage.size split across the telemetry topics' partitions, runs out first, so a restore of the filer store's oldest backup cannot have the lake refilled from the log. Give the log a larger volume, or keep less."
+          summary: "The log keeps {{ $values.short.Value }} h less telemetry than log.retention says. Give it a larger volume, or a shorter retention."
+          description: "A telemetry partition's share of the log's volume, three quarters of log.storage.size split across the telemetry topics' partitions, runs out first, so a restore of the filer store's oldest backup cannot have the lake refilled from the log."
         data:
           - refId: short
             relativeTimeRange: {from: 900, to: 0}
@@ -648,11 +682,13 @@ groups:
         title: The webhook's certificate nears its end
         condition: expiring
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "The certificate Telegram trusts for the webhook intake ends in {{ $values.days }} days, after which no bot's updates reach alasio: run alasio up, which renews it and registers each bot with the new one."
+          summary: "Run alasio up within {{ $values.days.Value }} days: it renews the certificate without which no message reaches alasio."
+          description: "The certificate Telegram trusts for the webhook intake. alasio up registers each bot with the new one."
         data:
           - refId: days
             relativeTimeRange: {from: 600, to: 0}
@@ -692,11 +728,13 @@ groups:
         title: Telegram's deliveries are failing
         condition: failing
         for: 5m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: critical}
         annotations:
-          summary: "Telegram has not delivered the bot's updates to the webhook intake for five minutes: they wait at Telegram. alasio's log says Telegram's error, as alasio status does, with its fix; where Telegram cannot connect, its networks may have changed from those install.webhook.sources lists (core.telegram.org/bots/webhooks)."
+          summary: "Telegram cannot deliver messages to alasio, so they wait at Telegram. alasio status says why, and the fix."
+          description: "Where Telegram cannot connect, its networks may have changed from those install.webhook.sources lists (core.telegram.org/bots/webhooks)."
         data:
           - refId: deliveries
             relativeTimeRange: {from: 600, to: 0}
@@ -733,11 +771,13 @@ groups:
         title: The lake names files the object store does not hold
         condition: lost
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "{{ $values.failed }} of the lake's maintenance passes failed in the last two hours on a file its catalog names that the object store does not hold: what it wrote since a backup put back, or a file deleted. Find why, then run alasio lake reconcile, which forgets them, loads what the transcripts lost again from alasio's database, and says what telemetry was lost."
+          summary: "Some of the lake's files are gone from the object store. Find why, then run alasio lake reconcile."
+          description: "The lake's maintenance passes failed on a file its catalog names that the object store does not hold: what it wrote since a backup put back, or a file deleted. alasio lake reconcile forgets them, loads what the transcripts lost again from alasio's database, and says what telemetry was lost."
         data:
           - refId: failed
             relativeTimeRange: {from: 7200, to: 0}
@@ -776,11 +816,13 @@ groups:
         title: The sandbox pods' policy refuses pods
         condition: refusing
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: critical}
         annotations:
-          summary: "The sandbox pods' policy refused {{ $values.refused.Value }} pods in the last fifteen minutes: a pool whose pods it refuses never warms, and its sessions bind nowhere."
+          summary: "The cluster refused {{ $values.refused.Value }} sandboxes in the last fifteen minutes, so sessions may not start."
+          description: "The sandbox pods' policy refuses them: a pool whose pods it refuses never warms, and its sessions bind nowhere."
         data:
           - refId: refused
             relativeTimeRange: {from: 7200, to: 0}
@@ -825,11 +867,13 @@ groups:
         title: Binds are slow
         condition: slow
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "The sandbox gateway's binds of a free pod took {{ humanizeDuration $values.seconds.Value }} on average in the last half hour: each session's first request waits that long."
+          summary: "Sessions took {{ humanizeDuration $values.seconds.Value }} on average to start in the last half hour."
+          description: "The sandbox gateway's binds of a free pod: each session's first request waits that long."
         data:
           - refId: seconds
             relativeTimeRange: {from: 7200, to: 0}
@@ -879,11 +923,13 @@ groups:
         title: A node agent's own memory nears its limit
         condition: near
         for: 5m
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: warning}
         annotations:
-          summary: "The node agent {{ $labels.agent }} holds {{ humanize1024 $values.anon.Value }}B of anonymous memory, of its limit of 512 MiB, which page cache cannot make room for."
+          summary: "The node agent {{ $labels.agent }} uses {{ humanize1024 $values.anon.Value }}B of its 512 MiB of memory."
+          description: "Its anonymous memory, which page cache cannot make room for."
         data:
           - refId: anon
             relativeTimeRange: {from: 300, to: 0}
@@ -925,11 +971,13 @@ groups:
         title: A node agent ran out of memory
         condition: out
         for: 0s
+        keepFiringFor: 15m
         noDataState: OK
-        execErrState: Error
+        execErrState: KeepLast
         labels: {severity: critical}
         annotations:
-          summary: "{{ $values.events }} times in the last ten minutes a node agent's cgroup ran out of memory or had a process killed so: its saves and restores stopped with it."
+          summary: "The sessions being saved or restored then were cut short."
+          description: "Its cgroup ran out of memory in the last ten minutes, or had a process killed so."
         data:
           - refId: events
             relativeTimeRange: {from: 600, to: 0}

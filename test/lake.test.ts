@@ -2878,16 +2878,16 @@ describe("the lake's reader", () => {
     };
     await withLake((db) => ensureOtel(db));
     const reader = await openReader(readerConfig);
-    const points = async () => (await answer(reader.db, rule("Telemetry is absent")))[0]?.["points"];
+    const failures = async () => Number((await answer(reader.db, rule("Turns are failing")))[0]?.["failed"]);
+    const points = async () => (await answer(reader.db, rule("Monitoring has no data")))[0]?.["points"];
     try {
       const before = await points();
+      const failedBefore = await failures();
       await withLake(async (db) => {
         await writeTelemetry(db, telemetryRows("traces", { resourceSpans: [failed("telegram:main-failed", null), failed("telegram:branch-failed", "try")] }));
         await writeTelemetry(db, telemetryRows("metrics", { resourceMetrics: [gauge("try")] }));
       });
-      const failing = (await answer(reader.db, rule("Turns are failing"))).map((row) => row["conversation"]);
-      assert.ok(failing.includes("telegram:main-failed"), JSON.stringify(failing));
-      assert.ok(!failing.includes("telegram:branch-failed"), JSON.stringify(failing));
+      assert.equal(await failures(), failedBefore + 1);
       // A branch's telemetry arriving does not hide main's being absent.
       assert.equal(await points(), before);
     } finally {

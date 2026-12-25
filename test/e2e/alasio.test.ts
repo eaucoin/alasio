@@ -2458,7 +2458,7 @@ if (inShard("snapshots")) {
       const deadline = Date.now() + 420_000;
       const alerted = async () => {
         const listed = (await (await fetch(`${stub}/control/calls?since=0`)).json()) as CallsListing;
-        return listed.calls.some((call) => call.method === "sendMessage" && /^\*\*Firing\*\*[\s\S]*alertname = Restores are falling back/u.test(call.payload.text ?? ""));
+        return listed.calls.some((call) => call.method === "sendMessage" && /^⚠️ Restores are falling back\n/u.test(call.payload.text ?? ""));
       };
       while (!(await alerted())) {
         assert.ok(Date.now() < deadline, "no alert on restores falling back reached Telegram");
@@ -4388,8 +4388,8 @@ async function grafanaApi(): Promise<GrafanaApi> {
   };
 }
 
-/** Sends the stack's collector a turn that failed, as alasio records one, as alasio sends its spans. */
-async function sendFailedTurn(): Promise<void> {
+/** Sends the stack's collector three turns that failed, as many as alert, as alasio records them, as alasio sends its spans. */
+async function sendFailedTurns(): Promise<void> {
   const now = BigInt(Date.now()) * 1_000_000n;
   const attribute = (key: string, value: string) => ({ key, value: { stringValue: value } });
   const turn = {
@@ -4397,16 +4397,16 @@ async function sendFailedTurn(): Promise<void> {
       resource: { attributes: [attribute("service.name", "alasio")] },
       scopeSpans: [{
         scope: { name: "alasio" },
-        spans: [{
+        spans: ["1", "2", "3"].map((last) => ({
           traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
-          spanId: "00f067aa0ba902b7",
+          spanId: `00f067aa0ba902b${last}`,
           name: "alasio.turn",
           kind: 1,
           startTimeUnixNano: String(now - 2_000_000_000n),
           endTimeUnixNano: String(now),
           attributes: [attribute("alasio.conversation.id", "telegram:1001"), attribute("alasio.harness", "codex"), attribute("alasio.turn.outcome", "failed")],
           status: { code: 2, message: "the harness failed" },
-        }],
+        })),
       }],
     }],
   };
@@ -4751,11 +4751,11 @@ if (inShard("telemetry")) {
         t.diagnostic(`a reader of the lake: ${await memory(await kube.runningPod(NAMESPACE, "alasio-lake-query"), "query")}`);
       });
 
-      test("a turn that failed alerts each of the bot's users, through the bot", async () => {
-        await sendFailedTurn();
+      test("turns that fail alert each of the bot's users, through the bot, in a line or two of plain words", async () => {
+        await sendFailedTurns();
         const alerts = await untilAlerted();
         assert.deepEqual([...alerts.keys()].sort(), ["1001", String(OTHER_OPERATOR)]);
-        for (const [text] of alerts.values()) assert.match(text ?? "", /conversation = telegram:1001/u);
+        for (const [text] of alerts.values()) assert.match(text ?? "", /^⚠️ Turns are failing\n\d+ turns failed in the last ten minutes\. The Agents dashboard shows which\.\n?$/u);
         const rules = (await api("/api/prometheus/grafana/api/v1/rules")).body as { data: { groups: { rules: { name: string; state: string; health: string; lastError?: string }[] }[] } };
         const evaluated = rules.data.groups.flatMap((group) => group.rules);
         assert.equal(evaluated.find(({ name }) => name === "Turns are failing")?.state, "firing");
@@ -5621,7 +5621,7 @@ if (inShard("scaling")) {
           }
           throw error;
         });
-        await sendFailedTurn();
+        await sendFailedTurns();
         // Each user's, and two minutes more, in which a second Grafana's would have come.
         const alerts = await untilAlerted(120_000);
         assert.deepEqual([...alerts.entries()].map(([chat, texts]) => [chat, texts.length]).sort(), [["1001", 1], [String(OTHER_OPERATOR), 1]]);

@@ -144,15 +144,15 @@ test("the Telegram stand-in records a form's fields as text, and its files by th
     const base = `http://127.0.0.1:${(stub.server.address() as AddressInfo).port}`;
     const alert = new FormData();
     alert.set("chat_id", "1001");
-    alert.set("text", "**Firing**: turns are failing");
-    alert.set("parse_mode", "Markdown");
+    alert.set("text", "⚠️ Turns are failing");
+    alert.set("disable_notification", "true");
     assert.equal((await fetch(`${base}/bot123:token/sendMessage`, { method: "POST", body: alert })).status, 200);
     const photo = new FormData();
     photo.set("chat_id", "1002");
     photo.set("photo", new Blob([new Uint8Array(5)]), "graph.png");
     assert.equal((await fetch(`${base}/bot123:token/sendPhoto`, { method: "POST", body: photo })).status, 200);
     assert.deepEqual(stub.calls().calls.map(({ method, payload }) => [method, payload]), [
-      ["sendMessage", { chat_id: "1001", text: "**Firing**: turns are failing", parse_mode: "Markdown" }],
+      ["sendMessage", { chat_id: "1001", text: "⚠️ Turns are failing", disable_notification: "true" }],
       ["sendPhoto", { chat_id: "1002", multipartBytes: 5 }],
     ]);
   } finally {

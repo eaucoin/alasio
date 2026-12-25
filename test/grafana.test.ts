@@ -47,10 +47,24 @@ test("Grafana alerts each of the bot's allowed users, its token read from the en
   assert.equal(provisioned("alerting/contact-points.yaml"), [
     "apiVersion: 1",
     "contactPoints:",
-    "  - orgId: 1",
-    "    name: telegram",
-    "    receivers:",
-    ...["1001", "1002"].flatMap((user) => [`      - uid: telegram-${user}`, "        type: telegram", "        settings:", "          bottoken: $TELEGRAM_BOT_TOKEN", `          chatid: "${user}"`]),
+    // One that rings and says when what it told of is over, and a quiet one; both of plain text.
+    ...([["telegram", "telegram", false], ["telegram-quiet", "quiet", true]] as const).flatMap(([name, uid, quiet]) => [
+      "  - orgId: 1",
+      `    name: ${name}`,
+      "    receivers:",
+      ...["1001", "1002"].flatMap((user) => [
+        `      - uid: ${uid}-${user}`,
+        "        type: telegram",
+        `        disableResolveMessage: ${quiet}`,
+        "        settings:",
+        "          bottoken: $TELEGRAM_BOT_TOKEN",
+        `          chatid: "${user}"`,
+        "          message: '{{ template \"alasio.telegram\" . }}'",
+        "          parse_mode: None",
+        "          disable_web_page_preview: true",
+        `          disable_notifications: ${quiet}`,
+      ]),
+    ]),
     "",
   ].join("\n"));
   assert.match(provisioned("alerting/rules.yaml"), /uid: alasio-turns-failing/u);
@@ -76,6 +90,23 @@ function ruleOf(uid: string): { readonly severity: string | undefined; readonly 
     query: text,
   };
 }
+
+test("an alert's message is short: each rule has a sentence or two of plain words, and none alerts for its query failing but the one that says monitoring has no data, an hour on", () => {
+  const rules = readFileSync(new URL("provisioning/alerting/rules.yaml", IMAGE), "utf8").split(/^(?= {6}- uid: )/mu).slice(1);
+  assert.ok(rules.length > 0);
+  for (const rule of rules) {
+    const uid = /- uid: (\S+)/u.exec(rule)?.[1];
+    const summary: string = JSON.parse(/^ {10}summary: (".*")$/mu.exec(rule)?.[1] ?? '""');
+    assert.ok(summary.length > 0 && summary.length <= 180, `${uid}'s summary is ${summary.length} characters long`);
+    assert.match(rule, /^ {8}keepFiringFor: 15m$/mu, uid);
+    const blind = uid === "alasio-telemetry-absent";
+    assert.equal(/^ {8}execErrState: (\w+)$/mu.exec(rule)?.[1], blind ? "Alerting" : "KeepLast", uid);
+    assert.equal(/^ {8}noDataState: (\w+)$/mu.exec(rule)?.[1], blind ? "Alerting" : "OK", uid);
+    if (blind) assert.match(rule, /^ {8}for: 1h$/mu);
+  }
+  // Grafana takes a dollar sign in a template for one of its environment's variables.
+  assert.doesNotMatch(readFileSync(new URL("provisioning/alerting/templates.yaml", IMAGE), "utf8"), /\$/u);
+});
 
 test("a node agent's own memory warns at 448 MiB of anonymous memory for five minutes, and pages on any OOM of its cgroup; never on its whole nor on its cgroup reaching its limit", () => {
   const memory = ruleOf("alasio-node-agent-memory");

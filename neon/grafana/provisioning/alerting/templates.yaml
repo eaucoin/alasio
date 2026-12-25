@@ -1,0 +1,35 @@
+# An alert's message in Telegram, as plain text: its title and its summary, and nothing of
+# its labels, its values, or Grafana's links. Where all are of one kind, as each service of
+# a stack that is down, the title comes once. Of many, the first four. No variable is used,
+# as Grafana reads a dollar sign here as one of its environment's.
+apiVersion: 1
+templates:
+  - orgId: 1
+    name: alasio
+    template: |
+      {{ define "alasio.title" }}{{ if eq .Labels.severity "critical" }}🔴{{ else }}⚠️{{ end }} {{ .Labels.alertname }}
+      {{ end }}
+      {{ define "alasio.alerts" }}{{ range . }}{{ template "alasio.title" . }}{{ .Annotations.summary }}
+
+      {{ end }}{{ end }}
+      {{ define "alasio.kind" }}{{ range slice . 0 1 }}{{ template "alasio.title" . }}{{ end }}{{ range . }}{{ .Annotations.summary }}
+      {{ end }}{{ end }}
+      {{ define "alasio.over" }}{{ range . }}✅ Over: {{ .Labels.alertname }}
+      {{ end }}{{ end }}
+      {{ define "alasio.telegram" -}}
+      {{ if .Alerts.Firing -}}
+      {{ if .CommonLabels.alertname -}}
+      {{ if gt (len .Alerts.Firing) 4 }}{{ template "alasio.kind" slice .Alerts.Firing 0 4 }}{{ else }}{{ template "alasio.kind" .Alerts.Firing }}{{ end }}
+      {{- else -}}
+      {{ if gt (len .Alerts.Firing) 4 }}{{ template "alasio.alerts" slice .Alerts.Firing 0 4 }}{{ else }}{{ template "alasio.alerts" .Alerts.Firing }}{{ end }}
+      {{- end }}
+      {{- if gt (len .Alerts.Firing) 4 }}…and {{ len (slice .Alerts.Firing 4) }} more, in Grafana.
+      {{ end }}
+      {{- else if .CommonLabels.alertname -}}
+      {{ template "alasio.over" slice .Alerts.Resolved 0 1 }}
+      {{- else if gt (len .Alerts.Resolved) 4 -}}
+      ✅ Over: {{ len .Alerts.Resolved }} alerts
+      {{- else -}}
+      {{ template "alasio.over" .Alerts.Resolved }}
+      {{- end }}
+      {{- end }}

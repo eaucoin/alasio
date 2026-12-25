@@ -1,10 +1,19 @@
-# Every alert goes to the Telegram contact point, which start.sh makes from the bot's
-# allowed users.
+# What each alert's message costs who gets it, on the contact points start.sh makes from the
+# bot's allowed users. What stops alasio working, a critical alert, rings, and all of what
+# fires at once comes in one message. What can wait, a warning, comes without a sound, each
+# kind of it at most once in four hours, and again only if it still holds three days on.
 apiVersion: 1
 policies:
   - orgId: 1
     receiver: telegram
-    group_by: [grafana_folder, alertname]
-    group_wait: 30s
-    group_interval: 5m
-    repeat_interval: 4h
+    group_by: [grafana_folder]
+    group_wait: 1m
+    group_interval: 15m
+    repeat_interval: 24h
+    routes:
+      - receiver: telegram-quiet
+        object_matchers: [[severity, "=", warning]]
+        group_by: [grafana_folder, alertname]
+        group_wait: 1m
+        group_interval: 4h
+        repeat_interval: 72h
