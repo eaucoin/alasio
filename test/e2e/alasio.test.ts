@@ -6494,6 +6494,8 @@ if (inShard("branches")) {
       const bound = await boundPodOf(volumeId, BRANCH_SESSIONS);
       assert.ok(bound, `the branch's ${volumeId} is bound to no pod of its own pools`);
       const inBranch = (code: string) => kube.execOk(BRANCH_SESSIONS, bound.name, ["node", "-e", code], { container: "bayma" });
+      // Its pod is labelled as it is claimed, and its workspace attached after, which the turn, whose Codex runs nothing in it, waits for not.
+      await until("the branch's workspace attached to its pod", async () => (await inBranch('process.stdout.write(String(require("fs").existsSync("/workspace/.")))')) === "true" ? true : undefined, 120_000);
       assert.equal(await inBranch('process.stdout.write(require("fs").readFileSync("/workspace/proof", "utf8"))'), "written by main");
       await inBranch('require("fs").writeFileSync("/workspace/proof", "written by the branch")');
       assert.equal(await inSession(volumeId, 'process.stdout.write(require("fs").readFileSync("/workspace/proof", "utf8"))'), "written by main");
