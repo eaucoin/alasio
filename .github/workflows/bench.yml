@@ -6,6 +6,9 @@ on:
         description: "Lines of NAME MEMORY_MAX GOMEMLIMIT OPTIONS, separated by semicolons"
         type: string
         required: true
+      latency:
+        type: string
+        default: "150"
       label:
         type: string
         default: "mount memory"
@@ -29,7 +32,7 @@ jobs:
           toxiproxy >/tmp/toxiproxy.log 2>&1 &
           sleep 8
           curl -s -d '{"name":"s3","listen":"127.0.0.1:9100","upstream":"127.0.0.1:9000"}' 127.0.0.1:8474/proxies
-          curl -s -d '{"type":"latency","stream":"downstream","attributes":{"latency":150}}' 127.0.0.1:8474/proxies/s3/toxics
+          curl -s -d '{"type":"latency","stream":"downstream","attributes":{"latency":${{ inputs.latency }}}}' 127.0.0.1:8474/proxies/s3/toxics
           curl -s -d '{"type":"bandwidth","stream":"downstream","attributes":{"rate":85000}}' 127.0.0.1:8474/proxies/s3/toxics
           curl -s -d '{"type":"bandwidth","stream":"upstream","attributes":{"rate":85000}}' 127.0.0.1:8474/proxies/s3/toxics
       - name: Fill
