@@ -67,6 +67,7 @@ interface Snapshot {
   readonly next_seq: number;
   readonly status: string;
   readonly stdout_text?: string;
+  readonly stderr_text?: string;
   readonly result_text?: string;
   readonly error_text?: string;
   readonly notice?: string;
@@ -78,6 +79,7 @@ async function settle(bayma: Bayma, id: string, first: Snapshot, limit: number):
   let out = first.stdout_text ?? "";
   let result = first.result_text ?? "";
   let error = first.error_text ?? "";
+  let stderr = first.stderr_text ?? "";
   let notice = first.notice ?? null;
   for (const deadline = Date.now() + limit; !at.done; ) {
     const left = deadline - Date.now();
@@ -89,8 +91,11 @@ async function settle(bayma: Bayma, id: string, first: Snapshot, limit: number):
     out += at.stdout_text ?? "";
     result += at.result_text ?? "";
     error += at.error_text ?? "";
+    stderr += at.stderr_text ?? "";
     notice ??= at.notice ?? null;
   }
+  // What the failed cell's process said of it beside its error, as one that exits says why.
+  if (at.status !== "ok" && stderr !== "") error += `\nits stderr: ${stderr.slice(-1500)}`;
   return { status: at.status, out: out === "" ? result : out, error, notice };
 }
 
