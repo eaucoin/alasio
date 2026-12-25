@@ -22,7 +22,7 @@ jobs:
         run: |
           curl -fsSL https://github.com/juicedata/juicefs/releases/download/v1.4.1/juicefs-1.4.1-linux-amd64.tar.gz | sudo tar xz -C /usr/local/bin juicefs
           sudo curl -fsSL -o /usr/local/bin/toxiproxy https://github.com/Shopify/toxiproxy/releases/download/v2.13.0/toxiproxy-server-linux-amd64 && sudo chmod +x /usr/local/bin/toxiproxy
-          sudo apt-get install -yq redis-tools >/dev/null
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq redis-tools >/dev/null
           docker run -d --network host valkey/valkey:8 >/dev/null
           docker run -d --network host chrislusf/seaweedfs:4.54 server -s3 -s3.port=9000 -dir=/data -volume.max=100 >/dev/null
           toxiproxy >/tmp/toxiproxy.log 2>&1 &
