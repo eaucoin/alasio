@@ -856,9 +856,13 @@ const copyOf = (run: Run) => `${run.attach}.saved`;
 
 /** Puts back /attach as the save that ended the instance left it, each file in place: with its own inode, as the storage of a
  * workspace keeps it. Copied anew, each would have another, and a library the session loads after the restore may have that of
- * one it holds loaded, which the dynamic linker then takes it for. */
+ * one it holds loaded, which the dynamic linker then takes it for. Hard links are not made again, as rsync would make a file anew
+ * for one; a second pass says whether all is as it was. */
 function putBack(run: Run): void {
-  must("rsync", ["-aHAX", "--checksum", "--inplace", "--delete", "--modify-window=-1", `${copyOf(run)}/`, `${run.attach}/`]);
+  const args = ["-aAX", "--checksum", "--inplace", "--delete-before", "--modify-window=-1"];
+  must("rsync", [...args, `${copyOf(run)}/`, `${run.attach}/`]);
+  const left = must("rsync", [...args, "--dry-run", "--itemize-changes", `${copyOf(run)}/`, `${run.attach}/`]).trim();
+  if (left !== "") throw new Error(`/attach could not be put back: ${left.slice(0, 500)}`);
 }
 
 /** The case set up in a new instance, up to SETUP_TRIES of them, a row of how it went; null where none was. */

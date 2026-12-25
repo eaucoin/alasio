@@ -489,9 +489,13 @@ async function dropCaches(): Promise<void> {
 
 /** Puts back /attach as the save that ended the instance left it, each file in place: with its own inode, as the storage of a
  * workspace keeps it. Copied anew, each would have another, and a library the session loads after the restore may have that of
- * one it holds loaded, which the dynamic linker then takes it for. */
+ * one it holds loaded, which the dynamic linker then takes it for. Hard links are not made again, as rsync would make a file anew
+ * for one; a second pass says whether all is as it was. */
 async function rewindAttach(p: Paths): Promise<void> {
-  await run("rsync", ["-aHAX", "--checksum", "--inplace", "--delete", "--modify-window=-1", `${p.attachSaved}/`, `${p.attach}/`]);
+  const args = ["-aAX", "--checksum", "--inplace", "--delete-before", "--modify-window=-1"];
+  await run("rsync", [...args, `${p.attachSaved}/`, `${p.attach}/`]);
+  const left = (await run("rsync", [...args, "--dry-run", "--itemize-changes", `${p.attachSaved}/`, `${p.attach}/`])).stdout.trim();
+  if (left !== "") throw new Error(`/attach could not be put back: ${left.slice(0, 500)}`);
 }
 
 /**
