@@ -415,7 +415,7 @@ function rowOf(common: Common, at: { system: string; fixture: string; size: numb
     correctness: { ...NULL_CORRECTNESS, ...result.correctness },
     host: common.host,
     store: common.store,
-    versions: { system: `gVisor ${GVISOR_RELEASE}${mounted ? `, rclone ${RCLONE_VERSION}` : ""}`, bayma: "0.15.17", seaweedfs: "4.54", toxiproxy: "2.13.0" },
+    versions: { system: `gVisor ${GVISOR_RELEASE}${mounted ? `, rclone ${RCLONE_VERSION}` : ""}`, bayma: "0.15.19", seaweedfs: "4.54", toxiproxy: "2.13.0" },
     ci: { run_id: Number(process.env["GITHUB_RUN_ID"] ?? 0), job: process.env["GITHUB_JOB"] ?? "", sha: process.env["GITHUB_SHA"] ?? "" },
     at: new Date().toISOString(),
     details: result.details ?? {},
@@ -487,10 +487,11 @@ async function dropCaches(): Promise<void> {
   writeFileSync("/proc/sys/vm/drop_caches", "1");
 }
 
-/** Puts back /attach as the save that ended the instance left it. */
+/** Puts back /attach as the save that ended the instance left it, each file in place: with its own inode, as the storage of a
+ * workspace keeps it. Copied anew, each would have another, and a library the session loads after the restore may have that of
+ * one it holds loaded, which the dynamic linker then takes it for. */
 async function rewindAttach(p: Paths): Promise<void> {
-  rmSync(p.attach, { recursive: true, force: true });
-  await run("cp", ["-a", "--reflink=auto", p.attachSaved, p.attach]);
+  await run("rsync", ["-aHAX", "--checksum", "--inplace", "--delete", "--modify-window=-1", `${p.attachSaved}/`, `${p.attach}/`]);
 }
 
 /**

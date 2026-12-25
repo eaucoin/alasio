@@ -32,7 +32,7 @@ const here = dirname(new URL(import.meta.url).pathname);
 const VARIANTS = ["lazy", "eager"] as const;
 type Variant = (typeof VARIANTS)[number];
 
-const VERSIONS = { system: "criu 4.3.1, runc 1.6.1", criu: "4.3.1", runc: "1.6.1", "mountpoint-s3": "1.26.0", bayma: "0.15.17", seaweedfs: "4.54", toxiproxy: "2.13.0" };
+const VERSIONS = { system: "criu 4.3.1, runc 1.6.1", criu: "4.3.1", runc: "1.6.1", "mountpoint-s3": "1.26.0", bayma: "0.15.19", seaweedfs: "4.54", toxiproxy: "2.13.0" };
 
 /** The instance's network: a namespace of the job's own, external to CRIU, its veth's far end. */
 const NETNS = "/var/run/netns/criu-bench";
@@ -854,9 +854,11 @@ async function restore(run: Run, variant: Variant, warmth: "warm" | "cold", chai
 /** The persistent files of the instance, as save-stop leaves them, and where they are put back from. */
 const copyOf = (run: Run) => `${run.attach}.saved`;
 
+/** Puts back /attach as the save that ended the instance left it, each file in place: with its own inode, as the storage of a
+ * workspace keeps it. Copied anew, each would have another, and a library the session loads after the restore may have that of
+ * one it holds loaded, which the dynamic linker then takes it for. */
 function putBack(run: Run): void {
-  rmSync(run.attach, { recursive: true, force: true });
-  must("cp", ["-a", "--reflink=auto", copyOf(run), run.attach]);
+  must("rsync", ["-aHAX", "--checksum", "--inplace", "--delete", "--modify-window=-1", `${copyOf(run)}/`, `${run.attach}/`]);
 }
 
 /** The case set up in a new instance, up to SETUP_TRIES of them, a row of how it went; null where none was. */
