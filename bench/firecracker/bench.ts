@@ -29,7 +29,7 @@
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
@@ -729,7 +729,8 @@ async function restore(o: RestoreOptions): Promise<Omit<Line, "variant" | "phase
     // fcmem ends with its Firecracker; E2B's handler is told to.
     handler.kill("SIGTERM");
     await within(ended(handler), STEP_MS, "the handler's end");
-    const handlerStats = JSON.parse(readFileSync(stats, "utf8")) as Record<string, number>;
+    // Told to end just as it ended by itself, it may have written none: what came back is right all the same.
+    const handlerStats = existsSync(stats) ? (JSON.parse(readFileSync(stats, "utf8")) as Record<string, number>) : null;
     const memoryPeak = fcPeak + hugetlbPeak + handlerPeak;
     // The handler loads only what the guest touches, so its pages are all in once the verify,
     // which reads every page, has answered.
