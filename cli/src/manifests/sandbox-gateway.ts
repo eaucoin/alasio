@@ -666,6 +666,8 @@ export interface MountPaths {
   readonly fuseConnections: string;
   /** The mount's container's cgroup, as its shell says it. */
   readonly cgroup: string;
+  /** Where the kernel has what it holds unwritten of each file system, by its device (sysfs). */
+  readonly backing: string;
 }
 
 /**
@@ -708,6 +710,7 @@ export const MOUNT_PATHS: MountPaths = {
   resolve: "getent hosts",
   fuseConnections: "/sys/fs/fuse/connections",
   cgroup: "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)",
+  backing: "/sys/class/bdi",
 };
 
 /**
@@ -751,17 +754,33 @@ export const MOUNT_PATHS: MountPaths = {
  * cache back: held to the limit alone, a mount whose session writes a large mapped file at random
  * had the kernel find no memory, half a GiB of clean cache notwithstanding, and end the mount's
  * container for it, or fail the page a session waited for.
+ *
+ * And as it serves, the kernel is let hold more of what is written into mapped files than it
+ * lets a FUSE file system's (holding), so that it goes out in runs of pages, not each on its own.
  */
 export function workspaceMountScript(root: string, cacheSizeMiB: number, bufferMiB: number, paths: MountPaths = MOUNT_PATHS, serveWaitSeconds = MOUNT_SERVE_WAIT_SECONDS): string {
-  const { run, bin, state, cache, juicefs, mountinfo, inNode, resolve, fuseConnections, cgroup } = paths;
+  const { run, bin, state, cache, juicefs, mountinfo, inNode, resolve, fuseConnections, cgroup, backing } = paths;
   return [
-    // The FUSE connection of the node's mount at the root aborted, where its mount there, the
-    // topmost, is a FUSE file system's: every request on it fails, those no process will ever
+    // The device of the node's mount at the root, where its mount there, the topmost, is a FUSE file system's, by its mount
+    // table, $1: given it, as Kubernetes would take $ and a name in parentheses for one of its own.
+    "device() {",
+    `  awk -v root=${root} '$5 == root { device = ""; for (i = 6; i < NF; i += 1) if ($i == "-") { if ($(i + 1) ~ /^fuse(\\.|$)/) device = $3; break } } END { print device }' "$1"`,
+    "}",
+    // The kernel let hold what sessions write into files they map until it has a good part of it, as of any disk's file
+    // system. A FUSE file system's it holds, whatever memory is free, to a hundredth of that: a file filled at random
+    // then goes out a page at a time, each a write and a commit of its own, half a GiB of it not done in half an hour. The session's own
+    // memory limit still bounds it. A kernel before 6.2 has no strict_limit to lift, and takes the share alone.
+    "holding() {",
+    `  of="${backing}/$(device ${mountinfo})"`,
+    '  { [ ! -e "$of/strict_limit" ] || echo 0 > "$of/strict_limit"; } && echo 50 > "$of/max_ratio" || echo "could not have the kernel hold more of what sessions write into mapped files" >&2',
+    "}",
+    // The FUSE connection of the node's mount at the root aborted, where it has one:
+    // every request on it fails, those no process will ever
     // answer among them, as one a juicefs makes of the very session it takes over and holds,
     // which leaves it waiting where no signal, not even KILL, ends it. Its connection is named by
     // the minor of the mount's device, under fusectl's mount, made where the node has none.
     "aborted() {",
-    `  connection=$(awk -v root=${root} '$5 == root { connection = ""; for (i = 6; i < NF; i += 1) if ($i == "-") { if ($(i + 1) ~ /^fuse(\\.|$)/) { split($3, device, ":"); connection = device[2] }; break } } END { print connection }' ${mountinfo})`,
+    `  connection=$(device ${mountinfo}); connection=\${connection#*:}`,
     '  [ -n "$connection" ] || return 0',
     `  grep -qF ' ${fuseConnections} ' ${mountinfo} || ${inNode} mount -t fusectl none ${fuseConnections}`,
     `  ${inNode} sh -c 'echo 1 > "$1"' sh "${fuseConnections}/$connection/abort" && echo "aborted the FUSE connection $connection of the node's mount, so what waits on it fails"`,
@@ -858,7 +877,7 @@ export function workspaceMountScript(root: string, cacheSizeMiB: number, bufferM
     // on; and the mount, dead, unmounted, so the next mounts afresh. Where it answers, it is the
     // mount of the pod this replaces, served still, which the next takes over again.
     "(",
-    `  for second in $(seq ${serveWaitSeconds}); do grep -qF '${SERVING}' "$run/juicefs.log" && exit 0; kill -0 "$pid" 2>/dev/null || exit 0; sleep 1; done`,
+    `  for second in $(seq ${serveWaitSeconds}); do grep -qF '${SERVING}' "$run/juicefs.log" && { holding; exit 0; }; kill -0 "$pid" 2>/dev/null || exit 0; sleep 1; done`,
     `  : > "$run/expired"`,
     `  echo "juicefs served nothing within ${serveWaitSeconds} s of starting, so it is ended, and the mount started again to mount afresh" >&2`,
     `  for proc in /proc/[0-9]*; do [ "$(sed 's/.*) //' "$proc/stat" 2>/dev/null | cut -d ' ' -f 2)" = "$pid" ] && kill -QUIT "\${proc#/proc/}" 2>/dev/null; done`,

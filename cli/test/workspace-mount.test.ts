@@ -52,9 +52,9 @@ interface Mount {
  * the same minor that is no FUSE connection's: a block device's FUSE file system; where `takes`, its juicefs, as it starts, takes the node's mount's
  * session, which no process serves then, so the mount answers nothing; where `fusectl`, the
  * node has fusectl's mount; where `termed`, the script is sent TERM as it makes the node's mount
- * point, before its juicefs starts. `memoryMax` is its cgroup's limit. `serveWaitSeconds` is how long its juicefs has to serve.
+ * point, before its juicefs starts. `memoryMax` is its cgroup's limit; `strictLimit`, whether the kernel has a strict limit of what it holds unwritten to lift. `serveWaitSeconds` is how long its juicefs has to serve.
  */
-function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = false, unreadable = false, hung = false, slow = false, held = false, foreign = false, takes = false, fusectl = false, termed = false, oldLog = false, memoryMax = "max", serveWaitSeconds = 180, env: given = {} as Record<string, string> } = {}): Mount & { readonly takeOver: () => void; readonly aborted: () => string } {
+function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = false, unreadable = false, hung = false, slow = false, held = false, foreign = false, takes = false, fusectl = false, termed = false, oldLog = false, memoryMax = "max", strictLimit = true, serveWaitSeconds = 180, env: given = {} as Record<string, string> } = {}): Mount & { readonly takeOver: () => void; readonly aborted: () => string } {
   const directory = mkdtempSync(join(tmpdir(), "alasio-workspace-mount-"));
   const root = join(directory, "workspaces");
   const mountinfo = join(directory, "mountinfo");
@@ -130,7 +130,10 @@ function mount(t: TestContext, juicefs: Juicefs, { left = false, unreachable = f
     "esac",
   ].join("\n"));
   for (const file of [image, inNode, resolve]) chmodSync(file, 0o755);
-  const paths: MountPaths = { run: join(directory, "run"), bin: join(directory, "bin"), state: join(directory, "state"), cache: join(directory, "cache"), juicefs: unreadable ? join(directory, "unread-juicefs") : image, mountinfo, inNode, resolve: `${resolve} hosts`, fuseConnections: fuse, cgroup: join(directory, "cgroup") };
+  const paths: MountPaths = { run: join(directory, "run"), bin: join(directory, "bin"), state: join(directory, "state"), cache: join(directory, "cache"), juicefs: unreadable ? join(directory, "unread-juicefs") : image, mountinfo, inNode, resolve: `${resolve} hosts`, fuseConnections: fuse, cgroup: join(directory, "cgroup"), backing: join(directory, "bdi") };
+  mkdirSync(join(paths.backing, "0:50"), { recursive: true });
+  writeFileSync(join(paths.backing, "0:50", "max_ratio"), "1\n");
+  if (strictLimit) writeFileSync(join(paths.backing, "0:50", "strict_limit"), "1\n");
   mkdirSync(paths.run);
   mkdirSync(paths.cgroup);
   writeFileSync(join(paths.cgroup, "memory.max"), `${memoryMax}\n`);
@@ -202,6 +205,21 @@ test("a mount's memory is held short of its limit, where it has one, so that it 
   const unlimited = mount(t, "serves");
   await until(() => unlimited.ready());
   assert.equal(existsSync(join(unlimited.paths.cgroup, "memory.high")), false);
+});
+
+test("the kernel is let hold a good part of what sessions write into a mount's mapped files once it serves, with no strict limit where it has one, and not before", async (t) => {
+  const held = (of: Mount, name: string) => readFileSync(join(of.paths.backing, "0:50", name), "utf8");
+  const serving = mount(t, "serves");
+  await until(() => held(serving, "max_ratio") === "50\n");
+  assert.equal(held(serving, "strict_limit"), "0\n");
+  const older = mount(t, "serves", { strictLimit: false });
+  await until(() => held(older, "max_ratio") === "50\n");
+  assert.equal(existsSync(join(older.paths.backing, "0:50", "strict_limit")), false);
+  const takingOver = mount(t, "takes over");
+  await until(() => takingOver.inNode().some((command) => command.includes(" mount ")));
+  assert.equal(held(takingOver, "max_ratio"), "1\n");
+  takingOver.takeOver();
+  await until(() => held(takingOver, "max_ratio") === "50\n");
 });
 
 test("a mount's juicefs log is kept on the node too, in a file of its pod's that outlives it, and logs kept past their days are removed as a mount starts", async (t) => {

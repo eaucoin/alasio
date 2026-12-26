@@ -359,7 +359,8 @@ export function workspaceStorage(): void {
       assert.match(await inSession(none, 'console.log(require("fs").readFileSync("/proc/version","utf8"))'), /gvisor/u);
       const said = (await inWorkspaceOk(none, FILE_OPERATIONS)).trim().split("\n");
       assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "mmap-large", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
-      // The large mapping made the mount wait, never run out of memory, which ends it and with it every workspace's open files on the node.
+      // The large mapping, filled in no order, went out in runs of pages, as the kernel holds more than FUSE's share of it, and
+      // made the mount wait, never run out of memory, which ends it and with it every workspace's open files on the node.
       const mounts = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("workspace-mount")) });
       assert.ok(mounts.length > 0, "no workspace mount runs");
       for (const { metadata } of mounts) {
