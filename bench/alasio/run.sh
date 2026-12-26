@@ -21,10 +21,15 @@ done) >"$BENCH_DIR/logs/node.log" 2>/dev/null &
 # k3s's journal, its kubelet's and containerd's, and the image snapshotter's, over the job, as it ends however it ends.
 since=$(date -u '+%F %T')
 trap 'sudo journalctl -u k3s -u stargz-snapshotter --since "$since" --utc --no-pager -o short-iso-precise 2>/dev/null | gzip >"$BENCH_DIR/logs/journal.txt.gz"' EXIT
-# The runner's writeback held to 256 MiB dirty, 64 MiB before it starts: a save of 3 GiB left gigabytes dirty on the
+# The runner's disks held to 256 MiB dirty, each by its own limit, so that other file systems, the workspaces' among them,
+# keep the kernel's: a save of 3 GiB left gigabytes dirty on the
 # disk the store and the node's cache share with k3s, and the stall of the fsyncs behind them ended k3s ("Transaction
 # commit failed"). Said in logs/writeback.txt.
-sudo sysctl -w vm.dirty_bytes=268435456 vm.dirty_background_bytes=67108864 | tee "$BENCH_DIR/logs/writeback.txt"
+for disk in /sys/block/sd*/bdi /sys/block/nvme*/bdi /sys/block/vd*/bdi; do
+  [ -e "$disk/strict_limit" ] || continue
+  echo 1 | sudo tee "$disk/strict_limit" >/dev/null; echo 268435456 | sudo tee "$disk/max_bytes" >/dev/null
+  grep . "$disk"/{strict_limit,max_bytes,min_bytes}
+done | tee "$BENCH_DIR/logs/writeback.txt"
 # The runner's own swap off where turns of reclaimed sessions are replayed (T2): alasio's refuses another beside it.
 [[ ",${BENCH_TIERS:-}," != *,T2,* ]] || sudo swapoff --all
 ALASIO_E2E_TARGET=host ALASIO_E2E_AGENTS=0 ALASIO_E2E_SHARD=bench \
