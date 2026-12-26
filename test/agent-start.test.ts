@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -26,7 +26,7 @@ function pod(hook: string): { root: string; workspace: string; env: Record<strin
   return {
     root,
     workspace,
-    env: { PATH: process.env["PATH"] ?? "", HOME: join(root, "home"), ALASIO_ATTACH: attach, ALASIO_WORKSPACE: workspace, ALASIO_BAYMA_HOOK: join(root, "hook") },
+    env: { PATH: process.env["PATH"] ?? "", HOME: join(root, "home"), ALASIO_ATTACH: attach, ALASIO_WORKSPACE: workspace, ALASIO_BAYMA_HOOK: join(root, "hook"), ALASIO_BAYMA_CACHE: join(root, "cache"), ALASIO_BAYMA_SCRATCH: join(root, "scratch") },
   };
 }
 
@@ -40,6 +40,25 @@ test("bayma's server is started once in a pod, its container started again runni
     assert.equal(again.status, 1);
     assert.match(again.stderr, /has served this pod's binding already/u);
     for (const _ of [1, 2]) assert.equal(start("sandbox-hook", "stop").status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bayma's cache and its sessions' scratch are the sandbox's own, not the workspace's, whatever the workspace held of them", () => {
+  const { root, env } = pod("exit 0");
+  try {
+    const home = join(root, "home");
+    // As a workspace made before holds them, and the image its filled cache.
+    for (const directory of [join(home, ".cache", "bayma", "go"), join(home, ".bayma", "scratch", "sess_before"), join(home, ".bayma", "sessions"), join(root, "cache", "go")]) mkdirSync(directory, { recursive: true });
+    writeFileSync(join(root, "cache", "go", "filled"), "");
+    const start = () => spawnSync("sh", [START, "true"], { env, encoding: "utf8" });
+    for (const _ of [1, 2]) {
+      assert.deepEqual([start().status, realpathSync(join(home, ".cache", "bayma")), realpathSync(join(home, ".bayma", "scratch"))], [0, realpathSync(join(root, "cache")), realpathSync(join(root, "scratch"))]);
+    }
+    assert.ok(existsSync(join(home, ".cache", "bayma", "go", "filled")));
+    assert.ok(!existsSync(join(home, ".bayma", "scratch", "sess_before")));
+    assert.ok(existsSync(join(home, ".bayma", "sessions")));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

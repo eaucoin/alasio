@@ -26,3 +26,18 @@ RUN mkdir -p /tmp/bayma-build \
       node /opt/bayma/bayma.js install-toolbelt \
  && chown -R agent:agent /opt/bayma-data \
  && rm -rf /tmp/bayma-build
+# bayma's cache, filled by a first session of each runtime (warm.mjs), at the paths and as the
+# user its sessions read it by, and the directory its sessions' scratch goes in: both are
+# linked into each session's home as its bayma starts (start.sh). Go removes from its cache
+# what was not used for five days, by its files' times, and sets them as it uses one, which in
+# a sandbox would copy the file out of the image: times far ahead have it do neither.
+COPY warm.mjs /tmp/warm.mjs
+RUN mkdir -p /attach/ws/home/.cache /attach/ws/home/.local/share/bayma /attach/ws/workspace /var/cache/bayma /var/lib/bayma-scratch \
+ && ln -s /var/cache/bayma /attach/ws/home/.cache/bayma \
+ && ln -s /opt/bayma-data/bayma/toolbelt /attach/ws/home/.local/share/bayma/toolbelt \
+ && chown -R agent:agent /attach/ws /var/cache/bayma /var/lib/bayma-scratch \
+ && cd /attach/ws/workspace \
+ && HOME=/home/agent USER=agent BAYMA_PAYLOAD_DIR=/opt/bayma/payload setpriv --reuid=agent --regid=agent --init-groups \
+      node /tmp/warm.mjs node /opt/bayma/bayma.js mcp-stdio --state-dir /tmp/bayma-warm \
+ && find /var/cache/bayma/go/build -type f -exec touch --date=2100-01-01 {} + \
+ && rm -rf /attach/ws /tmp/bayma-warm /tmp/warm.mjs
