@@ -105,8 +105,9 @@ int main(int argc, char **argv) {
   if (argc < 2 || fd < 0 || ftruncate(fd, size) != 0) return 1;
   char *mapped = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (mapped == MAP_FAILED) return 1;
-  // A page at a time, in no order, as a hash table fills.
-  for (size_t page = 0, pages = size / 4096; argc > 2 && page < pages; page++) memset(mapped + page * 40503 % pages * 4096, 'x', 4096);
+  // In order, or a page at a time in none, as a hash table fills.
+  size_t step = argc > 3 ? 40503 : 1;
+  for (size_t page = 0, pages = size / 4096; argc > 2 && page < pages; page++) memset(mapped + page * step % pages * 4096, 'x', 4096);
   memcpy(mapped, "hello", 5);
   memcpy(mapped + 60000, "world", 5);
   return msync(mapped, size, MS_SYNC) != 0 || munmap(mapped, size) != 0 || close(fd) != 0;
@@ -116,6 +117,8 @@ EOF
 }
 # More than the node's mount holds of what it has not uploaded, written as fast as memory is, which it is to slow, not to die of.
 t_mmap_large() { /tmp/mmap filled 512 && [ "$(head -c 5 filled)" = hello ] && [ "$(stat -c %s filled)" = 536870912 ] && [ "$(tail -c 3 filled)" = xxx ] && rm filled; }
+# In no order, of a size the session's memory limit, 1Gi here, holds well before it goes out: past that it goes out a page at a time still.
+t_mmap_random() { /tmp/mmap random 128 random && [ "$(head -c 5 random)" = hello ] && [ "$(tail -c 3 random)" = xxx ] && rm random; }
 t_large() { dd if=/dev/urandom of=large bs=1M count=100 2>/dev/null && sync large && a=$(sha256sum < large) && [ "$(stat -c %s large)" = 104857600 ] && b=$(cat large | sha256sum) && [ "$a" = "$b" ] && rm large && [ ! -e large ]; }
 t_small() { mkdir small && i=0 && while [ $i -lt 1000 ]; do echo $i > small/$i || return 1; i=$((i + 1)); done && [ "$(ls small | wc -l)" = 1000 ] && [ "$(cat small/999)" = 999 ]; }
 t_git() {
@@ -131,6 +134,7 @@ check chmod t_chmod
 check flock t_flock
 check mmap t_mmap
 check mmap-large t_mmap_large
+check mmap-random t_mmap_random
 check large-file t_large
 check small-files t_small
 check git t_git
@@ -358,8 +362,8 @@ export function workspaceStorage(): void {
     test("a workspace on JuiceFS does in gVisor what tools ask of a file system", async () => {
       assert.match(await inSession(none, 'console.log(require("fs").readFileSync("/proc/version","utf8"))'), /gvisor/u);
       const said = (await inWorkspaceOk(none, FILE_OPERATIONS)).trim().split("\n");
-      assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "mmap-large", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
-      // The large mapping made the mount wait, never run out of memory, which ends it and with it every workspace's open files on the node.
+      assert.deepEqual(said, ["fsync", "rename", "hardlink", "symlink", "chmod", "flock", "mmap", "mmap-large", "mmap-random", "large-file", "small-files", "git"].map((name) => `PASS ${name}`));
+      // The mapped files made the mount wait, never run out of memory, which ends it and with it every workspace's open files on the node.
       const mounts = await kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels("workspace-mount")) });
       assert.ok(mounts.length > 0, "no workspace mount runs");
       for (const { metadata } of mounts) {
