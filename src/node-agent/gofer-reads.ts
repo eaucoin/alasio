@@ -36,9 +36,9 @@
  * signed no more, so that each lapses within URL_TTL_MS; its reads end before then as its load
  * does, at its end or as the agent fails it (runsc fail-load).
  *
- * The small files of its images it is given the agent reads ahead of it, where told what does
- * (early, ./early-reads.ts): their URLs are of the agent's own, for as long as it is followed by
- * the agent that began it, the files held on the node until it is resumed.
+ * What the restore reads before it runs the agent reads ahead of it, where told what does (early,
+ * ./early-reads.ts): the URLs of it are of the agent's own until the restore is resumed, or an
+ * agent starts again, and then the store's, as every other's are.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -46,7 +46,7 @@ import { dirname, join } from "node:path";
 
 import { Cause, Effect, Schedule, Schema, type Scope } from "effect";
 
-import type { EarlyFile, EarlyReads } from "./early-reads.ts";
+import type { EarlyReads, ReadAhead } from "./early-reads.ts";
 import { S3Error } from "./s3.ts";
 import { ASKED_WINDOW_MS, PREPARED_FOR_MS, QUIET_MS, RESUMED_CEILING_MS } from "./store-proxy.ts";
 
@@ -68,10 +68,10 @@ export interface GoferReads {
    * PREPARED_FOR_MS unless it is resumed before: the id of its reads, which expect and readsDone
    * take, as a later restore of the same workspace is another's, and the file of its URLs, signed
    * as the module says, which its gofer reads them from. One it followed before is followed no
-   * more. Fails where its URLs could not be signed or written, the restore not followed. Those of
-   * `objects` in `small`, by the same paths, are read ahead of it, as the module says.
+   * more. Fails where its URLs could not be signed or written, the restore not followed. What of
+   * `objects` `ahead` says, by the same paths, is read ahead of it, as the module says.
    */
-  readonly follow: (holder: string, servedFile: string, objects: Readonly<Record<string, string>>, small?: Readonly<Record<string, EarlyFile>>) => Effect.Effect<{ readonly reader: string; readonly urlsFile: string }, S3Error>;
+  readonly follow: (holder: string, servedFile: string, objects: Readonly<Record<string, string>>, ahead?: ReadAhead) => Effect.Effect<{ readonly reader: string; readonly urlsFile: string }, S3Error>;
   /** Whether the restore `holder` names is followed, its gofer reading the bucket by URLs. */
   readonly follows: (holder: string) => boolean;
   /** Follows the restore `holder` names no more, as it is done with. */
@@ -181,6 +181,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
   const held = new Map<string, string>();
   // The agent's own URLs of the files read ahead of each restore, by the id of its reads.
   const ahead = new Map<string, Readonly<Record<string, string>>>();
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   // What the agent's logger says, from plain calls.
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   const urlSeconds = Math.ceil(urlTtlMs / 1000);
@@ -262,7 +263,8 @@ export const makeGoferReads = Effect.fnUntraced(function*({
 
   /** Serves the reads `reader` nothing read ahead of them any more. */
   const letGo = (reader: string): void => {
-    if (ahead.delete(reader)) early?.end(reader);
+    ahead.delete(reader);
+    early?.end(reader);
   };
 
   /** Forgets the restore of the reads `reader`, `restore`, its URLs' file removed: they are signed no more. */
@@ -349,9 +351,9 @@ export const makeGoferReads = Effect.fnUntraced(function*({
   );
 
   return {
-    follow: (holder, servedFile, objects, small = {}) => {
+    follow: (holder, servedFile, objects, readAhead) => {
       const reader = `gofer-${randomBytes(10).toString("hex")}`;
-      return (early === undefined ? Effect.void : Effect.map(early.begin(reader, small), (urls) => void ahead.set(reader, urls))).pipe(
+      return (early === undefined || readAhead === undefined ? Effect.void : Effect.map(early.begin(reader, readAhead), (urls) => void ahead.set(reader, urls))).pipe(
         Effect.andThen(sign(reader, objects, () => true)),
         Effect.onError(() => Effect.sync(() => letGo(reader))),
         Effect.andThen(Effect.sync(() => {
@@ -383,8 +385,12 @@ export const makeGoferReads = Effect.fnUntraced(function*({
       restore.until = Math.min(restore.ceiling, now + ms);
       restore.resumed = true;
       restore.grewAt = now;
-      early?.release(reader);
       keep();
+      // Its URLs the store's from now on; where they cannot be signed now, the agent's own serve on until they are.
+      if (ahead.delete(reader)) {
+        early?.release(reader);
+        runFork(sign(reader, restore.objects, () => followed.has(reader)).pipe(Effect.catch((error) => Effect.logWarning(`the URLs of the resumed restore of ${holder} are signed later, those of the node agent's own serving meanwhile: ${error.message}`))));
+      }
     },
     expect: (reader, bytes) => {
       const restore = followed.get(reader);

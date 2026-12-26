@@ -117,7 +117,7 @@ import { currentTraceparent, meter, withAlasioSpan, withWaitSpan } from "../tele
 import { withLogScope } from "../shared/log.ts";
 import { CacheError, type CachedWorkspace, DIGEST, LAYERS_DIR, PAGE_BYTES, PAGES_FILE, PAGES_METADATA_FILE, type PagesMarks, type SnapshotCache, type StagedPages, type StampedImage } from "./cache.ts";
 import { type Clears, type ClearsWatch, makeClears } from "./clears.ts";
-import type { EarlyFile } from "./early-reads.ts";
+import type { ReadAhead } from "./early-reads.ts";
 import type { GoferReads } from "./gofer-reads.ts";
 import { Restores } from "./guard.ts";
 import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
@@ -2844,11 +2844,17 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
   const objectsRead = (ref: WorkspaceRef, manifest: Manifest): Record<string, string> =>
     Object.fromEntries(manifest.layers.flatMap((layer, index) => filesRead(layer, index === 0).map(({ path }) => [index === 0 ? path : `${LAYERS_DIR}/${layer.digest}/${path}`, layerKey(ref, layer.digest, path)] as const)));
 
-  /** Those of objectsRead that hold no pages, which are small, and which runsc reads whole, one after another, before the sandbox runs: what the agent reads ahead of it (./early-reads.ts). */
-  const smallRead = (ref: WorkspaceRef, manifest: Manifest): Record<string, EarlyFile> =>
-    Object.fromEntries(manifest.layers.flatMap((layer, index) =>
-      filesRead(layer, index === 0).filter(({ path }) => path !== PAGES_FILE).map(({ path, bytes, sha256 }) => [index === 0 ? path : `${LAYERS_DIR}/${layer.digest}/${path}`, { key: layerKey(ref, layer.digest, path), bytes, sha256 }] as const)
-    ));
+  /**
+   * What of objectsRead runsc reads before the sandbox runs, a file after another, which the agent reads ahead of it
+   * (./early-reads.ts): the files that hold no pages, which are small, and the last byte of those that do.
+   */
+  const readAhead = (ref: WorkspaceRef, manifest: Manifest): ReadAhead => {
+    const read = manifest.layers.flatMap((layer, index) => filesRead(layer, index === 0).map((file) => ({ ...file, at: index === 0 ? file.path : `${LAYERS_DIR}/${layer.digest}/${file.path}`, key: layerKey(ref, layer.digest, file.path) })));
+    return {
+      small: Object.fromEntries(read.filter(({ path }) => path !== PAGES_FILE).map(({ at, key, bytes, sha256 }) => [at, { key, bytes, sha256 }])),
+      pages: Object.fromEntries(read.filter(({ path }) => path === PAGES_FILE).map(({ at, key, bytes, etag }) => [at, { key, bytes, etag }])),
+    };
+  };
 
   /**
    * Removes the checkpoint gofer's options file of each snapshot prepared of the workspace,
@@ -3237,7 +3243,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
             step("alasio.node_agent.prepare.admitted", ref),
           );
           const servedFile = join(cache.remote(environment, workspace, snapshot), `${SERVED_FILE}-${randomBytes(8).toString("hex")}`);
-          const { reader: following, urlsFile } = yield* goferReads.follow(prefixOf(ref), servedFile, objectsRead(ref, manifest), smallRead(ref, manifest)).pipe(step("alasio.node_agent.prepare.urls", ref));
+          const { reader: following, urlsFile } = yield* goferReads.follow(prefixOf(ref), servedFile, objectsRead(ref, manifest), readAhead(ref, manifest)).pipe(step("alasio.node_agent.prepare.urls", ref));
           const etags = checked ? etagsOf(manifest.layers) : null;
           const pagesRetry = gofer?.pagesRetry ?? false;
           imagePath = yield* cache.prepareRemote(environment, workspace, snapshot, GOFER_OPTIONS_FILE, goferUrlOptions(ref, own.digest, urlsFile, servedFile, pagesRetry, etags)).pipe(

@@ -4,8 +4,13 @@
  * trips to the store, 150 ms each on S3 Standard, before the sandbox runs. The agent reads them
  * all at once as it prepares the restore (./agent.ts), beside the sandbox being found or made for
  * it, and serves each to the restore's checkpoint gofer from the node, at a URL of its own among
- * those the gofer reads by (./gofer-reads.ts). The pages themselves the gofer reads straight from
- * the store.
+ * those the gofer reads by (./gofer-reads.ts). And the last byte of each file of pages, which runsc
+ * reads before it loads any, to see that the file is there whole, as it was put: one round trip
+ * more for each container restored. Any other read of a file of pages is sent on to the store, by
+ * a presigned URL (307), so that the pages go straight to the gofer; and once the restore is
+ * resumed its URLs are the store's own (./gofer-reads.ts), which its gofer takes within a second or
+ * two, as the ones served here say they expire then (URL_SECONDS), so that a load that goes on
+ * for long asks nothing of an agent that may stop meanwhile.
  *
  * Each file is checked against the size and the SHA-256 its manifest records of it before a byte
  * of it is served. A request for one waits for it. One that could not be read ahead, or is not
@@ -39,6 +44,12 @@ export const FILE_BYTES = 32 * 1024 ** 2;
 /** The most bytes of files held at once, of every restore. */
 export const HELD_BYTES = 128 * 1024 ** 2;
 
+/** How long a URL served here says it lasts, as a presigned one's query does: past two thirds of it, a gofer looks at each read, once a second at most, for the URLs that replace it. */
+const URL_SECONDS = 3;
+
+/** How long a URL of the store that a read of pages is sent on to lasts. */
+const SENT_ON_SECONDS = 20 * 60;
+
 /** How long the store has to answer what is read from it as it is asked for. */
 const PASSED_ON_TIMEOUT_MS = 60_000;
 
@@ -49,10 +60,23 @@ export interface EarlyFile {
   readonly sha256: string;
 }
 
+/** A file of pages of an image a restore reads: its object, its bytes, and the ETag it was put with. */
+export interface PagesFile {
+  readonly key: string;
+  readonly bytes: number;
+  readonly etag: string;
+}
+
+/** What is read ahead of a restore, each by the path its gofer serves it at: its small files, and the last byte of each file of pages. */
+export interface ReadAhead {
+  readonly small: Readonly<Record<string, EarlyFile>>;
+  readonly pages: Readonly<Record<string, PagesFile>>;
+}
+
 /** The small files restores read, read ahead of them, as the module says. */
 export interface EarlyReads {
-  /** Reads `files` ahead for the restore of the reads `reader`, each by the path its gofer serves it at: the URL of each of them. */
-  readonly begin: (reader: string, files: Readonly<Record<string, EarlyFile>>) => Effect.Effect<Readonly<Record<string, string>>>;
+  /** Reads `files` ahead for the restore of the reads `reader`: the URL of each of them it serves, by its path. */
+  readonly begin: (reader: string, files: ReadAhead) => Effect.Effect<Readonly<Record<string, string>>>;
   /** The files of the reads `reader` are held on the node no more, as its restore is resumed: what still asks for one is answered from the store. */
   readonly release: (reader: string) => void;
   /** The URLs of the reads `reader` are served no more, as it is followed no more. */
@@ -88,6 +112,8 @@ interface Reading {
   readonly secret: string;
   readonly directory: string;
   readonly files: ReadonlyMap<string, Ahead>;
+  /** Its files of pages, and the last byte of each once it is read: null where the store did not answer with it. */
+  readonly pages: ReadonlyMap<string, PagesFile & { readonly last: Promise<Buffer | null> }>;
   /** The bytes it holds of HELD_BYTES. */
   holds: number;
   released: boolean;
@@ -122,10 +148,24 @@ export const makeEarlyReads = Effect.fnUntraced(function*({ bucket, presign, hos
     await pipeline(Readable.fromWeb(answer.body), response);
   };
 
+  /** Answers `request` for the file of pages `pages`: its last byte, of the version read ahead, or where the store has what it asks for. */
+  const answerPages = async (pages: PagesFile & { readonly last: Promise<Buffer | null> }, request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const last = pages.bytes - 1;
+    const version = request.headers["if-match"];
+    if (request.headers.range === `bytes=${last}-${last}` && (version === undefined || version === pages.etag)) {
+      const byte = await pages.last;
+      if (byte !== null) return void response.writeHead(206, { "content-type": "application/octet-stream", "content-length": 1, "content-range": `bytes ${last}-${last}/${pages.bytes}`, etag: pages.etag }).end(byte);
+    }
+    response.writeHead(307, { location: await Effect.runPromise(presign(pages.key, SENT_ON_SECONDS)), "content-length": 0 }).end();
+  };
+
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const asked = new URL(request.url ?? "/", base);
     const secret = asked.searchParams.get("token") ?? "";
-    const file = bySecret.get(secret)?.files.get(decodeURIComponent(asked.pathname.slice(1)));
+    const named = decodeURIComponent(asked.pathname.slice(1));
+    const pages = request.method === "GET" ? bySecret.get(secret)?.pages.get(named) : undefined;
+    if (pages !== undefined) return answerPages(pages, request, response);
+    const file = bySecret.get(secret)?.files.get(named);
     if (file === undefined || request.method !== "GET") return void response.writeHead(403).end();
     const path = await file.held;
     // Held no more meanwhile, or never whole: the store's.
@@ -174,14 +214,22 @@ export const makeEarlyReads = Effect.fnUntraced(function*({ bucket, presign, hos
     void Promise.allSettled([...reading.files.values()].map(({ held: whole }) => whole)).then(() => rm(reading.directory, { recursive: true, force: true })).catch(() => {});
   };
 
-  const begin: EarlyReads["begin"] = (reader, files) =>
+  /** The last byte of `pages`, of the version it was put as: null where the store answers with anything else, or not at all. */
+  const lastByte = async ({ key, bytes, etag }: PagesFile): Promise<Buffer | null> => {
+    const url = await Effect.runPromise(presign(key, PASSED_ON_TIMEOUT_MS / 1000));
+    const got = await fetch(url, { headers: { range: `bytes=${bytes - 1}-${bytes - 1}`, "if-match": etag }, signal: AbortSignal.timeout(PASSED_ON_TIMEOUT_MS) });
+    const body = Buffer.from(await got.arrayBuffer());
+    return got.status === 206 && body.length === 1 && got.headers.get("content-range") === `bytes ${bytes - 1}-${bytes - 1}/${bytes}` ? body : null;
+  };
+
+  const begin: EarlyReads["begin"] = (reader, { small, pages }) =>
     Effect.gen(function*() {
       const secret = randomBytes(32).toString("hex");
       const own = join(directory, reader);
       yield* Effect.promise(() => mkdir(own, { recursive: true, mode: 0o700 }));
       let holds = 0;
       const ahead = new Map<string, Ahead>();
-      for (const [index, [path, file]] of Object.entries(files).entries()) {
+      for (const [index, [path, file]] of Object.entries(small).entries()) {
         if (file.bytes === 0 || file.bytes > fileBytes || held + file.bytes > heldBytes) continue;
         held += file.bytes;
         holds += file.bytes;
@@ -198,10 +246,12 @@ export const makeEarlyReads = Effect.fnUntraced(function*({ bucket, presign, hos
         yield* read.pipe(Effect.onExit((exit) => Effect.sync(() => whole.resolve(exit._tag === "Success" ? exit.value : null))), Effect.forkIn(scope));
         ahead.set(path, { ...file, held: whole.promise });
       }
-      const reading: Reading = { secret, directory: own, files: ahead, holds, released: false };
+      const ends = new Map(Object.entries(pages).filter(([, { bytes }]) => bytes > 0).map(([path, file]) => [path, { ...file, last: lastByte(file).catch(() => null) }] as const));
+      const reading: Reading = { secret, directory: own, files: ahead, pages: ends, holds, released: false };
       byReader.set(reader, reading);
       bySecret.set(secret, reading);
-      return Object.fromEntries([...ahead.keys()].map((path) => [path, `${base}/${path.split("/").map(encodeURIComponent).join("/")}?token=${secret}`]));
+      const expires = `X-Amz-Date=${new Date().toISOString().replace(/[-:]|\.\d{3}/gu, "")}&X-Amz-Expires=${URL_SECONDS}`;
+      return Object.fromEntries([...ahead.keys(), ...ends.keys()].map((path) => [path, `${base}/${path.split("/").map(encodeURIComponent).join("/")}?token=${secret}&${expires}`]));
     });
 
   return {
