@@ -5,7 +5,7 @@
  * opened, and the reclaim is refused, saying why.
  *
  * What a reclaim leaves in memory is what the sandbox used last (RECLAIM_KEEP_BYTES), as the kernel
- * keeps account of it: a turn touches again much of what the turn before it did, and each page it
+ * keeps account of it, its account kept fine as the sandbox works (./ageing.ts): a turn touches again much of what the turn before it did, and each page it
  * finds on the disk is a read it waits for, one after another.
  */
 import { execFile } from "node:child_process";

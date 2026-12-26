@@ -213,6 +213,7 @@ import {
   type SaveDeferred,
   WorkspaceRef,
 } from "./agent.ts";
+import { keepAged } from "./ageing.ts";
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { type EarlyReadsError, makeEarlyReads } from "./early-reads.ts";
@@ -936,6 +937,8 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // names (SWAPLESS_NAMESPACES_VARIABLE), and of its branch environments.
   const swaplessNamespaces = (yield* Config.String(SWAPLESS_NAMESPACES_VARIABLE).pipe(Config.withDefault(""))).split(",").filter(Boolean);
   yield* makeSwapless({ nodeRoot: NODE_ROOT, host, namespaces: swaplessNamespaces, opened: () => openedUnits(frozenDir(runDir)) });
+  // Those bound to sessions aged as they work, so that a reclaim leaves in memory what their sessions used last.
+  if (reclaiming) yield* keepAged({ nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
   const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });
