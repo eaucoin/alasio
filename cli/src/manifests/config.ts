@@ -539,8 +539,8 @@ const Sessions = Schema.Struct({
    */
   freeze: defaulted(Schema.Boolean, false),
   /**
-   * Whether a frozen session held long enough is reclaimed: its sandbox's memory compressed into zswap, in RAM, over alasio's
-   * swap on its node, which is never written to (cli/src/cluster/zswap.ts, src/node-agent/reclaim.ts), and faulted back as its
+   * Whether a frozen session held long enough is reclaimed: its sandbox's memory but what it used last moved to alasio's swap on
+   * its node, encrypted (cli/src/cluster/swap.ts, src/node-agent/reclaim.ts), and read back as its
    * thaw touches it. On a machine alasio installs k3s on alone (the host target), where idle sessions are frozen.
    */
   reclaim: defaulted(Schema.Boolean, false),

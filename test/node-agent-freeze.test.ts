@@ -490,9 +490,9 @@ test("a frozen pod kubelet is ending, as its eviction does, with no deletion, is
 });
 
 /**
- * A node's filesystem for reclaims, under a directory of the test's: zswap on, alasio's swap mapped as dm-0 (253:0) over
+ * A node's filesystem for reclaims, under a directory of the test's: alasio's swap mapped as dm-0 (253:0) over
  * loop7 by direct I/O, and the only swap on, as `deviceOf` reads /dev/dm-0; the pod's cgroup and its sandbox's scope, as
- * systemd makes them under kubepods.slice, whose writeback is off, holding `bytes`; and the node's commands, systemctl's
+ * systemd makes them under kubepods.slice, holding `bytes` past the 1 MiB its reclaims keep; and the node's commands, systemctl's
  * set-property writing the unit's memory.swap.max as systemd does, each command kept.
  */
 function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
@@ -502,25 +502,19 @@ function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), content);
   };
-  write("sys/module/zswap/parameters/enabled", "Y\n");
   write("sys/block/dm-0/dm/name", "alasio-swap\n");
   write("sys/block/dm-0/dm/uuid", "CRYPT-PLAIN-alasio-swap\n");
   write("sys/block/dm-0/dev", "253:0\n");
   mkdirSync(join(root, "sys/block/dm-0/slaves/loop7"), { recursive: true });
   write("sys/block/loop7/loop/dio", "1\n");
   write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n");
-  write("sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "0\n");
-  write("sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/memory.zswap.writeback", "1\n");
   const slice = `sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod${POD_UID.replaceAll("-", "_")}.slice`;
   const scope = `${slice}/cri-containerd-pause.scope`;
   for (const path of [slice, scope]) {
-    write(`${path}/memory.current`, `${bytes}\n`);
+    write(`${path}/memory.current`, `${bytes + 1024 ** 2}\n`);
     write(`${path}/memory.swap.max`, "0\n");
-    write(`${path}/memory.zswap.writeback`, "1\n");
   }
   write(`${slice}/memory.reclaim`, "");
-  // Its statistics lag its own count of its swap: half of what was moved, a quarter of its size compressed.
-  write(`${slice}/memory.stat`, `anon 1024\nzswap ${bytes / 8}\nzswapped ${bytes / 2}\n`);
   write(`${slice}/memory.swap.current`, `${bytes}\n`);
   const ran: string[] = [];
   const unitPath = (unit: string) => (unit.endsWith(".scope") ? scope : slice);
@@ -538,16 +532,16 @@ function reclaimNode({ bytes = 4 * 1024 ** 2, refuses = false } = {}) {
   };
   const deviceOf = async (path: string) => (path.endsWith("/dev/dm-0") ? "253:0" : path.endsWith("/swap.img") ? null : "8:1");
   const read = (path: string) => readFileSync(join(root, path), "utf8").trim();
-  return { root, write, read, ran, slice, scope, reclaims: { enabled: true, nodeRoot: root, host, deviceOf, chunkBytes: 1024 ** 2 } };
+  return { root, write, read, ran, slice, scope, reclaims: { enabled: true, nodeRoot: root, host, deviceOf, chunkBytes: 1024 ** 2, keepBytes: 1024 ** 2 } };
 }
 
-test("a frozen sandbox reclaimed: the node checked first, its record written, its pod's cgroup and its sandbox's opened to swap through systemd, what it holds asked of the kernel a chunk at a time, what zswap holds recorded and counted; the sweep of alasio's pods off swap leaves them be; its thaw resumes it first, then closes them again", async () => {
+test("a frozen sandbox reclaimed: the node checked first, its record written, its pod's cgroup and its sandbox's opened to swap through systemd, what it holds past what is kept asked of the kernel a chunk at a time, what the swap holds recorded and counted; the sweep of alasio's pods off swap leaves them be; its thaw resumes it first, then closes them again", async () => {
   const at = reclaimNode();
   const node = await freezingNode({ reclaims: at.reclaims });
   await Effect.runPromise(node.freezes.freeze(asked));
   const counted = await added(RECLAIMS, async () => {
     const outcome = await Effect.runPromise(node.freezes.reclaim(asked));
-    assert.deepEqual(outcome, { outcome: "reclaimed", requestedBytes: 4 * 1024 ** 2, movedBytes: 4 * 1024 ** 2, zswapBytes: 1024 ** 2 });
+    assert.deepEqual(outcome, { outcome: "reclaimed", requestedBytes: 4 * 1024 ** 2, movedBytes: 4 * 1024 ** 2 });
   });
   assert.deepEqual(counted, { "alasio.node_agent.reclaim.outcome=reclaimed": 1 });
   const unit = `kubepods-burstable-pod${POD_UID.replaceAll("-", "_")}.slice`;
@@ -555,11 +549,11 @@ test("a frozen sandbox reclaimed: the node checked first, its record written, it
   assert.equal(at.read(`${at.slice}/memory.reclaim`), String(1024 ** 2));
   assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true);
   assert.deepEqual([...(await openedUnits(node.dir))], [unit, "cri-containerd-pause.scope"]);
-  // Its gauges, as metrics are read: one sandbox reclaimed, its pages' size and compressed.
+  // Its gauges, as metrics are read: one sandbox reclaimed, and what the swap holds of it.
   observeReclaims(node.dir);
   const points = async (name: string) => Object.fromEntries((await collected(name)).filter(({ value }) => value > 0).map(({ attributes, value }) => [attributes, value]));
   assert.deepEqual(await points("alasio.node_agent.sandboxes.reclaimed"), { "alasio.node_agent.reclaim.state=reclaimed": 1 });
-  assert.deepEqual(await points("alasio.node_agent.sandboxes.reclaimed.memory"), { "alasio.memory.part=moved": 4 * 1024 ** 2, "alasio.memory.part=zswap": 1024 ** 2 });
+  assert.deepEqual(await points("alasio.node_agent.sandboxes.reclaimed.memory"), { "": 4 * 1024 ** 2 });
   // Reclaimed already: refused, nothing opened again.
   assert.match((await Effect.runPromise(Effect.flip(node.freezes.reclaim(asked)))).message, /is reclaimed already$/u);
   assert.equal(at.ran.length, 2);
@@ -571,9 +565,9 @@ test("a frozen sandbox reclaimed: the node checked first, its record written, it
   assert.deepEqual([...(await openedUnits(node.dir))], []);
 });
 
-test("a reclaimed sandbox's cgroups are closed to swap again at the next sweep where zswap is turned off or another swap is turned on, counted and recorded, what zswap holds of it left there; while it all holds, the sweep leaves them open", async () => {
+test("a reclaimed sandbox's cgroups are closed to swap again at the next sweep where another swap is turned on or the loop does no more direct I/O, counted and recorded, what the swap holds of it left there; while it all holds, the sweep leaves them open", async () => {
   for (const [what, make] of [
-    ["zswap off", (at: ReturnType<typeof reclaimNode>) => at.write("sys/module/zswap/parameters/enabled", "N\n")],
+    ["buffered", (at: ReturnType<typeof reclaimNode>) => at.write("sys/block/loop7/loop/dio", "0\n")],
     ["another swap", (at: ReturnType<typeof reclaimNode>) => at.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n/swap.img\tfile\t4194300\t0\t-1\n")],
   ] as const) {
     const at = reclaimNode();
@@ -591,7 +585,7 @@ test("a reclaimed sandbox's cgroups are closed to swap again at the next sweep w
     assert.deepEqual(at.ran, [`systemctl set-property --runtime ${unit} MemorySwapMax=0`, "systemctl set-property --runtime cri-containerd-pause.scope MemorySwapMax=0"], what);
     assert.deepEqual([at.read(`${at.slice}/memory.swap.max`), at.read(`${at.scope}/memory.swap.max`)], ["0", "0"], what);
     assert.deepEqual([...(await openedUnits(node.dir))], [], what);
-    // Reclaimed still, as zswap holds what it took; its thaw resumes it, nothing to close.
+    // Reclaimed still, as the swap holds what it took; its thaw resumes it, nothing to close.
     assert.equal(await reclaimedOf(node.dir, NAMESPACE, POD), true, what);
     at.ran.splice(0);
     await Effect.runPromise(node.freezes.thaw(asked));
@@ -600,14 +594,13 @@ test("a reclaimed sandbox's cgroups are closed to swap again at the next sweep w
   }
 });
 
-test("a reclaim is refused, nothing opened and its record as it was, where the agent reclaims none, has not frozen the pod, zswap is off, another swap is on, the loop is not by direct I/O, or a cgroup it would open writes back; and where systemd does not open one, both are closed again", async () => {
+test("a reclaim is refused, nothing opened and its record as it was, where the agent reclaims none, has not frozen the pod, another swap is on, the loop is not by direct I/O, or the sandbox holds no more than is kept; and where systemd does not open one, both are closed again", async () => {
   const refusals: [string, (at: ReturnType<typeof reclaimNode>) => void, RegExp][] = [
-    ["zswap off", (at) => at.write("sys/module/zswap/parameters/enabled", "N\n"), /zswap is not on$/u],
     ["another swap", (at) => at.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0\tpartition\t2097148\t0\t-2\n/swap.img\tfile\t4194300\t0\t-3\n"), /another swap is on, \/swap\.img/u],
     ["buffered", (at) => at.write("sys/block/loop7/loop/dio", "0\n"), /loop7, under alasio's swap, does not do direct I\/O$/u],
     ["crash kernel", (at) => at.write("sys/kernel/kexec_crash_loaded", "1\n"), /a crash kernel is loaded/u],
     ["not crypt", (at) => at.write("sys/block/dm-0/dm/uuid", "LVM-abc\n"), /the mapping named alasio-swap is not alasio's encrypted one: its uuid is LVM-abc/u],
-    ["writeback", (at) => at.write("sys/fs/cgroup/kubepods.slice/memory.zswap.writeback", "1\n"), /the zswap writeback of kubepods\.slice\/.* is not off/u],
+    ["small", (at) => at.write(`${at.slice}/memory.current`, `${1024 ** 2}\n`), /it holds 1048576 bytes, no more than the 1048576 a reclaim leaves in memory$/u],
   ];
   for (const [what, make, said] of refusals) {
     const at = reclaimNode();
@@ -670,7 +663,7 @@ test("a reclaim the kernel takes less of than asked is partial, a chunk it takes
     assert.deepEqual(chunks, Array.from({ length: asks }, (_, at) => Math.min(1024 ** 2, 4 * 1024 ** 2 - at * movedByShort)), what);
   }
 
-  // A chunk the kernel is at for too long, as over pages zswap cannot hold, is stopped, and the reclaim with it; one a thaw comes
+  // A chunk the kernel is at for too long is stopped, and the reclaim with it; one a thaw comes
   // during is stopped at once, the thaw waiting out none of it.
   const stuck = (path: string, _bytes: number, signal: AbortSignal) => new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error(`stopped at ${path}`))));
   const slow = reclaimNode();

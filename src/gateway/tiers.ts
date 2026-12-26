@@ -34,21 +34,22 @@
  *   kept for the decision log, from which a learned policy may later be fitted; no hold depends on them.
  *
  * - Reclaim, where the gateway reclaims frozen sessions (sessions.reclaim): a frozen session's memory
- *   moved into zswap on its node, compressed in RAM (../node-agent/freeze.ts reclaim), so it holds
- *   its compressed size rather than its whole, at the price of its next turn's faulting its pages
- *   back (ZSWAP_FAULT_BYTES_PER_MS) beside its thaw. The same rule, a rung down: a frozen session is
- *   reclaimed once its idle time passes that price over the rent reclaiming saves (reclaimOf), at
- *   EXPECTED_RATIO until its reclaim says what its pages take; and, reclaimed, is held until its
- *   idle time passes its own break-even, priced at what it holds compressed and its next turn's wait
- *   once released less a reclaimed thaw's, never sooner than were it not reclaimed (holdOf of both,
- *   the longer), within the floor and the cap. Its Lease stays T1, its reclaim marked beside it
+ *   but what it used last (RECLAIM_KEEP_BYTES) moved to its node's swap, encrypted on its disk
+ *   (../node-agent/freeze.ts reclaim), so it holds that alone of the node's memory, at the price of
+ *   its next turn's reading back what else it touches (RECLAIMED_WAKE_MS) beside its thaw. The same
+ *   rule, a rung down: a frozen session is reclaimed once its idle time passes that price over the
+ *   rent reclaiming saves (reclaimOf); and, reclaimed, is held until its idle time passes its own
+ *   break-even, priced at what of it is in memory still and its next turn's wait once released less a
+ *   reclaimed thaw's, never sooner than were it not reclaimed (holdOf of both, the longer), within
+ *   the floor and the cap. Its pod's request is no price of it: a bind that needs that room has it
+ *   released first all the same. Its Lease stays T1, its reclaim marked beside it
  *   (../binder/bindings.ts RECLAIMED_ANNOTATION).
  *
  * Each decision is logged with what it was made of, and counted by its tier and what it did
  * (TIER_DECISIONS): T0's `freeze` and `release`; T1's `hold`, `reclaim`, `release`, `budget`
  * (released as its node is over its budget) and `room` (released for a pod's room).
  */
-import { NODE_MEMORY_SOFT_EVICTION_BYTES } from "../node-agent/names.ts";
+import { NODE_MEMORY_SOFT_EVICTION_BYTES, RECLAIM_KEEP_BYTES } from "../node-agent/names.ts";
 import { meter } from "../telemetry/index.ts";
 import { seeded } from "./gaps.ts";
 
@@ -167,26 +168,25 @@ export const holdOf = ({ bytes, floorMs, releasedWaitMs, pressure, wastedShare, 
   return { holdMs: Math.max(floorMs, breakEvenMs), breakEvenMs, rent, buy };
 };
 
-/** How fast a reclaimed session's pages come back from zswap as its thawed sandbox touches them: 0.58 GB/s, as measured on a 6.12 kernel. */
-export const ZSWAP_FAULT_BYTES_PER_MS = 0.58e9 / 1000;
-/** What a sandbox's memory takes compressed in zswap, its pages' size over it, taken as so before its reclaim says: lz4's, conservatively. */
-export const EXPECTED_RATIO = 2;
+/** What a reclaimed session's next turn waits beside its thaw for what it touches and is not in memory: as measured of a session of 1.2 GiB, and no more of a larger one. */
+export const RECLAIMED_WAKE_MS = 200;
 
-/** When a frozen session, of `bytes` on a node whose rent `pressure` raises, is reclaimed, as the module says, and what its next turn's faulting back adds to its wait, in ms. */
-export const reclaimOf = ({ bytes, pressure, ratio = EXPECTED_RATIO }: { readonly bytes: number; readonly pressure: number; readonly ratio?: number }): { readonly reclaimAfterMs: number; readonly faultMs: number } => {
-  const faultMs = Math.max(1, bytes) / ZSWAP_FAULT_BYTES_PER_MS;
-  const saved = Math.max(1, bytes - bytes / Math.max(1, ratio)) * pressure;
-  return { reclaimAfterMs: ((WAIT_WORTH * faultMs) / saved) * 1000, faultMs };
+/**
+ * When a frozen session, of `bytes` on a node whose rent `pressure` raises, is reclaimed, as the module says: past any time
+ * where it holds no more than a reclaim leaves in memory.
+ */
+export const reclaimOf = ({ bytes, pressure }: { readonly bytes: number; readonly pressure: number }): { readonly reclaimAfterMs: number } => {
+  const saved = bytes - RECLAIM_KEEP_BYTES;
+  return { reclaimAfterMs: saved <= 0 ? Number.POSITIVE_INFINITY : ((WAIT_WORTH * RECLAIMED_WAKE_MS) / (saved * pressure)) * 1000 };
 };
 
 /**
- * The hold of a reclaimed session, as the module says: what holdOf says of it priced at `zswapBytes`, what it holds
- * compressed, its next turn's wait once released less a reclaimed thaw's (faulting `movedBytes` back), and never shorter than
- * `unreclaimed`, its hold were it not reclaimed.
+ * The hold of a reclaimed session, as the module says: what holdOf says of it priced at `heldBytes`, what of it is in
+ * memory still, its next turn's wait once released less a reclaimed thaw's, and never shorter than `unreclaimed`, its hold
+ * were it not reclaimed.
  */
-export const reclaimedHoldOf = (inputs: HoldInputs, { movedBytes, zswapBytes }: { readonly movedBytes: number; readonly zswapBytes: number }, unreclaimed: Hold): Hold => {
-  const faultMs = movedBytes / ZSWAP_FAULT_BYTES_PER_MS;
-  const reclaimed = holdOf({ ...inputs, bytes: Math.max(1, zswapBytes + Math.max(0, inputs.bytes - movedBytes)), releasedWaitMs: Math.max(T1_THAW_MS, inputs.releasedWaitMs - faultMs) });
+export const reclaimedHoldOf = (inputs: HoldInputs, heldBytes: number, unreclaimed: Hold): Hold => {
+  const reclaimed = holdOf({ ...inputs, bytes: Math.max(1, heldBytes), releasedWaitMs: Math.max(T1_THAW_MS, inputs.releasedWaitMs - RECLAIMED_WAKE_MS) });
   return reclaimed.holdMs >= unreclaimed.holdMs ? reclaimed : unreclaimed;
 };
 

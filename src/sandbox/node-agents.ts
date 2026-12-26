@@ -69,7 +69,7 @@ interface TaggedHoldings {
 }
 
 /** What an agent's reclaim of a frozen sandbox came to (../node-agent/freeze.ts ReclaimOutcome). */
-const Reclaimed = Schema.Struct({ outcome: Schema.Literals(["reclaimed", "partial", "thawed"]), requestedBytes: Schema.Number, movedBytes: Schema.Number, zswapBytes: Schema.Number });
+const Reclaimed = Schema.Struct({ outcome: Schema.Literals(["reclaimed", "partial", "thawed"]), requestedBytes: Schema.Number, movedBytes: Schema.Number });
 export type Reclaimed = typeof Reclaimed.Type;
 
 /** A snapshot prepared on a node: what it is, and where its image is there. */
@@ -260,7 +260,7 @@ export interface NodeAgents {
   /** Thaws it; one not frozen is left so. */
   readonly thaw: (node: string, namespace: string, pod: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /**
-   * Reclaims the sandbox the agent of `node` froze of the pod `pod` of `namespace` into zswap (../node-agent/freeze.ts
+   * Moves the memory of the sandbox the agent of `node` froze of the pod `pod` of `namespace` to its node's swap (../node-agent/freeze.ts
    * reclaim): what it came to. Refused (409) where it is not frozen by it, reclaimed already, or the node is not one to reclaim to.
    */
   readonly reclaim: (node: string, namespace: string, pod: string) => Effect.Effect<Reclaimed, NodeAgentError | KubeApiError>;

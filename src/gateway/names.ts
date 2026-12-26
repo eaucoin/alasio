@@ -333,7 +333,7 @@ export const GatewayConfig = Schema.Struct({
   promote: Schema.Boolean,
   /** Whether an idle session is frozen rather than released, where its last save is durable (./sessions.ts SessionsFreeze). */
   freeze: Schema.Boolean,
-  /** Whether a frozen session held long enough is reclaimed into zswap on its node (./sessions.ts SessionsFreeze reclaim). */
+  /** Whether a frozen session held long enough has its memory moved to its node's swap (./sessions.ts SessionsFreeze reclaim). */
   reclaim: Schema.Boolean,
   /** The longest a frozen session is held, whatever the tier policy says (./tiers.ts): none where null. */
   frozenHoldMaxSeconds: Schema.NullOr(Schema.Number),

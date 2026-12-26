@@ -53,8 +53,8 @@ import { meter, withAlasioSpan } from "../telemetry/index.ts";
 import type { ContainerdError, ContainerdTasks } from "./containerd.ts";
 import type { HostCommands } from "./host.ts";
 import { podCgroup } from "./memory.ts";
-import { PAUSED_TOPIC, RESUMED_TOPIC } from "./names.ts";
-import { askReclaim, blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_CHUNK_MS, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, statValue, swapRefusal, writebackOff } from "./reclaim.ts";
+import { PAUSED_TOPIC, RECLAIM_KEEP_BYTES, RESUMED_TOPIC } from "./names.ts";
+import { askReclaim, blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_CHUNK_MS, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, swapRefusal } from "./reclaim.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -103,22 +103,18 @@ const freezes = meter.createCounter(FREEZES, {
 /** The reclaims of frozen sandboxes, by outcome, as the module says. */
 export const RECLAIMS = "alasio.node_agent.reclaims";
 const reclaimsCounted = meter.createCounter(RECLAIMS, {
-  description: "The node agent's reclaims of its node's frozen sandboxes into zswap, by outcome: reclaimed, partial (the kernel took less than the sandbox held), thawed (thawed as it ran), refused, failed, or closed (its cgroups closed to swap again, frozen, as its node no longer held what a reclaim needs)",
+  description: "The node agent's reclaims of its node's frozen sandboxes to its swap, by outcome: reclaimed, partial (the kernel took less than was asked of it), thawed (thawed as it ran), refused, failed, or closed (its cgroups closed to swap again, frozen, as its node no longer held what a reclaim needs)",
 });
 const reclaimedBytes = meter.createHistogram("alasio.node_agent.reclaim.bytes", {
-  description: "What a reclaim moved into zswap of a frozen sandbox, as its pages' size, uncompressed",
+  description: "What a reclaim moved of a frozen sandbox's memory to its node's swap",
   unit: "By",
 });
-const reclaimRatio = meter.createHistogram("alasio.node_agent.reclaim.ratio", {
-  description: "What a reclaim moved into zswap of a frozen sandbox, its pages' size over what they take compressed",
-});
-
 const reclaimedSandboxes = meter.createObservableGauge("alasio.node_agent.sandboxes.reclaimed", {
-  description: "The node's frozen sandboxes reclaimed into zswap, as the agent recorded them, by state: reclaimed, partial (the kernel took less than they held), reclaiming",
+  description: "The node's frozen sandboxes reclaimed to its swap, as the agent recorded them, by state: reclaimed, partial (the kernel took less than was asked of it), reclaiming",
   unit: "{sandbox}",
 });
 const reclaimedMemory = meter.createObservableGauge("alasio.node_agent.sandboxes.reclaimed.memory", {
-  description: "What zswap holds of the node's reclaimed sandboxes, as their reclaims said it, by part: their pages' size (moved), and what those take compressed (zswap)",
+  description: "What the node's swap holds of its reclaimed sandboxes, as their reclaims said it",
   unit: "By",
 });
 
@@ -147,8 +143,7 @@ export const observeReclaims = (dir: string): void => {
   });
   reclaimedMemory.addCallback((result) => {
     const all = recorded();
-    result.observe(all.reduce((sum, { movedBytes }) => sum + (movedBytes ?? 0), 0), { "alasio.memory.part": "moved" });
-    result.observe(all.reduce((sum, { zswapBytes }) => sum + (zswapBytes ?? 0), 0), { "alasio.memory.part": "zswap" });
+    result.observe(all.reduce((sum, { movedBytes }) => sum + (movedBytes ?? 0), 0));
   });
 };
 
@@ -159,12 +154,11 @@ export class NotReclaimable extends Schema.TaggedError<NotReclaimable>()("NotRec
   }
 }
 
-/** What a reclaim came to: through, or short; and what it asked of the kernel, what zswap holds of it, and that compressed, in bytes. */
+/** What a reclaim came to: through, or short; and what it asked of the kernel and what the swap holds of it, in bytes. */
 export interface ReclaimOutcome {
   readonly outcome: "reclaimed" | "partial" | "thawed";
   readonly requestedBytes: number;
   readonly movedBytes: number;
-  readonly zswapBytes: number;
 }
 
 /** The pod a container is of, as its spec's annotations name it. */
@@ -176,15 +170,14 @@ const CONTAINER_TYPE = "io.kubernetes.cri.container-type";
 
 /**
  * What a reclaim recorded of a frozen pod (reclaim): under way, through, or through short of what it asked (partial); the
- * cgroups it opened to swap, each by its systemd unit and its path under the cgroup root, which a thaw closes again; what the
- * sandbox held as it began; and, once through, what zswap holds of it, as its pages' size and compressed.
+ * cgroups it opened to swap, each by its systemd unit and its path under the cgroup root, which a thaw closes again; what was
+ * asked of the kernel; and, once through, what the swap holds of it.
  */
 const Reclaimed = Schema.Struct({
   state: Schema.Literals(["reclaiming", "reclaimed", "partial"]),
   units: Schema.Array(Schema.Struct({ unit: Schema.NonEmptyString, path: Schema.NonEmptyString })),
   requestedBytes: Schema.Number,
   movedBytes: Schema.optional(Schema.Number),
-  zswapBytes: Schema.optional(Schema.Number),
   /** Why its units were closed to swap again while it stayed frozen, as its node no longer held what a reclaim needs (guard). */
   closed: Schema.optional(Schema.String),
 });
@@ -250,8 +243,8 @@ export interface Freezes {
   /** Whether it freezes: false of an agent that freezes none, which resumes alone what an earlier agent froze (makeFreezes resumes). */
   readonly freezing: boolean;
   /**
-   * Reclaims the frozen pod's sandbox into zswap: its pod's cgroup and its sandbox's opened to swap through systemd, once
-   * the node is one to reclaim to (./reclaim.ts), what it holds asked of the kernel a chunk at a time, its pod's lock let go
+   * Moves the frozen pod's sandbox's memory but what it used last to its node's swap: its pod's cgroup and its sandbox's opened to swap through systemd, once
+   * the node is one to reclaim to (./reclaim.ts), what it holds past RECLAIM_KEEP_BYTES asked of the kernel a chunk at a time, its pod's lock let go
    * between, so a thaw preempts it; what it came to recorded beside its freeze. A thaw closes them again at once.
    */
   readonly reclaim: (asked: FreezeRequest) => Effect.Effect<ReclaimOutcome, NotReclaimable>;
@@ -324,6 +317,8 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
     readonly nodeRoot: string;
     readonly host: HostCommands;
     readonly chunkBytes?: number;
+    /** What a reclaim leaves in memory: RECLAIM_KEEP_BYTES unless given. */
+    readonly keepBytes?: number;
     /** How long the kernel may take over one: RECLAIM_CHUNK_MS unless given. */
     readonly chunkMs?: number;
     /** The major:minor of a block device of the node's, as ./reclaim.ts blockDevice reads it unless given. */
@@ -433,7 +428,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
 
   /**
    * The cgroups `reclaimed` opened to swap closed again through systemd, as a thaw does: nothing more of them is swapped, and
-   * what zswap holds of them comes back as it is touched. One that cannot be is said, and alasio's sweep of its pods off swap
+   * what the swap holds of them comes back as it is touched. One that cannot be is said, and alasio's sweep of its pods off swap
    * (./swap.ts) closes it, as no record holds it open any more.
    */
   const closed = (namespace: string, pod: string, reclaimed: Reclaimed): Effect.Effect<void> =>
@@ -482,7 +477,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
           ),
         );
       const said = `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${done.resumed.length} task(s) resumed in ${resumedAt - subscribed} ms ` +
-        `(${done.tookMs.join(" and ")} ms each)${recorded.reclaim ? `, reclaimed ${recorded.reclaim.movedBytes ?? 0} bytes into zswap, which come back as touched` : ""}`;
+        `(${done.tookMs.join(" and ")} ms each)${recorded.reclaim ? `, reclaimed ${recorded.reclaim.movedBytes ?? 0} bytes to the swap, which come back as touched` : ""}`;
       // Its cgroups closed to swap again, after the thaw is through, its lock held still, where it was reclaimed.
       const reclaimClosed = recorded.reclaim ? closed(namespace, pod, recorded.reclaim) : null;
       if (recorded.reclaim) yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw.reclaimed_bytes": recorded.reclaim.movedBytes ?? 0 });
@@ -605,11 +600,11 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
     });
 
   /**
-   * While any reclaim holds its units open, what a reclaim needs of the node checked again (./reclaim.ts swapRefusal): zswap on,
-   * alasio's swap the only one, over its loop by direct I/O. The kernel takes zswap writeback as on wherever zswap is off, and
-   * pages may go to another swap, so where any of it no longer holds, every opened unit is closed to swap again
-   * (MemorySwapMax=0), counted (closed) and said, and its record keeps that it was closed: what zswap holds of it stays
-   * there, safe while it does, and comes back as the sandbox is thawed. A reclaim under way stops at its next chunk.
+   * While any reclaim holds its units open, what a reclaim needs of the node checked again (./reclaim.ts swapRefusal): alasio's
+   * swap the only one, over its loop by direct I/O. Pages may go to another swap once there is one, so where any of it no
+   * longer holds, every opened unit is closed to swap again (MemorySwapMax=0), counted (closed) and said, and its record
+   * keeps that it was closed: what the swap holds of it stays there, and comes back as the sandbox is thawed. A reclaim
+   * under way stops at its next chunk.
    */
   const guard = Effect.gen(function*() {
     if (!reclaims?.enabled) return;
@@ -630,7 +625,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         const state = recorded.reclaim.state === "reclaiming" ? "partial" : recorded.reclaim.state;
         yield* record(namespace, pod, { ...recorded, reclaim: { ...recorded.reclaim, state, units: [], closed: refusal } });
         reclaimsCounted.add(1, { "alasio.node_agent.reclaim.outcome": "closed" });
-        yield* Effect.logWarning(`closed ${namespace}/${pod}'s cgroups to swap again, frozen and reclaimed, as ${refusal}: what zswap holds of it stays there, and comes back as it is thawed`);
+        yield* Effect.logWarning(`closed ${namespace}/${pod}'s cgroups to swap again, frozen and reclaimed, as ${refusal}: what the swap holds of it stays there, and comes back as it is thawed`);
       }));
     }
   });
@@ -680,7 +675,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
   const reclaim = ({ namespace, pod }: FreezeRequest): Effect.Effect<ReclaimOutcome, NotReclaimable> =>
     Effect.gen(function*() {
       if (!reclaims?.enabled) return yield* refuse(namespace, pod, "this node agent reclaims none (sessions.reclaim is off)");
-      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, chunkMs = RECLAIM_CHUNK_MS, deviceOf = blockDevice, reclaimOf = askReclaim } = reclaims;
+      const { nodeRoot, host, chunkBytes = RECLAIM_CHUNK_BYTES, chunkMs = RECLAIM_CHUNK_MS, keepBytes = RECLAIM_KEEP_BYTES, deviceOf = blockDevice, reclaimOf = askReclaim } = reclaims;
       const key = `${namespace}/${pod}`;
       const cgroups = join(nodeRoot, "sys", "fs", "cgroup");
       // Read and opened under its lock, its record written before anything is opened.
@@ -698,10 +693,9 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         if (!slice.startsWith("kubepods.slice/")) return yield* refuse(namespace, pod, `its pod's cgroup, ${slice}, is no unit of systemd's`);
         const scope = join(slice, `cri-containerd-${recorded.root}.scope`);
         const units = [{ unit: basename(slice), path: slice }, { unit: basename(scope), path: scope }];
-        for (const { path } of units) {
-          if (!(yield* Effect.promise(() => writebackOff(cgroups, path)))) return yield* refuse(namespace, pod, `the zswap writeback of ${path} is not off, as it or a cgroup above it would say`);
-        }
-        const requestedBytes = Number((yield* Effect.promise(() => readFile(join(cgroups, slice, "memory.current"), "utf8").catch(() => "0"))).trim());
+        const heldBytes = Number((yield* Effect.promise(() => readFile(join(cgroups, slice, "memory.current"), "utf8").catch(() => "0"))).trim());
+        const requestedBytes = heldBytes - keepBytes;
+        if (requestedBytes <= 0) return yield* refuse(namespace, pod, `it holds ${heldBytes} bytes, no more than the ${keepBytes} a reclaim leaves in memory`);
         yield* record(namespace, pod, { ...recorded, reclaim: { state: "reclaiming", units, requestedBytes } });
         for (const { unit, path } of units) {
           const ran = yield* host.run(["systemctl", "set-property", "--runtime", unit, "MemorySwapMax=infinity"]).pipe(
@@ -716,14 +710,11 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         }
         return { units, requestedBytes, slice };
       }));
-      // What it holds asked of the kernel a chunk at a time, its lock let go between, as a thaw may come. A chunk the kernel takes
-      // less of (EAGAIN), as it does where the pages it looked at are ones zswap cannot hold (incompressible, or its pool full),
-      // leaves the rest to the next, which looks further, and counts for what it moved alone; stopped where RECLAIM_SHORT_CHUNKS in a
-      // row moved next to none (RECLAIM_SHORT_PART), where one took longer than chunkMs, where the write failed otherwise, or where
-      // it was thawed, which stops the chunk under way. Never more counted
-      // than its memory as it was opened, in all.
-      // What was moved is the cgroup's own count of its swap (memory.swap.current), all of it zswap's, as nothing is written past it:
-      // its memory.stat's zswapped lags what the kernel did, by a chunk and more just after it.
+      // What it holds past what is kept asked of the kernel a chunk at a time, its lock let go between, as a thaw may come. A
+      // chunk the kernel takes less of (EAGAIN), as where the swap is full, counts for what it moved alone; stopped where
+      // RECLAIM_SHORT_CHUNKS in a row moved next to none (RECLAIM_SHORT_PART), where one took longer than chunkMs, where the
+      // write failed otherwise, or where it was thawed, which stops the chunk under way. Never more counted than was asked, in all.
+      // What was moved is the cgroup's own count of its swap (memory.swap.current).
       const swappedNow = Effect.promise(() => readFile(join(cgroups, opened.slice, "memory.swap.current"), "utf8").then(Number, () => 0));
       let swapped = yield* swappedNow;
       const chunks: number[] = [];
@@ -783,26 +774,19 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       // What it came to, recorded, under its lock: a pod thawed meanwhile, its record gone, came to nothing more.
       const outcome = yield* locked(key, Effect.gen(function*() {
         const recorded = yield* Effect.promise(() => recordedOf(dir, namespace, pod));
-        if (preempted || !recorded?.reclaim || (recorded.reclaim.state !== "reclaiming" && recorded.reclaim.closed === undefined)) return { outcome: "thawed", requestedBytes: opened.requestedBytes, movedBytes: 0, zswapBytes: 0 } as const;
-        const stat = yield* Effect.promise(() => readFile(join(cgroups, opened.slice, "memory.stat"), "utf8").catch(() => null));
+        if (preempted || !recorded?.reclaim || (recorded.reclaim.state !== "reclaiming" && recorded.reclaim.closed === undefined)) return { outcome: "thawed", requestedBytes: opened.requestedBytes, movedBytes: 0 } as const;
         const movedBytes = yield* swappedNow;
-        // Compressed as well as what its memory.stat has counted by now is.
-        const counted = statValue(stat, "zswapped");
-        const zswapBytes = counted === 0 ? 0 : Math.round(statValue(stat, "zswap") * (movedBytes / counted));
         const state = short === null ? "reclaimed" : "partial";
-        yield* record(namespace, pod, { ...recorded, reclaim: { ...recorded.reclaim, state, movedBytes, zswapBytes } });
-        return { outcome: state, requestedBytes: opened.requestedBytes, movedBytes, zswapBytes } as const;
+        yield* record(namespace, pod, { ...recorded, reclaim: { ...recorded.reclaim, state, movedBytes } });
+        return { outcome: state, requestedBytes: opened.requestedBytes, movedBytes } as const;
       }));
       reclaimsCounted.add(1, { "alasio.node_agent.reclaim.outcome": outcome.outcome });
-      if (outcome.outcome !== "thawed") {
-        reclaimedBytes.record(outcome.movedBytes);
-        if (outcome.zswapBytes > 0) reclaimRatio.record(outcome.movedBytes / outcome.zswapBytes);
-      }
-      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.reclaim.outcome": outcome.outcome, "alasio.node_agent.reclaim.moved_bytes": outcome.movedBytes, "alasio.node_agent.reclaim.zswap_bytes": outcome.zswapBytes });
+      if (outcome.outcome !== "thawed") reclaimedBytes.record(outcome.movedBytes);
+      yield* Effect.annotateCurrentSpan({ "alasio.node_agent.reclaim.outcome": outcome.outcome, "alasio.node_agent.reclaim.moved_bytes": outcome.movedBytes });
       yield* Effect.logInfo(
         outcome.outcome === "thawed"
           ? `the reclaim of ${key} ended as it was thawed`
-          : `reclaimed ${key}: ${outcome.movedBytes} of its ${outcome.requestedBytes} bytes into zswap, in ${outcome.zswapBytes} compressed${short === null ? "" : `; the kernel took less than asked (${chunks.join(", ")} bytes moved by the chunks asked): ${short}`}`,
+          : `reclaimed ${key}: ${outcome.movedBytes} bytes of it on the swap, ${outcome.requestedBytes} asked of the kernel, the rest kept in memory${short === null ? "" : `; the kernel took less than asked (${chunks.join(", ")} bytes moved by the chunks asked): ${short}`}`,
       );
       return outcome;
     }).pipe(withAlasioSpan("alasio.node_agent.reclaim", { attributes: { "k8s.namespace.name": namespace, "k8s.pod.name": pod } }));
@@ -817,11 +801,11 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
         yield* closed(namespace, pod, recorded.reclaim);
         if (reclaims?.enabled) {
           yield* record(namespace, pod, { ...recorded, reclaim: { ...recorded.reclaim, state: "partial" } });
-          return yield* Effect.logWarning(`closed ${namespace}/${pod}'s cgroups to swap, its reclaim cut short as an agent before ended: what zswap holds of it comes back as it is thawed`);
+          return yield* Effect.logWarning(`closed ${namespace}/${pod}'s cgroups to swap, its reclaim cut short as an agent before ended: what the swap holds of it comes back as it is thawed`);
         }
         const { reclaim: _reclaim, ...rest } = recorded;
         yield* record(namespace, pod, rest);
-        yield* Effect.logInfo(`closed ${namespace}/${pod}'s cgroups to swap, as this node agent reclaims none: what zswap holds of it comes back as it is thawed`);
+        yield* Effect.logInfo(`closed ${namespace}/${pod}'s cgroups to swap, as this node agent reclaims none: what the swap holds of it comes back as it is thawed`);
       }));
     }
   });

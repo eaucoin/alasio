@@ -15,7 +15,7 @@ import { RELEASE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
 import { describeTarget, kubeApi, resolveTarget } from "../target.ts";
 import { timeoutFlag, waitOptions } from "./common.ts";
-import { announce, ensureCluster, ensureZswap, refuseFirst } from "./up.ts";
+import { announce, ensureCluster, ensureSwap, refuseFirst } from "./up.ts";
 
 const WORKLOADS = ["Deployment", "StatefulSet", "CronJob"] as const;
 
@@ -108,7 +108,7 @@ export const upgrade = Command.make("upgrade", {
       }),
       kubeApi(target, { busyUntil }),
     );
-    yield* ensureZswap(target, reclaims(config));
+    yield* ensureSwap(target, reclaims(config));
   })).pipe(
     Command.withShortDescription("Upgrade alasio to this version"),
     Command.withDescription(

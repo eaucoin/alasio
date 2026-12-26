@@ -204,7 +204,7 @@ export function benchMemoryOf(value: string | undefined): string {
  */
 export const BENCH_MEMORY = benchMemoryOf(process.env["BENCH_MEMORY"]);
 
-/** Whether the benchmark's turn replay replays turns of sessions reclaimed into zswap, the tier T2 among BENCH_TIERS'. */
+/** Whether the benchmark's turn replay replays turns of sessions whose memory was moved to the node's swap, the tier T2 among BENCH_TIERS'. */
 export const RECLAIMS_REPLAYED = (process.env["BENCH_TIERS"] ?? "").split(/[\s,]+/u).includes("T2");
 
 /** The shards whose suites need an installation of their own, run only when selected. */

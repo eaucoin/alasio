@@ -8,8 +8,8 @@
  * agent is given the Leases (../binder/bindings.ts TIER_ANNOTATION: T1 frozen, else bound), with
  * the Lease's version, and a Lease that says otherwise than the agent's own record of what it
  * froze, paused, is logged; otherwise as that record, and its token, say. Each as its pod's cgroup counts it (memory.current, and of it
- * its anonymous and file-backed memory and what zswap holds compressed, memory.stat and
- * memory.zswap.current), and of it what its MemoryFile holds, the memfd its Sentry keeps all of
+ * its anonymous and file-backed memory, memory.stat; and what the node's swap holds of
+ * it, memory.swap.current), and of it what its MemoryFile holds, the memfd its Sentry keeps all of
  * its application's memory in, its page cache and its tmpfs with it (memory.stat's shmem), the
  * rest being the sandbox's own: its Sentry's, its gofer's and its shims' (overhead). So counted,
  * its application's memory is the Sentry's own accounting of it, which no process's RSS in the
@@ -57,13 +57,13 @@ export interface SandboxMemory {
   readonly leaseVersion: string | null;
   /**
    * Its pod's cgroup's: all of it; its anonymous and file-backed memory; of the file-backed, its
-   * MemoryFile's (shmem); and what zswap holds of it. Null where its cgroup was not found.
+   * MemoryFile's (shmem); and what the node's swap holds of it. Null where its cgroup was not found.
    */
   readonly bytes: number | null;
   readonly anonBytes: number | null;
   readonly fileBytes: number | null;
   readonly shmemBytes: number | null;
-  readonly zswapBytes: number | null;
+  readonly swapBytes: number | null;
   /** Of the overhead, its gofers' own (goferOf); null where none was found or read. */
   readonly goferBytes: number | null;
 }
@@ -302,8 +302,8 @@ export const sandboxesOf = ({ runsc, nodeRoot, attachRoot, frozenDir, leases }: 
           anonBytes: statOf(stat, "anon"),
           fileBytes: statOf(stat, "file"),
           shmemBytes: statOf(stat, "shmem"),
-          // A kernel without zswap's accounting counts none.
-          zswapBytes: cgroup === null || !split ? null : (yield* Effect.promise(() => numberIn(join(cgroup, "memory.zswap.current")))) ?? 0,
+          // A kernel without swap's accounting counts none.
+          swapBytes: cgroup === null || !split ? null : (yield* Effect.promise(() => numberIn(join(cgroup, "memory.swap.current")))) ?? 0,
           goferBytes: cgroup === null || !split ? null : yield* Effect.promise(() => goferOf(cgroup, join(nodeRoot, "proc"))),
           cgroup,
         } satisfies SandboxCgroup;
@@ -329,7 +329,7 @@ export const nodeMemory = ({ runsc, nodeRoot, attachRoot, frozenDir, leases, own
   });
 
 /** The parts of the sandboxes' memory the gauges say, as the module says. */
-export type MemoryPart = "cgroup" | "anon" | "file" | "memoryfile" | "overhead" | "zswap" | "gofer";
+export type MemoryPart = "cgroup" | "anon" | "file" | "memoryfile" | "overhead" | "swap" | "gofer";
 
 /** What the sandboxes of a tier hold, as the gauges say it: how many, their memory by part, and the newest version of the Leases their tier was read from, if any. */
 export interface TierMemory {
@@ -353,7 +353,7 @@ export const memoryByTier = (sandboxes: readonly SandboxMemory[]): Readonly<Reco
         file: total(({ fileBytes }) => fileBytes),
         memoryfile: total(({ shmemBytes }) => shmemBytes, split),
         overhead: total(({ bytes, shmemBytes }) => (bytes ?? 0) - (shmemBytes ?? 0), split),
-        zswap: total(({ zswapBytes }) => zswapBytes),
+        swap: total(({ swapBytes }) => swapBytes),
         gofer: total(({ goferBytes }) => goferBytes),
       },
       // The newest, as the API server's versions of one kind grow: by their length, then as text.
@@ -379,7 +379,7 @@ const saidOnce = (key: string, message: string): Effect.Effect<void> =>
 
 const sandboxMemory = meter.createObservableGauge("alasio.node_agent.sandboxes.memory", {
   description:
-    "The memory the node's gVisor sandboxes hold, by their pods' tier (bound, T0; frozen, T1; standby; free), as their binding's Lease says it, and by part: as their pods' cgroups count it (cgroup); of it anonymous (anon) and file-backed (file); their MemoryFiles', their applications' memory with its page cache and tmpfs (memoryfile), and the rest, their Sentries', gofers' and shims' (overhead), of it their gofers' own, as their proportional set size (gofer); and zswap's (zswap)",
+    "The memory the node's gVisor sandboxes hold, by their pods' tier (bound, T0; frozen, T1; standby; free), as their binding's Lease says it, and by part: as their pods' cgroups count it (cgroup); of it anonymous (anon) and file-backed (file); their MemoryFiles', their applications' memory with its page cache and tmpfs (memoryfile), and the rest, their Sentries', gofers' and shims' (overhead), of it their gofers' own, as their proportional set size (gofer); and what the node's swap holds of them (swap)",
   unit: "By",
 });
 const sandboxCount = meter.createObservableGauge("alasio.node_agent.sandboxes", {

@@ -7,7 +7,7 @@
  * the fixture is set up in a session of its bayma. Then, for each tier, the session is put in it
  * (T0: running; T0-control: running again, a control of the measure, whose added latency is its
  * spread alone; T1: frozen, its Lease marked so and its sandbox paused by its node's agent, as the
- * gateway freezes an idle one; T2: frozen so, then its memory reclaimed into zswap by its node's
+ * gateway freezes an idle one; T2: frozen so, then its memory moved to its node's swap by its node's
  * agent, its Lease saying how much, as the gateway reclaims one frozen long; T2.5: released, its
  * image on the node and what of it the node's page cache holds kept; T3: released, its image on the
  * node, the node's page cache dropped; T4: released, every node's cache of it removed, its image in the store alone), and a message is said to the
@@ -116,17 +116,16 @@ async function frozen(workspace: string, pod: { readonly name: string; readonly 
 interface Reclaimed {
   readonly outcome: string;
   readonly movedBytes: number;
-  readonly zswapBytes: number;
 }
 
 /**
- * Reclaims the frozen session of `workspace`, in `pod`, into zswap as the gateway does one frozen long: by its node's agent, then
+ * Reclaims the frozen session of `workspace`, in `pod`, to its node's swap as the gateway does one frozen long: by its node's agent, then
  * its Lease marked with what moved. What the agent said, and how long it took.
  */
 async function reclaimed(workspace: string, pod: { readonly name: string; readonly node: string }): Promise<Record<string, unknown>> {
   const began = Date.now();
   const said = JSON.parse(await agentOk(pod.node, "POST", "/reclaim", { namespace: SESSIONS, pod: pod.name })) as Reclaimed;
-  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [RECLAIMED_ANNOTATION]: `${said.movedBytes}/${said.zswapBytes}` } } });
+  await kube.patch(ref("Lease", leaseName(sessionKey(workspace)), SESSIONS), { metadata: { annotations: { [RECLAIMED_ANNOTATION]: String(said.movedBytes) } } });
   return { reclaimed: said, reclaim_ms: Date.now() - began };
 }
 

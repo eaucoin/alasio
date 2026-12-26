@@ -54,7 +54,7 @@ export const NO_CHECKS = { marker: null, memory: null, children: null, file: nul
 export type Phase = "exec-running" | "working-set" | "save-live" | "save-stop" | "restore-warm" | "restore-cold" | "save-after-cold" | "turn-replay";
 /**
  * A replayed turn's session's tier as its message came: running (T0), running again as a control of the measure (T0-control),
- * frozen (T1), frozen and its memory reclaimed into zswap (T2), released with its image on the node, what of it the node's page
+ * frozen (T1), frozen and its memory moved to its node's swap (T2), released with its image on the node, what of it the node's page
  * cache holds kept (T2.5) or dropped (T3), or in the store alone (T4).
  */
 export type Tier = "T0" | "T0-control" | "T1" | "T2" | "T2.5" | "T3" | "T4";

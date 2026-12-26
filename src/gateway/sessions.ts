@@ -189,7 +189,7 @@ export interface SessionsFreeze {
   readonly memoryFreshMs?: number | undefined;
   /** How long after the pod of a frozen session released for room on a node has gone no other is released there: ROOM_GONE_SETTLE_MS unless given. */
   readonly roomGoneSettleMs?: number | undefined;
-  /** Whether a frozen session held long enough is reclaimed into zswap on its node, as the tier policy says (./tiers.ts reclaimOf): none unless given. */
+  /** Whether a frozen session held long enough has its memory moved to its node's swap, as the tier policy says (./tiers.ts reclaimOf): none unless given. */
   readonly reclaim?: boolean | undefined;
   /** When a frozen session is reclaimed, as the tier policy says it: ./tiers.ts reclaimOf unless given. */
   readonly reclaimOf?: typeof reclaimOf | undefined;
@@ -364,7 +364,7 @@ export const makeSessions = Effect.fnUntraced(function*(
     Effect.tryPromise({ try: () => lookup(host), catch: (error) => new BindStepFailed({ reason: `${host} did not resolve: ${String(error)}` }) }).pipe(Effect.map(({ address }) => address));
 
   /**
-   * Of a reclaimed session about to be thawed, its pages to fault back from zswap as it runs, `lease` saying how many: where
+   * Of a reclaimed session about to be thawed, its pages to come back from its node's swap as it runs, `lease` saying how many: where
    * its node's memory, as its agent says it now, would leave less than the policy's trigger once they are back, the oldest
    * other frozen session on its node released, in the background, so its thaw waits on nothing (./tiers.ts TRIGGER_BYTES).
    */
@@ -374,10 +374,10 @@ export const makeSessions = Effect.fnUntraced(function*(
       if (!reclaimed || !node) return;
       viewed.delete(node);
       const view = yield* memoryOf(node);
-      const back = Math.max(0, reclaimed.movedBytes - reclaimed.zswapBytes);
+      const back = reclaimed.movedBytes;
       if (view === null || view.availableBytes - back >= TRIGGER_BYTES) return;
       const others = ((yield* frozenByNode).get(node) ?? []).filter((parked) => parked.key !== key);
-      yield* Effect.forkDetach(releaseOldest(others, "room", `as ${key}, reclaimed, is thawed on ${node}, its ${back} bytes coming back from zswap into ${view.availableBytes} available`));
+      yield* Effect.forkDetach(releaseOldest(others, "room", `as ${key}, reclaimed, is thawed on ${node}, its ${back} bytes coming back from its swap into ${view.availableBytes} available`));
     }).pipe(Effect.catch((error) => Effect.logWarning(`could not make room on ${node} for ${key}'s thaw: ${error.message}`)));
 
   /** Thaws `pod`, the frozen pod of `key`'s binding in `pool`, by its node's agent, once a freeze of it under way is through (../binder/freezes.ts thawing); room made first where it was reclaimed (roomToThaw). */
@@ -645,20 +645,21 @@ export const makeSessions = Effect.fnUntraced(function*(
       const node = pod?.spec?.nodeName ?? "";
       const view = node ? yield* memoryOf(node) : null;
       // What it holds of its node: its memory, or its pod's request where that is more, as the request is what binds a node's room.
-      const bytes = Math.max(view?.sandboxes.find((sandbox) => sandbox.namespace === namespace && sandbox.pod === pod?.metadata?.name)?.bytes ?? 0, memoryRequestOf(pod?.spec));
+      const heldBytes = view?.sandboxes.find((sandbox) => sandbox.namespace === namespace && sandbox.pod === pod?.metadata?.name)?.bytes;
+      const bytes = Math.max(heldBytes ?? 0, memoryRequestOf(pod?.spec));
       const releasedWaitMs = node ? yield* releasedWaitOf(node, namespace, volumeId) : T4_RESTORE_MS;
       const gaps = inputs.gapsOf(namespace, volumeId);
       const pressure = pressureOf(view);
       const wastedShare = promoteHoldMs === undefined ? null : inputs.wastedShareOf(namespace, volumeId);
       const inputsOf = { bytes, floorMs: releaseAfterMs, releasedWaitMs, pressure, wastedShare, promoteHoldMs: promoteHoldMs ?? 0 };
       const reclaimed = reclaimedOf(lease);
-      // Reclaimed, priced at what it holds compressed, never held shorter than were it not.
-      const hold = reclaimed ? reclaimedHoldOf(inputsOf, reclaimed, holdOf(inputsOf)) : holdOf(inputsOf);
+      // Reclaimed, priced at what of it is in memory still, never held shorter than were it not.
+      const hold = reclaimed ? reclaimedHoldOf(inputsOf, heldBytes ?? bytes, holdOf(inputsOf)) : holdOf(inputsOf);
       const holdMs = Math.max(releaseAfterMs, Math.min(hold.holdMs, holdMaxMs ?? Number.POSITIVE_INFINITY));
       const s = (ms: number) => `${Math.round(ms / 1000)} s`;
       const said = [
         `held ${s(holdMs)} idle (break-even ${s(hold.breakEvenMs)}, at least ${s(releaseAfterMs)}${holdMaxMs === undefined ? "" : `, at most ${s(holdMaxMs)}`})`,
-        `its memory or its pod's request, the more, ${bytes} bytes on ${node || "no node"}${reclaimed ? `, reclaimed: ${reclaimed.movedBytes} bytes in zswap as ${reclaimed.zswapBytes}` : ""}`,
+        `its memory or its pod's request, the more, ${bytes} bytes on ${node || "no node"}${reclaimed ? `, reclaimed: ${reclaimed.movedBytes} bytes on its swap` : ""}`,
         view ? `which has ${view.availableBytes} bytes available, a budget of ${view.budgetBytes} bytes, ${view.budgetedBytes} held ahead` : "whose memory is unknown",
         `pressure ${pressure}`,
         `its next turn's wait once released ${releasedWaitMs} ms`,
@@ -717,11 +718,11 @@ export const makeSessions = Effect.fnUntraced(function*(
       const view = node ? yield* memoryOf(node) : null;
       const bytes = view?.sandboxes.find((sandbox) => sandbox.namespace === pod.metadata?.namespace && sandbox.pod === name)?.bytes;
       if (!bytes) return null;
-      const { reclaimAfterMs, faultMs } = (freeze?.reclaimOf ?? reclaimOf)({ bytes, pressure: pressureOf(view) });
+      const { reclaimAfterMs } = (freeze?.reclaimOf ?? reclaimOf)({ bytes, pressure: pressureOf(view) });
       // Idle since its last request, or its pod's making, the later, as its hold counts it (../binder/sweep.ts lingered).
       const since = Math.max(activeAt(lease) ?? 0, Date.parse(String(pod.metadata?.creationTimestamp ?? "")) || 0);
       const dueAt = since + reclaimAfterMs;
-      if (now < dueAt) return dueAt;
+      if (now < dueAt) return Number.isFinite(dueAt) ? dueAt : null;
       const done = yield* Effect.result(agents.reclaim(node, pod.metadata?.namespace ?? "", name));
       if (done._tag === "Failure") {
         reclaimRefused.set(uid, now + RECLAIM_RETRY_MS);
@@ -738,8 +739,8 @@ export const makeSessions = Effect.fnUntraced(function*(
       }
       counted({ tier: "T1", decision: "reclaim" });
       yield* Effect.logInfo(
-        `reclaimed ${key} into zswap on ${node}: ${done.success.movedBytes} of its ${bytes} bytes, in ${done.success.zswapBytes} (${done.success.outcome}), ` +
-          `idle ${Math.round((now - since) / 1000)} s, past ${Math.round(reclaimAfterMs / 1000)} s, its next turn's wait ${Math.round(faultMs)} ms more`,
+        `reclaimed ${key} to the swap of ${node}: ${done.success.movedBytes} of its ${bytes} bytes (${done.success.outcome}), ` +
+          `idle ${Math.round((now - since) / 1000)} s, past ${Math.round(reclaimAfterMs / 1000)} s`,
       );
       return null;
     });

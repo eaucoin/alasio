@@ -145,7 +145,10 @@ export const RESUMED_TOPIC = "/tasks/resumed";
  */
 export const NODE_AGENT_FREEZES_VARIABLE = "ALASIO_NODE_AGENT_FREEZES";
 
-/** The variable that tells the node agent to reclaim the sandboxes it froze into zswap, as its gateway asks (./freeze.ts reclaim), where it is "true". */
+/** What a reclaim of a frozen sandbox leaves in memory: what it used last, which its next turn mostly uses again (./reclaim.ts). */
+export const RECLAIM_KEEP_BYTES = 192 * 1024 ** 2;
+
+/** The variable that tells the node agent to move the memory of the sandboxes it froze to its node's swap, as its gateway asks (./freeze.ts reclaim), where it is "true". */
 export const NODE_AGENT_RECLAIMS_VARIABLE = "ALASIO_NODE_AGENT_RECLAIMS";
 /**
  * Where k3s's containerd serves its API, under the node's /run, which the agent has at the same path
