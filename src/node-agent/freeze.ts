@@ -42,6 +42,9 @@
  * callers find by its records.
  *
  * Each freeze and thaw is counted (FREEZES), by what it did and whether its events came.
+ *
+ * What a reclaim moved of a sandbox to the swap is read back from the moment its thaw resumed it,
+ * in the background (./read-back.ts), until it is frozen again.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -55,6 +58,7 @@ import type { HostCommands } from "./host.ts";
 import { podCgroup } from "./memory.ts";
 import { PAUSED_TOPIC, RECLAIM_KEEP_BYTES, RESUMED_TOPIC } from "./names.ts";
 import { askReclaim, blockDevice, RECLAIM_CHUNK_BYTES, RECLAIM_CHUNK_MS, RECLAIM_SHORT_CHUNKS, RECLAIM_SHORT_PART, swapRefusal } from "./reclaim.ts";
+import { readBack } from "./read-back.ts";
 import type { ListedContainer, Runsc, RunscError } from "./runsc.ts";
 
 /** How long a freeze or thaw waits for the event of each task it paused or resumed. */
@@ -442,6 +446,30 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       }
     });
 
+  /** What stops the reading back of a pod thawed, by the pod: a freeze of it does. */
+  const reading = new Map<string, AbortController>();
+  /** Reads what the swap holds of a thawed pod back (./read-back.ts), as `reclaimed` says its cgroups, saying what came of it. */
+  const readingBack = (namespace: string, pod: string, { units: [slice, scope] }: Reclaimed): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      if (!reclaims || !slice || !scope) return;
+      const key = `${namespace}/${pod}`;
+      const cgroups = join(reclaims.nodeRoot, "sys", "fs", "cgroup");
+      const stopped = new AbortController();
+      reading.set(key, stopped);
+      const began = yield* Clock.currentTimeMillis;
+      yield* Effect.tryPromise({
+        try: () => readBack({ slice: join(cgroups, slice.path), scope: join(cgroups, scope.path), proc: join(reclaims.nodeRoot, "proc"), signal: stopped.signal }),
+        catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+      }).pipe(
+        Effect.flatMap((bytes) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.logInfo(`read ${bytes} bytes of ${key}, thawed, back from the swap in ${now - began} ms${stopped.signal.aborted ? ", stopped as it is frozen again" : ""}`))),
+        // Gone meanwhile, or one that cannot be read: what is left comes back as it is touched.
+        Effect.catch((reason) => Effect.logDebug(`what the swap holds of ${key}, thawed, was not all read back, and comes back as it is touched: ${reason}`)),
+        Effect.ensuring(Effect.sync(() => {
+          if (reading.get(key) === stopped) reading.delete(key);
+        })),
+      );
+    });
+
   /**
    * Thaws the pod `pod` of `namespace` whose record is `recorded`, under its lock: each container it froze resumed, then its
    * record removed, and the thaw logged with how long its resumes took. Each is resumed straight away, runsc asked of none
@@ -477,7 +505,8 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
           ),
         );
       const said = `thawed ${namespace}/${pod}, frozen ${Math.round((began - recorded.at) / 1000)} s: ${done.resumed.length} task(s) resumed in ${resumedAt - subscribed} ms ` +
-        `(${done.tookMs.join(" and ")} ms each)${recorded.reclaim ? `, reclaimed ${recorded.reclaim.movedBytes ?? 0} bytes to the swap, which come back as touched` : ""}`;
+        `(${done.tookMs.join(" and ")} ms each)${recorded.reclaim ? `, reclaimed ${recorded.reclaim.movedBytes ?? 0} bytes to the swap, read back from now on` : ""}`;
+      if (recorded.reclaim) yield* Effect.forkDetach(readingBack(namespace, pod, recorded.reclaim));
       // Its cgroups closed to swap again, after the thaw is through, its lock held still, where it was reclaimed.
       const reclaimClosed = recorded.reclaim ? closed(namespace, pod, recorded.reclaim) : null;
       if (recorded.reclaim) yield* Effect.annotateCurrentSpan({ "alasio.node_agent.thaw.reclaimed_bytes": recorded.reclaim.movedBytes ?? 0 });
@@ -540,6 +569,7 @@ export const makeFreezes = ({ runsc, tasks, dir, cluster, resumes = false, event
       const events = yield* tasks.events([PAUSED_TOPIC]);
       const ids = containers.map(({ id }) => id);
       const root = containers.find(({ annotations }) => annotations[CONTAINER_TYPE] === "sandbox")?.id;
+      reading.get(`${namespace}/${pod}`)?.abort();
       const at = yield* Clock.currentTimeMillis;
       // Recorded before any is paused, so none is ever paused by it with no record of it.
       yield* record(namespace, pod, { containers: ids, state: "freezing", at, ...(root === undefined ? {} : { root }) });
