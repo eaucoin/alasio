@@ -9,4 +9,4 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sudo apt-get install --yes fio >/dev/null && sudo bash bench/swap-wake/run.sh
+      - run: sudo apt-get update >/dev/null && sudo apt-get install --yes fio >/dev/null && sudo bash bench/swap-wake/run.sh
