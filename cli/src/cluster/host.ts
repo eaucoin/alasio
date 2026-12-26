@@ -21,7 +21,7 @@ import { spawn } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 
 import { KubeConfig, type V1ConfigMap, type V1Node, type V1Pod, type V1RuntimeClass } from "@kubernetes/client-node";
-import { Context, type Duration, Effect, FileSystem, Layer, type PlatformError, Schema } from "effect";
+import { Context, type Duration, Effect, FileSystem, Layer, type PlatformError, Schedule, Schema } from "effect";
 
 import type { Registries } from "../config.ts";
 import { keptReleases, releasesInUse, snapshotReleases } from "../kept-releases.ts";
@@ -127,6 +127,9 @@ export class Systemd extends Context.Service<Systemd, {
   );
 }
 
+/** How many times a release is asked for before its download has failed. */
+const DOWNLOAD_TRIES = 5;
+
 /** A download failed: what, and why. */
 export class DownloadFailed extends Schema.TaggedError<DownloadFailed>()("DownloadFailed", {
   url: Schema.String,
@@ -142,7 +145,10 @@ export class NodeReleases extends Context.Service<NodeReleases, {
   readonly pins: NodePins;
   readonly fetch: (url: string) => Effect.Effect<Uint8Array, DownloadFailed>;
 }>()("alasio/cluster/NodeReleases") {
-  /** This version's pins, downloaded over HTTPS with Node's fetch, which follows redirects. */
+  /**
+   * This version's pins, downloaded over HTTPS with Node's fetch, which follows redirects: asked again, DOWNLOAD_TRIES times
+   * in all, each wait twice the last, where the host could not be reached or answered that it cannot now (429, or a 5xx).
+   */
   static readonly layer: Layer.Layer<NodeReleases> = Layer.succeed(
     NodeReleases,
     NodeReleases.of({
@@ -151,11 +157,14 @@ export class NodeReleases extends Context.Service<NodeReleases, {
         Effect.tryPromise({
           try: async (signal) => {
             const response = await fetch(url, { signal });
-            if (!response.ok) throw new Error(`it answered ${response.status} ${response.statusText}`);
+            if (!response.ok) throw Object.assign(new Error(`it answered ${response.status} ${response.statusText}`), { final: response.status < 500 && response.status !== 429 });
             return new Uint8Array(await response.arrayBuffer());
           },
-          catch: (cause) => new DownloadFailed({ url, reason: cause instanceof Error ? cause.message : String(cause) }),
-        }),
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.retry({ times: DOWNLOAD_TRIES - 1, schedule: Schedule.exponential("1 second"), while: (cause) => !(cause as { readonly final?: boolean } | null)?.final }),
+          Effect.mapError((cause) => new DownloadFailed({ url, reason: cause instanceof Error ? cause.message : String(cause) })),
+        ),
     }),
   );
 }
