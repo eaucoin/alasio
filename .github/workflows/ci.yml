@@ -25,7 +25,7 @@ on:
       # For the release of the commit the run is on, which publishes these images rather than
       # build them again (release.yml), and deletes them once it has.
       keep-images:
-        description: "Whether the run's images are kept where it succeeds, for a release to publish"
+        description: "Whether the run's images are kept, for a release to publish, or for what failed to be run again"
         type: boolean
         default: false
 
@@ -255,11 +255,11 @@ jobs:
           sudo ufw status verbose
           sudo ufw show added | diff "$RUNNER_TEMP/ufw-rules" -
 
-  # Whatever came of the rest, the run's images are deleted (delete-images.yml), but those of one
-  # that succeeded and was asked to keep them.
+  # Whatever came of the rest, the run's images are deleted (delete-images.yml), but where it was
+  # asked to keep them: the release that publishes them deletes them, or whoever asked does.
   delete-images:
     needs: [unit, systemd, gateway-memory, package, images, e2e]
-    if: always() && !(inputs.keep-images && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled'))
+    if: always() && !inputs.keep-images
     uses: ./.github/workflows/delete-images.yml
     permissions:
       packages: write
