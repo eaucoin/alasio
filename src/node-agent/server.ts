@@ -215,6 +215,7 @@ import {
 } from "./agent.ts";
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
+import { type EarlyReadsError, makeEarlyReads } from "./early-reads.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
 import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, observeReclaims, openedUnits, SWEEP_MS as FREEZES_SWEEP_MS } from "./freeze.ts";
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
@@ -259,6 +260,7 @@ import {
   STORE_PROXY_PORT,
   NODE_AGENT_RUN_DIR,
   NODE_AGENT_RUN_DIR_VARIABLE,
+  earlyReadsDir,
   goferReadsFile,
   goferUrlsDir,
   storeSocket,
@@ -793,7 +795,7 @@ const CONDITIONS_TRIES = Schedule.min([Schedule.exponential("1 second"), Schedul
  * reached, the agent stopping on one that does not. What stops it is logged,
  * and its stop waits on its restores' reads, as the module says.
  */
-export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError.ServeError | CacheError | StoreProxyError | StoreUnconditional, Scope.Scope> = Effect.gen(function*() {
+export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError.ServeError | CacheError | EarlyReadsError | StoreProxyError | StoreUnconditional, Scope.Scope> = Effect.gen(function*() {
   const node = yield* Config.String("NODE_NAME");
   const token = yield* Config.Redacted(NODE_AGENT_TOKEN_VARIABLE);
   const budget = yield* Config.Int(SNAPSHOT_CACHE_BYTES_VARIABLE).pipe(Config.withDefault(DEFAULT_CACHE_BYTES));
@@ -824,7 +826,10 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const storeProxy = yield* makeStoreProxy({ store: { ...bucket, secretAccessKey: Redacted.value(secretAccessKey) }, host: podIP, port: STORE_PROXY_PORT, socket: storeSocket(runDir), tokensFile: storeTokensFile(runDir) });
   // Straight from the store, by URLs the agent presigns, the restores of a release that reads so, followed by their gofers' counts.
   const presign = makeStoreUrls({ store: { ...bucket, secretAccessKey: Redacted.value(secretAccessKey) } });
-  const goferReads = yield* makeGoferReads({ urlsDir: goferUrlsDir(runDir), presign, file: goferReadsFile(runDir) });
+  const store = makeS3Bucket({ ...bucket, secretAccessKey: Redacted.value(secretAccessKey) });
+  // What they read of their images but the pages, read ahead of them and served from the node.
+  const early = yield* makeEarlyReads({ bucket: store, presign, host: podIP, directory: earlyReadsDir(runDir) });
+  const goferReads = yield* makeGoferReads({ urlsDir: goferUrlsDir(runDir), presign, file: goferReadsFile(runDir), early });
   const runsc = makeRunsc({ releasesDir: GVISOR_RELEASES, containerdDir: CONTAINERD, root: RUNSC_ROOT, current });
   const host = makeHostCommands();
   const kube = yield* Effect.provide(Effect.service(KubeClient), KubeClient.layer);
@@ -837,7 +842,6 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   } else {
     yield* Deferred.succeed(admitted, undefined);
   }
-  const store = makeS3Bucket({ ...bucket, secretAccessKey: Redacted.value(secretAccessKey) });
   // Workspace storage's metadata engine, where the agent is given it, which it sets quotas on alone.
   const metaUrl = yield* Config.option(Config.Redacted(META_URL_VARIABLE));
   const juicefs = Option.match(metaUrl, { onNone: () => null, onSome: (url) => makeJuicefs({ metaUrl: Redacted.value(url) }) });

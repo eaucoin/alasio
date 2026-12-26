@@ -42,6 +42,8 @@ export const storeTokensFile = (runDir: string): string => `${runDir}/tokens.jso
 export const goferReadsFile = (runDir: string): string => `${runDir}/gofer-reads.json`;
 /** The directory a node agent keeps the URLs of each restore it follows the reads of in, a file of each's own, which its gofer reads them from (./gofer-reads.ts), on its node's tmpfs, in `runDir`. */
 export const goferUrlsDir = (runDir: string): string => `${runDir}/urls`;
+/** The directory a node agent holds the small files it reads ahead of its restores in (./early-reads.ts), on its node's tmpfs, in `runDir`. */
+export const earlyReadsDir = (runDir: string): string => `${runDir}/early`;
 /** The URL a restore's gofer names the store by through STORE_SOCKET, which it signs: no host's, as the socket alone is dialled. */
 export const STORE_SOCKET_ENDPOINT = "http://alasio-node-agent";
 

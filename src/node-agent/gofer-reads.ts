@@ -35,6 +35,10 @@
  * cannot be revoked: once its restore is followed no more, its file is removed and its URLs
  * signed no more, so that each lapses within URL_TTL_MS; its reads end before then as its load
  * does, at its end or as the agent fails it (runsc fail-load).
+ *
+ * The small files of its images it is given the agent reads ahead of it, where told what does
+ * (early, ./early-reads.ts): their URLs are of the agent's own, for as long as it is followed by
+ * the agent that began it, the files held on the node until it is resumed.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -42,6 +46,7 @@ import { dirname, join } from "node:path";
 
 import { Cause, Effect, Schedule, Schema, type Scope } from "effect";
 
+import type { EarlyFile, EarlyReads } from "./early-reads.ts";
 import { S3Error } from "./s3.ts";
 import { ASKED_WINDOW_MS, PREPARED_FOR_MS, QUIET_MS, RESUMED_CEILING_MS } from "./store-proxy.ts";
 
@@ -63,9 +68,10 @@ export interface GoferReads {
    * PREPARED_FOR_MS unless it is resumed before: the id of its reads, which expect and readsDone
    * take, as a later restore of the same workspace is another's, and the file of its URLs, signed
    * as the module says, which its gofer reads them from. One it followed before is followed no
-   * more. Fails where its URLs could not be signed or written, the restore not followed.
+   * more. Fails where its URLs could not be signed or written, the restore not followed. Those of
+   * `objects` in `small`, by the same paths, are read ahead of it, as the module says.
    */
-  readonly follow: (holder: string, servedFile: string, objects: Readonly<Record<string, string>>) => Effect.Effect<{ readonly reader: string; readonly urlsFile: string }, S3Error>;
+  readonly follow: (holder: string, servedFile: string, objects: Readonly<Record<string, string>>, small?: Readonly<Record<string, EarlyFile>>) => Effect.Effect<{ readonly reader: string; readonly urlsFile: string }, S3Error>;
   /** Whether the restore `holder` names is followed, its gofer reading the bucket by URLs. */
   readonly follows: (holder: string) => boolean;
   /** Follows the restore `holder` names no more, as it is done with. */
@@ -83,13 +89,14 @@ export interface GoferReads {
 /**
  * What makeGoferReads is given: the directory of its restores' files of URLs, on the node's tmpfs,
  * and what signs a URL of an object for so many seconds (./store-urls.ts); the file it keeps what
- * it follows in, if any; and, unless told, URL_TTL_MS, SIGN_RETRY_FIRST_MS, PREPARED_FOR_MS,
+ * it follows in, if any; what reads small files ahead of a restore, if any; and, unless told, URL_TTL_MS, SIGN_RETRY_FIRST_MS, PREPARED_FOR_MS,
  * QUIET_MS, ASKED_WINDOW_MS and RESUMED_CEILING_MS.
  */
 export interface GoferReadsOptions {
   readonly urlsDir: string;
   readonly presign: (key: string, expiresSeconds: number) => Effect.Effect<string, S3Error>;
   readonly file?: string;
+  readonly early?: EarlyReads;
   readonly urlTtlMs?: number;
   readonly signRetryFirstMs?: number;
   readonly preparedForMs?: number;
@@ -162,6 +169,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
   urlsDir,
   presign,
   file,
+  early,
   urlTtlMs = URL_TTL_MS,
   signRetryFirstMs = SIGN_RETRY_FIRST_MS,
   preparedForMs = PREPARED_FOR_MS,
@@ -171,6 +179,8 @@ export const makeGoferReads = Effect.fnUntraced(function*({
 }: GoferReadsOptions): Effect.fn.Return<GoferReads, never, Scope.Scope> {
   const followed = new Map<string, Followed>();
   const held = new Map<string, string>();
+  // The agent's own URLs of the files read ahead of each restore, by the id of its reads.
+  const ahead = new Map<string, Readonly<Record<string, string>>>();
   // What the agent's logger says, from plain calls.
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   const urlSeconds = Math.ceil(urlTtlMs / 1000);
@@ -182,7 +192,10 @@ export const makeGoferReads = Effect.fnUntraced(function*({
    * meanwhile has none written.
    */
   const sign = (reader: string, objects: Readonly<Record<string, string>>, wanted: () => boolean): Effect.Effect<void, S3Error> =>
-    Effect.forEach(Object.entries(objects), ([path, key]) => Effect.map(presign(key, urlSeconds), (url) => [path, url] as const)).pipe(
+    Effect.forEach(Object.entries(objects), ([path, key]) => {
+      const near = ahead.get(reader)?.[path];
+      return near === undefined ? Effect.map(presign(key, urlSeconds), (url) => [path, url] as const) : Effect.succeed([path, near] as const);
+    }).pipe(
       Effect.flatMap((urls) =>
         Effect.try({
           try: () => {
@@ -247,11 +260,17 @@ export const makeGoferReads = Effect.fnUntraced(function*({
     }
   };
 
+  /** Serves the reads `reader` nothing read ahead of them any more. */
+  const letGo = (reader: string): void => {
+    if (ahead.delete(reader)) early?.end(reader);
+  };
+
   /** Forgets the restore of the reads `reader`, `restore`, its URLs' file removed: they are signed no more. */
   const forget = (reader: string, restore: Followed): void => {
     followed.delete(reader);
     if (held.get(restore.holder) === reader) held.delete(restore.holder);
     removeUrls(reader);
+    letGo(reader);
     keep();
   };
 
@@ -330,9 +349,11 @@ export const makeGoferReads = Effect.fnUntraced(function*({
   );
 
   return {
-    follow: (holder, servedFile, objects) => {
+    follow: (holder, servedFile, objects, small = {}) => {
       const reader = `gofer-${randomBytes(10).toString("hex")}`;
-      return sign(reader, objects, () => true).pipe(
+      return (early === undefined ? Effect.void : Effect.map(early.begin(reader, small), (urls) => void ahead.set(reader, urls))).pipe(
+        Effect.andThen(sign(reader, objects, () => true)),
+        Effect.onError(() => Effect.sync(() => letGo(reader))),
         Effect.andThen(Effect.sync(() => {
           const before = held.get(holder);
           const restore = followed.get(before ?? "");
@@ -362,6 +383,7 @@ export const makeGoferReads = Effect.fnUntraced(function*({
       restore.until = Math.min(restore.ceiling, now + ms);
       restore.resumed = true;
       restore.grewAt = now;
+      early?.release(reader);
       keep();
     },
     expect: (reader, bytes) => {
