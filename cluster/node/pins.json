@@ -24,6 +24,7 @@
     "hooksOverSocketSince": "20261102.0-eaucoin.11",
     "savesSyncSince": "20261102.0-eaucoin.12",
     "copiesOnWriteSince": "20261102.0-eaucoin.13",
+    "holdsRestoreBulkSince": "20261102.0-eaucoin.16",
     "releases": [
       {
         "release": "20261102.0-eaucoin.15",

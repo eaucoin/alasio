@@ -13,7 +13,7 @@ import { type Cluster, KubeConfig, type User, type V1Node, type V1Pod, type V1Ru
 import { Duration, Effect, FileSystem, type PlatformError, Schedule, Schema } from "effect";
 
 import pins from "../../../cluster/node/pins.json" with { type: "json" };
-import { ATTACH_MOUNT, ATTACHED_FILES, CONTAINERD, copiesOnWrite, evictsAndReopensFiles, excludesFromRestoreValidation, gvisorDirectory, gvisorHandler, gvisorRuntimeClass, recordsWorkingSetAfterSave } from "../../../src/node-agent/names.ts";
+import { ATTACH_MOUNT, ATTACHED_FILES, CONTAINERD, copiesOnWrite, evictsAndReopensFiles, excludesFromRestoreValidation, gvisorDirectory, gvisorHandler, gvisorRuntimeClass, holdsRestoreBulk, recordsWorkingSetAfterSave } from "../../../src/node-agent/names.ts";
 import type { KubeApi } from "../kube/api.ts";
 import { SNAPSHOTTER, STARGZ_ROOT, STARGZ_SOCKET } from "./stargz.ts";
 
@@ -180,7 +180,9 @@ const GVISOR_POD_ANNOTATIONS = ["dev.gvisor.internal.restore.*", "dev.gvisor.int
  * `evictsAndReopensFilesSince` (cluster/node/pins.json's) evicts its gofer's cached files
  * before a checkpoint's pause and reopens a restore's in parallel, and one at or past
  * `excludesFromRestoreValidationSince` (pins.json's too) checks none of the files an attach
- * writes anew at every restore; and, where `copiesOnWriteSince` names a release (the
+ * writes anew at every restore; one at or past `holdsRestoreBulkSince` (pins.json's too) reads
+ * a restored sandbox's memory it does not touch first only slowly until it has run a while;
+ * and, where `copiesOnWriteSince` names a release (the
  * installation's target asks for copy-on-write saves, and pins.json names the first release
  * that takes them), one at or past it takes copy-on-write checkpoints. alasio writes them on
  * the machine (the host target), and puts them into each node's container (the cluster in
@@ -192,8 +194,9 @@ export function containerdFiles(
     systemd,
     evictsAndReopensFilesSince = pins.gvisor.evictsAndReopensFilesSince,
     excludesFromRestoreValidationSince = pins.gvisor.excludesFromRestoreValidationSince,
+    holdsRestoreBulkSince = pins.gvisor.holdsRestoreBulkSince,
     copiesOnWriteSince = "",
-  }: { readonly systemd: boolean; readonly evictsAndReopensFilesSince?: string; readonly excludesFromRestoreValidationSince?: string; readonly copiesOnWriteSince?: string },
+  }: { readonly systemd: boolean; readonly holdsRestoreBulkSince?: string; readonly evictsAndReopensFilesSince?: string; readonly excludesFromRestoreValidationSince?: string; readonly copiesOnWriteSince?: string },
 ): ReadonlyMap<string, string> {
   const optionsPath = (release: string) => `${CONTAINERD}/${gvisorHandler(release)}.toml`;
   const runtime = (release: string) => {
@@ -238,6 +241,14 @@ export function containerdFiles(
           "  # So are those it touches first after a live checkpoint, where it holds no set to save, so that a restore",
           "  # of a sandbox never restored before reads first what it touches first too.",
           `  working-set-after-save = "if-none"`,
+        ]
+      : []),
+    ...(holdsRestoreBulk(release, holdsRestoreBulkSince)
+      ? [
+          "  # A restore reads those at once, and the rest of the sandbox's memory one read at a time until it has run for",
+          "  # this long, its first answer behind it: read at full speed, the rest takes the processor's time the restore,",
+          "  # the resume and that answer wait on. A sandbox that waits for much of the rest ends the hold itself.",
+          `  restore-bulk-hold = "5s"`,
         ]
       : []),
     ...(evictsAndReopensFiles(release, evictsAndReopensFilesSince)

@@ -144,6 +144,14 @@ test("a release at or past the first that evicts and reopens files outside the p
   assert.equal(pins.gvisor.evictsAndReopensFilesSince, since);
 });
 
+test("a release at or past the first that holds back what a restored sandbox does not touch first has runsc do so, and one before it, which knows no such flag, does not", () => {
+  const since = "20261102.0-eaucoin.16";
+  const flags = (release: string) => runscFlags(containerdFiles([release], { systemd: false }).get(`${CONTAINERD}/runsc-${release.replaceAll(".", "-")}.toml`) ?? "");
+  for (const release of [since, "20261102.0-eaucoin.17", "20261109.0-eaucoin.1"]) assert.ok(flags(release).includes("--restore-bulk-hold=5s"), release);
+  for (const release of ["20261102.0-eaucoin.15", "20990101.0"]) assert.ok(!flags(release).some((flag) => flag.startsWith("--restore-bulk-hold")), release);
+  assert.equal(pins.gvisor.holdsRestoreBulkSince, since);
+});
+
 test("a release at or past the first that takes copy-on-write checkpoints takes them where the installation asks, and none else does", () => {
   const since = "20261102.0-eaucoin.13";
   const flags = (release: string, copiesOnWriteSince?: string) =>

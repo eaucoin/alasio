@@ -493,6 +493,15 @@ export const savesWithLoadWait = (release: string, since: string): boolean => re
  */
 export const evictsAndReopensFiles = (release: string, since: string): boolean => releaseAtOrPast(release, since);
 
+/**
+ * Whether gVisor's `release` holds back, as a sandbox comes back from its snapshot, the pages
+ * outside the set it touched first when it last did (runsc --restore-bulk-hold): one at or past
+ * `since`, the first release that does, as cluster/node/pins.json says it
+ * (gvisor.holdsRestoreBulkSince); none where `since` names none. One before it knows no such flag,
+ * and its runsc refuses it.
+ */
+export const holdsRestoreBulk = (release: string, since: string): boolean => releaseAtOrPast(release, since);
+
 /** The variable that gives the node agent the first gVisor release that bounds a save's wait for pages still loading (savesWithLoadWait). */
 export const SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE = "ALASIO_GVISOR_SAVES_WITH_LOAD_WAIT_SINCE";
 
