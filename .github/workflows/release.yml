@@ -122,9 +122,16 @@ jobs:
         shell: bash
         env:
           SOURCE: https://github.com/${{ github.repository }}
-          TESTED: ${{ inputs.ci-run && format('ghcr.io/eaucoin/alasio-ci/run-{0}-{1}', inputs.ci-run, steps.tested.outputs.attempts) }}
+          CI_RUN: ${{ inputs.ci-run }}
+          ATTEMPTS: ${{ steps.tested.outputs.attempts }}
         run: |
-          if [ -n "$TESTED" ]; then
+          if [ -n "$CI_RUN" ]; then
+            # Of the last attempt that built them: one that ran again only what failed built none.
+            for ((attempt = ATTEMPTS; attempt > 0; attempt--)); do
+              TESTED=$REGISTRY/alasio-ci/run-$CI_RUN-$attempt
+              skopeo inspect --raw "docker://$TESTED/alasio:e2e" >/dev/null 2>&1 && break
+            done
+            [ "$attempt" -gt 0 ] || { echo "::error::Run $CI_RUN kept no images"; exit 1; }
             for name in alasio alasio-agent alasio-lake alasio-grafana alasio-log alasio-collector alasio-webhook alasio-node; do
               skopeo copy --all --preserve-digests --retry-times 5 "docker://$TESTED/$name:e2e" "docker://$REGISTRY/$name:$VERSION"
               digest="sha256:$(skopeo inspect --raw "docker://$REGISTRY/$name:$VERSION" | sha256sum | cut -d' ' -f1)"
