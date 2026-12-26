@@ -4,6 +4,10 @@ name: release
 # GitHub's container registry, each attested, and its command line, pinned to them by
 # digest, to npm as the package `alasio`, with provenance.
 #
+# The images are those a ci run of the tag's commit built and tested, where it is named and kept
+# them (ci.yml keep-images): copied by digest, so what is published is what was tested, and
+# nothing is built again. Built here otherwise.
+#
 # The images must be public, as `npx alasio up` pulls them without a login. GitHub makes a
 # new package private, and its API cannot change a package's visibility, so the owner
 # makes each of the five public once, in its package settings, after the first release
@@ -14,8 +18,14 @@ name: release
 # not needed; without one, npm publishes with the token the NPM_TOKEN secret holds.
 on:
   workflow_dispatch:
+    inputs:
+      ci-run:
+        description: "The ci run of this commit whose images to publish (built anew if empty)"
+        type: string
+        default: ""
 
 permissions:
+  actions: read
   contents: write
   packages: write
   id-token: write
@@ -29,16 +39,31 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      attempts: ${{ steps.tested.outputs.attempts }}
     steps:
       # The images and the package take the tag's version, so a run from a branch stops first.
       - run: |
           [[ "$GITHUB_REF" == refs/tags/v* ]] ||
             { echo "::error::Run the release from a v* tag, not $GITHUB_REF"; exit 1; }
+      - id: tested
+        name: The ci run named is of this commit, and succeeded
+        if: inputs.ci-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci-run }}
+        run: |
+          said=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" --jq '[.path, .head_sha, .status, .conclusion] | join(" ")')
+          [ "$said" = ".github/workflows/ci.yml $GITHUB_SHA completed success" ] ||
+            { echo "::error::Run $CI_RUN is not a ci run of $GITHUB_SHA that succeeded: $said"; exit 1; }
+          attempts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" --jq .run_attempt)
+          echo "attempts=$attempts" >>"$GITHUB_OUTPUT"
       # bayma's image, which the agent image is built on, takes more disk than a runner
       # starts with free, and the images are built at once: each directory is removed at
       # once, in the background, while the job readies the release; the step before the
       # build waits for it.
       - name: Free disk space, in the background
+        if: ${{ !inputs.ci-run }}
         shell: bash
         run: |
           (
@@ -66,8 +91,16 @@ jobs:
           test "$(node -p 'require("./package.json").version')" = "$version"
           test "$(node -p 'require("./cli/package.json").version')" = "$version"
           echo "VERSION=$version" >>"$GITHUB_ENV"
+      # A release of the engine is published before all it is tested by has ended, as a prerelease.
+      - name: The gVisor release pinned is a full release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$(gh api "repos/eaucoin/gvisor/releases/tags/$(node -p 'require("./cluster/node/pins.json").gvisor.releases[0].release')" --jq .prerelease)
+          [ "$prerelease" = false ] || { echo "::error::The gVisor release pinned is a prerelease still"; exit 1; }
       - run: npm ci
       - name: Wait for the disk space
+        if: ${{ !inputs.ci-run }}
         run: |
           until [ -f "$RUNNER_TEMP/disk-freed" ]; do sleep 1; done
           cat "$RUNNER_TEMP/disk-freed.log"
@@ -85,11 +118,20 @@ jobs:
       # (tooling/node-image.ts), whole, as Docker runs it; then each one's digest, as buildx
       # pushed it, or as Docker has it.
       - id: images
-        name: Build and push the images, recording their digests
+        name: Publish the images, recording their digests
         shell: bash
         env:
           SOURCE: https://github.com/${{ github.repository }}
+          TESTED: ${{ inputs.ci-run && format('ghcr.io/eaucoin/alasio-ci/run-{0}-{1}', inputs.ci-run, steps.tested.outputs.attempts) }}
         run: |
+          if [ -n "$TESTED" ]; then
+            for name in alasio alasio-agent alasio-lake alasio-grafana alasio-log alasio-collector alasio-webhook alasio-node; do
+              skopeo copy --all --preserve-digests --retry-times 5 "docker://$TESTED/$name:e2e" "docker://$REGISTRY/$name:$VERSION"
+              digest="sha256:$(skopeo inspect --raw "docker://$REGISTRY/$name:$VERSION" | sha256sum | cut -d' ' -f1)"
+              echo "${name//-/_}=$digest" | tee --append "$GITHUB_OUTPUT"
+            done
+            exit 0
+          fi
           declare -A pids
           for image in "alasio:." "alasio-agent:sandbox/agent" "alasio-lake:neon/lake" "alasio-grafana:neon/grafana" "alasio-log:neon/log" "alasio-collector:neon/collector" "alasio-webhook:webhook" "alasio-node:cluster/node"; do
             name=${image%%:*}
@@ -217,3 +259,14 @@ jobs:
               --notes "Install and start it, on a Linux machine with Node 24 and sudo: \`npx alasio@$VERSION init\`"
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # The images it published are the release's now, and the ci run's copies are deleted.
+  delete-images:
+    needs: publish
+    if: inputs.ci-run
+    uses: ./.github/workflows/delete-images.yml
+    permissions:
+      packages: write
+    with:
+      run: ${{ inputs.ci-run }}
+      attempts: ${{ needs.publish.outputs.attempts }}
