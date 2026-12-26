@@ -2,9 +2,19 @@ name: delete-images
 
 # The calling run's images (images.yml), those of each of its attempts, pushed whole or not,
 # deleted: so a failed run is re-run whole, its images built anew, as a re-run of its failed jobs
-# alone would find them gone. Called by ci.yml and bench.yml, whatever came of their other jobs.
+# alone would find them gone. Called by ci.yml and bench.yml, whatever came of their other jobs;
+# and by release.yml, of the run whose images it published.
 on:
   workflow_call:
+    inputs:
+      run:
+        description: "The run whose images to delete (the calling run if empty)"
+        type: string
+        default: ""
+      attempts:
+        description: "How many attempts it had (the calling run's if empty)"
+        type: string
+        default: ""
 
 permissions:
   packages: write
@@ -18,15 +28,17 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      RUN: ${{ inputs.run || github.run_id }}
+      ATTEMPTS: ${{ inputs.attempts || github.run_attempt }}
     steps:
       - name: Delete the run's images
         shell: bash
         run: |
           failed=0
-          for attempt in $(seq "$GITHUB_RUN_ATTEMPT"); do
+          for attempt in $(seq "$ATTEMPTS"); do
             for name in alasio alasio-agent alasio-lake alasio-grafana alasio-log alasio-collector alasio-webhook alasio-node alasio-harness-stand-ins alasio-harness-stand-ins-previous; do
-              image="$REGISTRY/run-$GITHUB_RUN_ID-$attempt/$name"
-              package="alasio-ci/run-$GITHUB_RUN_ID-$attempt/$name"
+              image="$REGISTRY/run-$RUN-$attempt/$name"
+              package="alasio-ci/run-$RUN-$attempt/$name"
               if said=$(gh api --method DELETE "/users/eaucoin/packages/container/${package//\//%2F}" 2>&1); then
                 echo "deleted $image"
               elif [[ $said == *"HTTP 404"* ]]; then
