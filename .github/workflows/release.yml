@@ -96,7 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=$(gh api "repos/eaucoin/gvisor/releases/tags/$(node -p 'require("./cluster/node/pins.json").gvisor.releases[0].release')" --jq .prerelease)
+          prerelease=$(gh api "repos/eaucoin/gvisor/releases/tags/release-$(node -p 'require("./cluster/node/pins.json").gvisor.releases[0].release')" --jq .prerelease)
           [ "$prerelease" = false ] || { echo "::error::The gVisor release pinned is a prerelease still"; exit 1; }
       - run: npm ci
       - name: Wait for the disk space
