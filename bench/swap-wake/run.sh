@@ -11,25 +11,36 @@ printf '0 %s crypt aes-xts-plain64 %s 0 %s 0\n' $(( $(stat -c %s $file) / 512 ))
 mkswap /dev/mapper/wake-swap >/dev/null; swapon /dev/mapper/wake-swap
 echo N > /sys/module/zswap/parameters/enabled || true
 echo 3 > /proc/sys/vm/page-cluster
+echo y > /sys/kernel/mm/lru_gen/enabled
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+# A new generation for the cgroup $1: what is touched from here on is younger than all touched before.
+age() {
+  local id gen
+  id=$(awk -v at="/$1" '$1 == "memcg" && $3 == at { print $2 }' /sys/kernel/debug/lru_gen)
+  gen=$(awk -v at="/$1" '$1 == "memcg" { on = ($3 == at) } on && $1 ~ /^[0-9]+$/ { last = $1 } END { print last }' /sys/kernel/debug/lru_gen)
+  echo "+ $id 0 $gen 1 1" > /sys/kernel/debug/lru_gen
+}
 n=0
-for lru in y n; do
-echo $lru > /sys/kernel/mm/lru_gen/enabled || true
 for case in "1249 1 82" "1249 4 82" "3000 4 82"; do
-  for keep in 96 128 192 256; do
+for keep in 128 192 256; do
+for order in tick-between tick-after; do
     n=$((n+1)); cg=/sys/fs/cgroup/wake$n; mkdir -p $cg
     rm -f in out; mkfifo in out
-    # In its cgroup from its start, so that all it holds is charged there.
     ( echo $BASHPID > $cg/cgroup.procs; exec ./wake $case < in > out ) & pid=$!
     exec 3> in 4< out
     read -r ready <&4
-    for run in 1 2 3 4 5; do
-      # A turn that used all of it first, on its first and third run, then what every turn uses, then idleness.
+    for run in 1 2 3 4; do
+      # A turn that used all of it, then what every turn uses, a tick of the ageing between the two or after both; every
+      # other run, what every turn uses alone.
       if [ $run = 1 ] || [ $run = 3 ]; then echo "all 4" >&3; read -r _ <&4; fi
+      a0=$(date +%s%N)
+      [ $order = tick-after ] || age wake$n
+      a1=$(date +%s%N)
       echo touch >&3; read -r _ <&4
-      sleep 3
+      age wake$n
+      sleep 2
       in0=$(awk '/^pswpin/ {print $2}' /proc/vmstat)
       t0=$(date +%s%N)
-      # In chunks, as the node agent asks.
       for try in $(seq 1 200); do
         left=$(( $(cat $cg/memory.current) - keep * 1048576 ))
         [ $left -gt 1048576 ] || break
@@ -41,9 +52,9 @@ for case in "1249 1 82" "1249 4 82" "3000 4 82"; do
       in1=$(awk '/^pswpin/ {print $2}' /proc/vmstat)
       echo touch >&3; read -r took <&4
       in2=$(awk '/^pswpin/ {print $2}' /proc/vmstat)
-      echo "lru=$lru case=[$case] keep=$keep run=$run held=$(( $(cat $cg/memory.current) / 1048576 )) MiB swapped=$(( $(cat $cg/memory.swap.current) / 1048576 )) MiB park=$(( (t1-t0)/1000000 )) ms wake=$took ms back=$(( (in2-in1) / 256 )) MiB"
+      echo "order=$order case=[$case] keep=$keep run=$run held=$(( $(cat $cg/memory.current) / 1048576 )) MiB swapped=$(( $(cat $cg/memory.swap.current) / 1048576 )) MiB age=$(( (a1-a0)/1000000 )) ms park=$(( (t1-t0)/1000000 )) ms wake=$took ms back=$(( (in2-in1) / 256 )) MiB"
     done
     exec 3>&- 4<&-; wait $pid || true
-  done
+done
 done
 done
