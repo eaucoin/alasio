@@ -172,7 +172,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: NODE_AGENT_TOKEN_VARIABLE, valueFrom: { secretKeyRef: { name: NODE_AGENT_SECRET, key: "token" } } },
               // Its node's sandboxes frozen as their sessions idle, where the installation freezes them (sessions.freeze).
               ...(sessions.freeze ? [{ name: NODE_AGENT_FREEZES_VARIABLE, value: "true" }] : []),
-              // Where frozen sessions are reclaimed into zswap, over the swap alasio up sets up on its machine (cli/src/cluster/zswap.ts).
+              // Where frozen sessions' memory is moved to the swap alasio up sets up on its machine (cli/src/cluster/swap.ts).
               ...(sessions.reclaim ? [{ name: NODE_AGENT_RECLAIMS_VARIABLE, value: "true" }] : []),
               { name: SNAPSHOT_CACHE_BYTES_VARIABLE, value: String(sizeBytes(sessions.snapshots.nodeCache)) },
               { name: GVISOR_RELEASE_VARIABLE, value: currentGvisorRelease() },

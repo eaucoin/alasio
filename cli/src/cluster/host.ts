@@ -74,7 +74,7 @@ import {
   StopK3s,
 } from "./node.ts";
 import { Root, type RootError, type RootStep } from "./root.ts";
-import { ConfigureZswap, RemoveZswap, ZSWAP_SERVICE, zswapDigest } from "./zswap.ts";
+import { ConfigureSwap, RemoveSwap, SWAP_SERVICE, swapDigest } from "./swap.ts";
 
 /** How the cluster names itself in what alasio says. */
 const CLUSTER = "k3s on this machine";
@@ -261,26 +261,26 @@ export function planNode(pins: NodePins, { stamp, config, unit, kubeconfig, fire
 }
 
 /**
- * The steps that make alasio's swap for frozen sessions (./zswap.ts) as `reclaim` says, by what
+ * The steps that make alasio's swap for frozen sessions (./swap.ts) as `reclaim` says, by what
  * alasio installed of it (`stamp`), the digest of what it is made of now, and its service:
  * configured where reclaims are on and it is not there, or its service is not active; removed,
  * then configured again, where what it is made of changed, never restarted for a change (its
  * pages pulled back by the removal, room checked first); removed where reclaims are off. Pure,
  * for tests.
  */
-export function planZswap({ reclaim, stamp, digest, unit }: {
+export function planSwap({ reclaim, stamp, digest, unit }: {
   readonly reclaim: boolean;
   readonly stamp: NodeStamp | null;
   readonly digest: string;
   readonly unit: UnitState;
-}): readonly (typeof ConfigureZswap.Type | typeof RemoveZswap.Type)[] {
-  const installed = stamp?.zswap;
+}): readonly (typeof ConfigureSwap.Type | typeof RemoveSwap.Type)[] {
+  const installed = stamp?.swap;
   // Removed where its stamp says it is installed, or its service is there with no stamp, as one whose stamp went: what is on
   // the machine, not the stamp alone.
-  if (!reclaim) return installed || unit.loaded ? [RemoveZswap.make({ force: false })] : [];
-  if (!installed) return [ConfigureZswap.make({})];
-  if (installed.digest !== digest) return [RemoveZswap.make({ force: false }), ConfigureZswap.make({})];
-  return unit.active === "active" ? [] : [ConfigureZswap.make({})];
+  if (!reclaim) return installed || unit.loaded ? [RemoveSwap.make({ force: false })] : [];
+  if (!installed) return [ConfigureSwap.make({})];
+  if (installed.digest !== digest) return [RemoveSwap.make({ force: false }), ConfigureSwap.make({})];
+  return unit.active === "active" ? [] : [ConfigureSwap.make({})];
 }
 
 /** k3s's service, stargz-snapshotter's daemon's, which k3s's starts, and what alasio installed, when anything. */
@@ -323,10 +323,10 @@ export class HostCluster extends Context.Service<HostCluster, {
    */
   readonly remove: (options: { readonly storage: boolean }) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
   /**
-   * alasio's swap for frozen sessions made as `reclaim` says (planZswap), as root: run once alasio is applied, its node agents
+   * alasio's swap for frozen sessions made as `reclaim` says (planSwap), as root: run once alasio is applied, its node agents
    * rolled, so that none reclaims to a swap not there, and each has let go of the pods it opened before it goes.
    */
-  readonly zswap: (reclaim: boolean) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
+  readonly swap: (reclaim: boolean) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
   /** k3s's service and what alasio installed, refusing a k3s alasio did not install. */
   readonly status: Effect.Effect<HostClusterStatus, SystemdUnavailable | ForeignK3s | PlatformError.PlatformError>;
 }>()("alasio/cluster/HostCluster") {
@@ -529,17 +529,17 @@ const makeHostCluster = Effect.fnUntraced(function*({
         const forget = yield* onMachine(forgetInotifyStep);
         yield* root.run([
           ...(unit.loaded || stamp !== null
-            ? [RemoveNode.make({ ...(stamp?.firewall ? { firewall: { tool: stamp.firewall.tool, added: stamp.firewall.added } } : {}), ...(stamp?.zswap ? { zswap: true } : {}) })]
+            ? [RemoveNode.make({ ...(stamp?.firewall ? { firewall: { tool: stamp.firewall.tool, added: stamp.firewall.added } } : {}), ...(stamp?.swap ? { swap: true } : {}) })]
             : []),
           ...(storage && (yield* fs.exists(storagePath)) ? [RemoveStorage.make({ path: storagePath })] : []),
           ...(forget ? [forget] : []),
         ]);
       }),
 
-    zswap: (reclaim) =>
+    swap: (reclaim) =>
       Effect.gen(function*() {
         const { stamp } = yield* installed;
-        const steps = planZswap({ reclaim, stamp, digest: zswapDigest(), unit: yield* systemd.unit(ZSWAP_SERVICE) });
+        const steps = planSwap({ reclaim, stamp, digest: swapDigest(), unit: yield* systemd.unit(SWAP_SERVICE) });
         if (steps.length > 0) yield* root.run(steps);
       }),
 

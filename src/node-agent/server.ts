@@ -162,8 +162,8 @@
  *   not frozen is left; 502 where containerd failed. An agent that freezes none has nothing of its
  *   own frozen, so it answers 204, but where it resumes what an earlier agent froze (./freeze.ts
  *   makeFreezes resumes), which it thaws as asked.
- * - `POST /reclaim`, `{ namespace, pod }`: reclaims the sandbox it froze into zswap (./freeze.ts reclaim), answering what it
- *   came to, `{ outcome, requestedBytes, movedBytes, zswapBytes }` (200); 409 where it is not frozen by it, reclaimed
+ * - `POST /reclaim`, `{ namespace, pod }`: moves the memory of the sandbox it froze to its node's swap (./freeze.ts reclaim), answering what it
+ *   came to, `{ outcome, requestedBytes, movedBytes }` (200); 409 where it is not frozen by it, reclaimed
  *   already, or the node is not one to reclaim to, nothing opened, saying why; 501 where the agent freezes none.
  * - `GET /healthz`: 200 once it serves.
  *
@@ -461,7 +461,7 @@ export const CHANGE_BOUNDS = {
   abandon: ABANDON_SCANS * KILL_TIMEOUT_MS + LOOKUPS_MS,
   /** `DELETE /cache/...`: the node's cache's own files. */
   cache: LOOKUPS_MS,
-  /** `POST /reclaim`: a frozen sandbox's memory, 2 GiB at most as the swap holds no more, taken into zswap a chunk at a time. */
+  /** `POST /reclaim`: a frozen sandbox's memory, moved to its node's swap a chunk at a time. */
   reclaim: OPERATION_LIMIT_SECONDS * 1000,
 } as const;
 
@@ -879,7 +879,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // its API answers, not by its guard, which looks far oftener, by what it froze. Where it freezes none, it reads no Lease,
   // makes no client of containerd, and answers no freeze, as before freezes were.
   const freezing = yield* Config.Boolean(NODE_AGENT_FREEZES_VARIABLE).pipe(Config.withDefault(false));
-  // Where the frozen are reclaimed into zswap as its gateway asks; else none, and what an earlier agent opened closed as it starts.
+  // Where the memory of the frozen is moved to the node's swap as its gateway asks; else none, and what an earlier agent opened closed as it starts.
   const reclaiming = freezing && (yield* Config.Boolean(NODE_AGENT_RECLAIMS_VARIABLE).pipe(Config.withDefault(false)));
   const leases = (namespace: string) =>
     kube.list("coordination.k8s.io/v1", "Lease", namespace, BINDING_LABEL).pipe(
