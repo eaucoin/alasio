@@ -196,9 +196,18 @@ async function typescriptBuild() {
   const log = path.join(root, "watch.log");
   const tsc = path.join(root, "node_modules", ".bin", "tsc");
   const watcher = Bun.spawn([tsc, "--watch", "--preserveWatchOutput"], { cwd: root, stdin: "ignore", stdout: Bun.file(log), stderr: Bun.file(log) });
+  // What a changed file's times were seen to be while the compiler was waited for.
+  const times = [];
+  const target = path.join(root, "src", "module0.ts");
+  const look = () => {
+    const { mtimeNs, ctimeNs, size: bytes } = fs.statSync(target, { bigint: true });
+    const seen = `${mtimeNs} ${ctimeNs} ${bytes}`;
+    if (times.at(-1)?.seen !== seen) times.push({ at: Date.now(), seen });
+  };
   const built = async (count, limit) => {
     const deadline = Date.now() + limit;
     for (;;) {
+      look();
       const said = fs.readFileSync(log, "utf8");
       const ends = [...said.matchAll(/Found (\d+) errors?/gu)];
       if (ends.length >= count) return Number(ends.at(-1)[1]);
@@ -234,17 +243,19 @@ async function typescriptBuild() {
     async verified() {
       const kept = check(`the project has ${files(root)} files, not ${counted}`, files(root) === counted);
       // A file changed: the compiler that was watching notices, and says what is wrong; and again once it is put right.
-      const target = path.join(root, "src", "module0.ts");
       const before = fs.readFileSync(target, "utf8");
       fs.writeFileSync(target, before.replace("value0: number = 0", 'value0: number = "wrong"'));
       const wrong = await built(++builds, 60_000);
       fs.writeFileSync(target, before.replace("value0: number = 0", "value0: number = 4242"));
       const right = wrong === null ? null : await built(++builds, 60_000);
+      const early = fs.readFileSync(log, "utf8").length;
+      if (right !== 0) await pause(10_000);
+      const told = `${JSON.stringify(times.slice(-8))}; it said later: ${fs.readFileSync(log, "utf8").slice(early)}; and in all: ${fs.readFileSync(log, "utf8").slice(-1200)}`;
       const out = fs.readFileSync(path.join(root, "out", "module0.js"), "utf8");
       return {
         file: kept,
         children: check("the compiler is gone", watcher.exitCode === null),
-        running: check(`the watching compiler answered a change with ${wrong} errors and its repair with ${right}`, wrong === 1 && right === 0 && out.includes("4242")),
+        running: check(`the watching compiler answered a change with ${wrong} errors and its repair with ${right}; the file's times: ${told}`, wrong === 1 && right === 0 && out.includes("4242")),
       };
     },
   };
