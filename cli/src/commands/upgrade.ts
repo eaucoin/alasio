@@ -7,16 +7,14 @@ import { refuseBranchesOfOtherReleases } from "../branches.ts";
 import { untilHarnessesReleased } from "../bound-harnesses.ts";
 import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { letGoFirst } from "../folders.ts";
-import { checkInstallation, install, installationObjects, installConfig, newImages } from "../install.ts";
-import { kind, KubeApi } from "../kube/api.ts";
-import { INSTALLATION_SELECTOR, roomForInstallation } from "../kube/apply.ts";
+import { checkInstallation, install, installationObjects, installConfig, installedWorkloads, newImages, releaseOf } from "../install.ts";
+import { roomForInstallation } from "../kube/apply.ts";
 import { splitPolicies } from "../kube/policies.ts";
 import { describeRoomPlan, NoRoomForUpgrade } from "../kube/room.ts";
-import { RELEASE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
 import { describeTarget, kubeApi, resolveTarget } from "../target.ts";
 import { timeoutFlag, waitOptions } from "./common.ts";
-import { announce, ensureCluster, ensureSwap, refuseFirst } from "./up.ts";
+import { announce, ensureCluster, ensureSwap, refuseFirst, removeOldImages } from "./up.ts";
 
 const WORKLOADS = ["Deployment", "StatefulSet", "CronJob"] as const;
 
@@ -93,6 +91,8 @@ export const upgrade = Command.make("upgrade", {
     // of one a kubeconfig reaches, which ensureCluster leaves be, here, before the install applies anything.
     if (target._tag === "Kubeconfig") yield* Effect.provide(Effect.asVoid(refusals(config)), kubeApi(target));
     else yield* refuseFirst(target, Effect.asVoid(refusals(config)), "refuse");
+    // Before the new ones are pulled, as they may have left no room for them.
+    yield* removeOldImages(target, config);
     // A harness bound on the cluster is released before its pod stops, where the restart may stop it, unless told not to wait.
     yield* ensureCluster(target, {
       images: newImages(config),
@@ -102,9 +102,8 @@ export const upgrade = Command.make("upgrade", {
     const busyUntil = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
     yield* Effect.provide(
       Effect.gen(function*() {
-        const kube = yield* KubeApi;
-        const running = (yield* Effect.forEach(WORKLOADS, (name) => kube.list(kind(name), { labelSelector: INSTALLATION_SELECTOR }))).flat();
-        const version = running.find((object) => object.kind === "Deployment" && object.metadata?.name === RELEASE)?.metadata?.labels?.["app.kubernetes.io/version"] ?? null;
+        const running = yield* installedWorkloads;
+        const version = releaseOf(running);
         const desired = installationObjects(yield* installConfig(config));
         yield* Console.log(imageChanges({ version, images: imagesOf(running) }, imagesOf(desired)).join("\n"));
         yield* refuseBranchesOfOtherReleases(VERSION);
@@ -126,7 +125,8 @@ export const upgrade = Command.make("upgrade", {
         "it refuses before it changes anything, the room its workloads would ask as they roll among it, more than the nodes have " +
         "unrequested, printing then what each would ask and the room before and after it; where they are short of room without them, " +
         "it lets Grafana and the lake's readers go first, their dashboards and alerts away until the rest have rolled and they are put back, " +
-        "as its plan says; with --check it checks for that alone, " +
+        "as its plan says; on k3s on this machine, before it pulls any image, it deletes those only releases before the one it replaces ran, " +
+        "which makes room for its own, keeping those of the one it replaces and any image anything on the cluster runs or names; with --check it checks for that alone, " +
         "printing that plan, changing nothing; on this machine, of " +
         "a cluster it made that does not answer, it can check nothing, so refuses. Run as npx alasio@latest upgrade to upgrade " +
         "to the latest release.",

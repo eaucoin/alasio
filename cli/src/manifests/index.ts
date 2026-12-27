@@ -14,6 +14,7 @@ import { grafanaObjects } from "./grafana.ts";
 import { harnessPoolObjects } from "./harness-pools.ts";
 import { headroomObjects } from "./headroom.ts";
 import { imageHolderObjects } from "./image-holder.ts";
+import { withoutImageCopies } from "./image-volumes.ts";
 import { kedaObjects } from "./keda.ts";
 import { lakeObjects } from "./lake.ts";
 import { logObjects } from "./log.ts";
@@ -40,7 +41,7 @@ export { NAMESPACE } from "./common.ts";
  * carries forward from the installation it replaces (./alasio.ts carriedFrom).
  */
 export function manifests(config: InstallConfig, carried: Carried = NOTHING_CARRIED): readonly KubernetesObject[] {
-  return [
+  return withoutImageCopies(config, [
     ...priorityClassObjects(config),
     ...kedaObjects(config),
     ...vpaObjects(config),
@@ -60,5 +61,5 @@ export function manifests(config: InstallConfig, carried: Carried = NOTHING_CARR
     ...harnessPoolObjects(config, MAIN_ENVIRONMENT),
     ...networkPolicyObjects(config, MAIN_ENVIRONMENT, carried.apiServer),
     ...headroomObjects(config),
-  ];
+  ]);
 }

@@ -74,6 +74,7 @@ import {
   StartK3s,
   StopK3s,
 } from "./node.ts";
+import { RemoveImages } from "./old-images.ts";
 import { Root, type RootError, type RootStep } from "./root.ts";
 import { ConfigureSwap, RemoveSwap, SWAP_SERVICE, swapDigest } from "./swap.ts";
 
@@ -338,6 +339,11 @@ export class HostCluster extends Context.Service<HostCluster, {
    * rolled, so that none reclaims to a swap not there, and each has let go of the pods it opened before it goes.
    */
   readonly swap: (reclaim: boolean) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
+  /**
+   * Deletes, as root, the images of `repositories` this machine's k3s holds that nothing runs, but those whose digests `keep`
+   * has (./old-images.ts): run before an upgrade pulls its own.
+   */
+  readonly removeImages: (images: { readonly repositories: readonly string[]; readonly keep: readonly string[] }) => Effect.Effect<void, RootError>;
   /** k3s's service and what alasio installed, refusing a k3s alasio did not install. */
   readonly status: Effect.Effect<HostClusterStatus, SystemdUnavailable | ForeignK3s | PlatformError.PlatformError>;
 }>()("alasio/cluster/HostCluster") {
@@ -570,6 +576,8 @@ const makeHostCluster = Effect.fnUntraced(function*({
         const steps = planSwap({ reclaim, stamp, digest: swapDigest(), unit: yield* systemd.unit(SWAP_SERVICE) });
         if (steps.length > 0) yield* root.run(steps);
       }),
+
+    removeImages: (images) => Effect.asVoid(root.run([RemoveImages.make(images)])),
 
     status: Effect.map(Effect.all([installed, systemd.unit(STARGZ_SERVICE)]), ([{ unit, stamp }, snapshotter]) => ({ unit, snapshotter, installed: stamp })),
   });

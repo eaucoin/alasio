@@ -1799,6 +1799,51 @@ test("upgrade installs this version's k3s, its gVisor release beside the one bef
   assert.deepEqual(rootSteps(await runAlasio(["up"], { env, machine, releases: latest })), []);
 });
 
+test("an upgrade to another release deletes, before it pulls any, the images only releases before the one it replaces ran from k3s on this machine, keeping what it replaces runs and what anything on the cluster runs or names; one applied again deletes none, and one that cannot is upgraded all the same", async (t) => {
+  const { env, kube, machine } = await onHost(t);
+  const releases = fakeReleases({ k3s: "v1.99.0+k3s1", gvisor: ["20990101.0"], stargz: "v9.9.0" });
+  const digest = (of: string) => `sha256:${of.repeat(64)}`;
+  const holds = (id: string, of: string, repository = "ghcr.io/eaucoin/alasio") => ({ id, repoDigests: [`${repository}@${digest(of)}`] });
+  /** The installation as the release `version` made it, its alasio of the image of the digest `of`, its webhook intake of another. */
+  const madeBy = (version: string, of: string) => {
+    for (const [name, image] of [["alasio", `ghcr.io/eaucoin/alasio:${version}@${digest(of)}`], ["alasio-webhook", `ghcr.io/eaucoin/alasio-webhook:${version}`]] as const) {
+      const path = `/apis/apps/v1/namespaces/alasio/deployments/${name}`;
+      const deployment = structuredClone(kube.get(path)) as unknown as { metadata: { labels: Record<string, string> }; spec: { template: { spec: { containers: { image: string }[] } } } };
+      deployment.metadata.labels["app.kubernetes.io/version"] = version;
+      for (const container of deployment.spec.template.spec.containers) container.image = image;
+      kube.objects.set(path, deployment as never);
+    }
+  };
+  const upgrade = () => runAlasio(["upgrade"], { env, machine, releases });
+  machine.held.push(holds("older", "a"), holds("replaced", "b"), holds("running", "c"), holds("named", "d"), holds("older-lake", "e", "ghcr.io/eaucoin/alasio-lake"), holds("another's", "f", "docker.io/library/debian"));
+  machine.containersOf.push("running");
+  kube.put("cronjobs", { apiVersion: "batch/v1", kind: "CronJob", metadata: { name: "mine", namespace: "default" }, spec: { jobTemplate: { spec: { template: { spec: { containers: [{ name: "mine", image: `ghcr.io/eaucoin/alasio@${digest("d")}` }] } } } } } });
+  const all = machine.held.map(({ id }) => id);
+
+  // This release applied again tells none older than the one before it.
+  const again = await upgrade();
+  succeeded(again);
+  assert.deepEqual(rootSteps(again), []);
+  assert.deepEqual(machine.held.map(({ id }) => id), all);
+
+  madeBy("6.0.0", "b");
+  machine.undeletable.add("older");
+  const refused = await upgrade();
+  succeeded(refused);
+  assert.match(refused.progress.join("\n"), /ghcr\.io\/eaucoin\/alasio@sha256:a{64} was not deleted \(crictl exited with 1\): the images of earlier releases are left to the next upgrade/u);
+  assert.deepEqual(machine.held.map(({ id }) => id), all);
+
+  machine.undeletable.clear();
+  madeBy("6.0.0", "b");
+  const upgraded = await upgrade();
+  succeeded(upgraded);
+  assert.deepEqual(rootSteps(upgraded), [
+    "have k3s delete the images only releases of alasio before the one installed ran, none that anything on the cluster runs or names",
+    "have k3s pull 1 image its pods run next: ghcr.io/eaucoin/alasio-webhook:0.0.0-development",
+  ]);
+  assert.deepEqual(machine.held.map(({ id }) => id), ["replaced", "running", "named", "another's"]);
+});
+
 test("an upgrade keeps, as it removes the releases it no longer keeps, the one gvisor runs new pods with until it makes it anew, and one a pod made since it first looked runs, read again just before; a later one removes them once neither holds", async (t) => {
   const { env, kube, machine } = await onHost(t);
   const newer = fakeReleases({ k3s: "v1.100.0+k3s1", gvisor: ["21000101.0", "20990101.0"], stargz: "v10.0.0" });

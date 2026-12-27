@@ -12,17 +12,18 @@ import { Effect, Result, Schema } from "effect";
 
 import { type ApiServer, readApiServer } from "./api-server.ts";
 import { gvisorReleases as gvisorReleasesOf, NODE_PINS } from "./cluster/node.ts";
+import { digestsIn, repositoryOf } from "./cluster/old-images.ts";
 import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind } from "./config.ts";
 import { folderTemplateChanged, releaseFolders } from "./folders.ts";
 import { type BaselineDecision, decideCpuBaseline, recordedBaseline, sameBaseline, surveyCpu } from "./cpu-baseline.ts";
 import { clusterReleases } from "./kept-releases.ts";
-import { describeRef, hasStatus, kind, type KindName, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
+import { describeRef, hasStatus, kind, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
 import { type ApplyError, applyInstallation, installed, labelled, WORKLOADS } from "./kube/apply.ts";
 import { type AutoscalerMismatch, checkAutoscalers } from "./kube/autoscalers.ts";
 import { checkObjectStoreLayout, checkObjectStoreScale, type ObjectStoreScaleRefused } from "./kube/object-store-scale.ts";
 import type { NotReadyInTime, RolloutFailed, WaitOptions } from "./kube/rollout.ts";
 import type { CpuBaseline, Kept } from "./manifests/alasio.ts";
-import { labels, NAMESPACE } from "./manifests/common.ts";
+import { labels, NAMESPACE, RELEASE } from "./manifests/common.ts";
 import { mountServices as mountServicesOf } from "./manifests/sandbox-gateway.ts";
 import type { InstallConfig } from "./manifests/config.ts";
 import { type Carried, carriedFrom, manifests, NOTHING_CARRIED } from "./manifests/index.ts";
@@ -68,9 +69,29 @@ const imagesIn = (objects: readonly KubernetesObject[]): ReadonlySet<string> => 
  */
 export const newImages = (config: OperatorConfig): Effect.Effect<readonly string[], never, KubeApi> =>
   Effect.gen(function*() {
-    const running = imagesIn(yield* installed([...WORKLOADS, "CronJob"].map((name) => kind(name as KindName))));
+    const running = imagesIn(yield* installedWorkloads);
     return [...imagesIn(installationObjects(yield* installConfig(config)).filter((object) => object.kind !== "Job"))].filter((image) => !running.has(image)).sort();
   }).pipe(Effect.catch(() => Effect.succeed([])));
+
+/** The release of alasio the installation's `workloads` are of, as alasio's own says; null where it is not among them. */
+export const releaseOf = (workloads: readonly KubernetesObject[]): string | null =>
+  workloads.find((object) => object.kind === "Deployment" && object.metadata?.name === RELEASE)?.metadata?.labels?.["app.kubernetes.io/version"] ?? null;
+
+/** The workloads the cluster has of the installation, of every kind that names images and is kept. */
+export const installedWorkloads: Effect.Effect<KubernetesObject[], KubeApiError, KubeApi> = installed([...WORKLOADS, "CronJob" as const].map(kind));
+
+/**
+ * The repositories whose images an upgrade to the installation `config` describes deletes the old ones of, and the digests it
+ * keeps (./cluster/old-images.ts), of the workloads `before` it replaces: its own images, those it replaces, and those any
+ * workload or pod of the cluster names, whoever's.
+ */
+export const imagesToKeep = (config: OperatorConfig, before: readonly KubernetesObject[]): Effect.Effect<{ readonly repositories: readonly string[]; readonly keep: readonly string[] }, KubeApiError | OperatorConfigError, KubeApi> =>
+  Effect.gen(function*() {
+    const kube = yield* KubeApi;
+    const ours = [...installationObjects(yield* installConfig(config)), ...before];
+    const named = yield* Effect.forEach([...WORKLOADS, "CronJob", "Job", "Pod"] as const, (name) => kube.list(kind(name)));
+    return { repositories: [...new Set([...imagesIn(ours)].map(repositoryOf))].sort(), keep: digestsIn([ours, named]).sort() };
+  });
 
 /** alasio's namespace, applied as the installation's, so its Secrets can be written before the rest of it is. */
 export const applyNamespace: Effect.Effect<void, KubeApiError, KubeApi> = Effect.flatMap(KubeApi, (kube) => kube.apply(labelled(NAMESPACE_OBJECT))).pipe(

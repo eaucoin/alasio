@@ -889,6 +889,20 @@ if (inShard("upgrade")) {
       assert.equal(standbyBefore.runtimeClassName, gvisorRuntimeClass(current ?? ""));
     });
 
+    /** An image of a release before any the shard upgrades from, 10.0.20's webhook intake's, as an upgrade before this one would have left it. */
+    const LEFT_IMAGE = "ghcr.io/eaucoin/alasio-webhook@sha256:9c672368ffa466024a3a1c6fa9d0a6cc7601d9a9a6d33f507c74b5a9ec86bb26";
+    /** The images the machine's k3s holds, each by the names it holds it by. */
+    const imagesHeld = async () =>
+      (JSON.parse(await onNode("", "k3s crictl images --output json")) as { images: { repoDigests?: string[] }[] }).images.flatMap(({ repoDigests }) => repoDigests ?? []);
+    let imagesBefore: readonly string[] = [];
+    /** When the cut-over that upgraded the installation began. */
+    let cutOverBegan = 0;
+    test(`on ${PREVIOUS}: an image an earlier release left on the machine`, { timeout: 10 * 60_000 }, async () => {
+      await onNode("", `k3s crictl pull ${LEFT_IMAGE}`);
+      imagesBefore = await imagesHeld();
+      assert.ok(imagesBefore.includes(LEFT_IMAGE), imagesBefore.join("\n"));
+    });
+
     test(`the cut-over from ${PREVIOUS}, failing before its point of no return, once every step before it has run, changes nothing, and a run again starts over`, { timeout: 60 * 60_000 }, async () => {
       const applied = await alasioApplied();
       const [secrets, stack] = [await namespaceSecrets(), await stackSecrets()];
@@ -904,6 +918,7 @@ if (inShard("upgrade")) {
     });
 
     test(`the cut-over from ${PREVIOUS}, failing past its point of no return, before the upgrade, goes on with it when run again, its checks not run again`, { timeout: 60 * 60_000 }, async () => {
+      cutOverBegan = Date.now();
       const failed = await cutOver({ failAt: "past-the-point-of-no-return" });
       assert.notEqual(failed.code, 0, failed.stdout);
       assert.match(failed.stderr, /past the point of no return: a run again goes on from here\n[^]*FAILED: a failure injected past the point of no return, before the upgrade\n$/u);
@@ -954,6 +969,26 @@ if (inShard("upgrade")) {
       for (const pod of platform) assert.equal(pod.spec?.priorityClassName, "alasio-platform", pod.metadata?.name);
       const stale = (await kube.list<V1Pod>("Pod")).filter(({ spec }) => spec?.priorityClassName === "alasio-bound").map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`);
       assert.deepEqual(stale, []);
+    });
+
+    test(`the cut-over from ${PREVIOUS} deletes the image an earlier release left on the machine, and none ${PREVIOUS} or this release runs`, async () => {
+      const said = await inCutOverRecord("cat upgrade.log");
+      assert.ok(said.includes(`deleted ${LEFT_IMAGE}`), said);
+      const held = await imagesHeld();
+      assert.deepEqual(imagesBefore.filter((image) => !held.includes(image)), [LEFT_IMAGE]);
+    });
+
+    test(`no container of Neon's image holds a copy of what the image has at the volume it declares, but one ${PREVIOUS} made, ended, of a Job kept in its CronJob's history`, async (t) => {
+      const containers = "/var/lib/rancher/k3s/agent/containerd/io.containerd.grpc.v1.cri/containers";
+      const copies = (await onNode("", `find ${containers} -name postgres_install.tar.gz`)).split("\n").filter(Boolean);
+      for (const id of new Set(copies.map((path) => path.slice(containers.length + 1).split("/")[0] ?? ""))) {
+        const { status } = JSON.parse(await onNode("", `k3s crictl inspect --output json ${id}`)) as { status: { state: string; createdAt: string; labels: Record<string, string> } };
+        const pod = `${status.labels["io.kubernetes.pod.namespace"]}/${status.labels["io.kubernetes.pod.name"]}`;
+        const said = `${pod} ${status.labels["io.kubernetes.container.name"]}, made at ${status.createdAt}, ${status.state}`;
+        t.diagnostic(said);
+        const owners = (await kube.get<V1Pod>(ref("Pod", pod.split("/")[1] ?? "", NAMESPACE)))?.metadata?.ownerReferences ?? [];
+        assert.ok(status.state === "CONTAINER_EXITED" && Date.parse(status.createdAt) < cutOverBegan && owners.some(({ kind }) => kind === "Job"), said);
+      }
     });
 
     // The upgrade restarted the cluster for the gVisor releases this release pins, the release before's sandbox gateway running

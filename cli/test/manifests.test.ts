@@ -591,6 +591,30 @@ describe("neon", () => {
     assert.match(command, / --partial-backup-timeout 1h /u);
   });
 
+  test("gives no container of Neon's image, on main or a branch, a copy of what the image has at /data, the volume it declares: each mounts something there, an empty directory where it keeps nothing of its own", () => {
+    const NEON = "example.com/neon";
+    const file = { neon: { image: { repository: NEON } } };
+    const podOf = (object: KubernetesObject): V1PodSpec | undefined => {
+      const { spec } = object as V1Deployment & V1CronJob;
+      return spec?.template?.spec ?? spec?.jobTemplate?.spec?.template.spec;
+    };
+    const parts = (objects: readonly KubernetesObject[]) =>
+      objects.flatMap((object) => {
+        const pod = podOf(object);
+        return [...(pod?.initContainers ?? []), ...(pod?.containers ?? [])].filter(({ image }) => image?.startsWith(`${NEON}:`)).map((part) => {
+          const mounts = (part.volumeMounts ?? []).filter(({ mountPath }) => mountPath === "/data");
+          assert.equal(mounts.length, 1, `${object.metadata?.name} ${part.name}`);
+          const volume = pod?.volumes?.find(({ name }) => name === mounts[0]?.name);
+          const claimed = (object as V1StatefulSet).spec?.volumeClaimTemplates?.some(({ metadata }) => metadata?.name === mounts[0]?.name) ?? false;
+          assert.ok(claimed !== (volume?.emptyDir !== undefined), `${object.metadata?.name} ${part.name}`);
+          return `${object.metadata?.name} ${part.name}${claimed ? ", its own" : ""}`;
+        });
+      });
+    const main = parts(install(file));
+    for (const part of ["alasio-neon-pageserver pageserver", "alasio-neon-pageserver config", "alasio-neon-safekeeper safekeeper, its own", "alasio-neon-safekeeper wait-for-object-store", "alasio-neon-proxy proxy", "alasio-neon-storage-broker storage-broker", "alasio-neon-storage-controller storage-controller", "alasio-neon-compute wait-for-neon-control", "alasio-neon-backup upload", "alasio-seaweedfs lifecycle", "alasio-juicefs-dump upload"]) assert.ok(main.includes(part), `${part}, of ${main.join("; ")}`);
+    assert.ok(parts(branchObjects(configOf(file), "try", BASELINE)).includes("alasio-neon-compute wait-for-neon-control"));
+  });
+
   test("registers every safekeeper with neon-control by its stable name", () => {
     const env = container(one<V1Deployment>(install(), "Deployment", "alasio-neon-control")).env;
     assert.deepEqual(env?.find(({ name }) => name === "NEON_SAFEKEEPER_HOSTS"), {
