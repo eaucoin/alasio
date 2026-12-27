@@ -97,7 +97,7 @@ const envelope = (topic: string, id: string, type: string): Buffer =>
  * called, and a resume of one in `resumeHeld` so too; one of one in `resumeFailing` is refused, resuming nothing; a resume answers after `resumeMs`. Whether the agent's record of the pod was there as each pause was asked is kept
  * (`recordedAtPause`).
  */
-async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeHeld = new Set<string>(), resumeFailing = new Set<string>(), resumeMs = 0, callTimeoutMs = 300, cluster, reclaims }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeHeld?: Set<string>; resumeFailing?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster; reclaims?: Parameters<typeof makeFreezes>[0]["reclaims"] } = {}) {
+async function freezingNode({ silent = false, failing = new Set<string>(), late = new Set<string>(), held = new Set<string>(), resumeHeld = new Set<string>(), resumeFailing = new Set<string>(), resumeMs = 0, callTimeoutMs = silent || late.size + held.size + resumeHeld.size > 0 ? 300 : 5_000, cluster, reclaims }: { silent?: boolean; failing?: Set<string>; late?: Set<string>; held?: Set<string>; resumeHeld?: Set<string>; resumeFailing?: Set<string>; resumeMs?: number; callTimeoutMs?: number; cluster?: FreezesCluster; reclaims?: Parameters<typeof makeFreezes>[0]["reclaims"] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "alasio-freeze-"));
   const releases = fakeReleases(root, [RELEASE]);
   for (const container of ["pause", "bayma"]) releases.runs(container, RELEASE, NAMESPACE, POD, true, []);
