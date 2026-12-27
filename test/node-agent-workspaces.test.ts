@@ -608,6 +608,29 @@ test("a workspace records the snapshot it was released into beside its files, wi
   }
 });
 
+test("a record of a release that a release before 10.0.26 left, of no manifest, is read with the bucket's of the workspace's current snapshot, where it is the one recorded or one compacted from it; as none where it is another; and refused, to ask again, while the bucket does not answer", async () => {
+  const at = workspacesNode();
+  try {
+    const ref = { environment: "main", workspace: "fs-released" };
+    const recorded = { snapshot: FIRST, release: RELEASE, memoryLimit: "4Gi" };
+    writeFileSync(join(at.files("fs-released"), "..", "released.json"), JSON.stringify(recorded));
+    const released = () => Effect.runPromise(at.workspaces.released(ref));
+    assert.equal(await released(), null);
+    at.bucket.current.set("fs-released", manifestOf(FIRST, "a"));
+    assert.deepEqual(await released(), { ...recorded, manifest: manifestOf(FIRST, "a") });
+    at.bucket.current.set("fs-released", manifestOf(SECOND, "b", FIRST));
+    assert.deepEqual(await released(), { ...recorded, manifest: manifestOf(SECOND, "b", FIRST) });
+    for (const other of [manifestOf(SECOND, "b"), { ...manifestOf(FIRST, "a"), release: "20260921.0-eaucoin.7" }]) {
+      at.bucket.current.set("fs-released", other);
+      assert.equal(await released(), null);
+    }
+    at.bucket.fails = true;
+    assert.equal(await refusal(at.workspaces.released(ref)), 503);
+  } finally {
+    at.done();
+  }
+});
+
 test("a workspace's record of its release is read with the compaction its node's agent recorded of that snapshot, whose manifest it restores; one of another snapshot, as a compaction of one it was released into before written late is, of another release or workspace, or no record of one, is read with none", async () => {
   const at = workspacesNode();
   try {

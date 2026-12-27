@@ -45,7 +45,7 @@ import type {
 } from "@kubernetes/client-node";
 
 import { imageReference } from "../images.ts";
-import { componentName, helperResources, imagePullSecrets, labels, NAMESPACE, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
+import { componentName, helperResources, imagePullSecrets, labels, NAMESPACE, restrictedContainer, restrictedPod, selectorLabels, unversioned } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { rule, sizedController } from "./controllers.ts";
 import { priority } from "./priorities.ts";
@@ -268,7 +268,7 @@ function certgen(config: InstallConfig): KubernetesObject[] {
       backoffLimit: 3,
       activeDeadlineSeconds: 300,
       template: {
-        metadata: { labels: labels("vpa-certgen") },
+        metadata: { labels: unversioned(labels("vpa-certgen")) },
         spec: {
           serviceAccountName: CERTGEN,
           restartPolicy: "Never",

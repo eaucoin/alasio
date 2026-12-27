@@ -260,7 +260,7 @@ test("up runs what it is given once before it makes the first node that runs ane
   const { fake, kubeconfig, run } = await rig(t);
   /** The changes the fake had been asked for as each run of it began. */
   const ranAfter: number[] = [];
-  const beforeRestart = Effect.sync(() => void ranAfter.push(fake.changes().length));
+  const beforeRestart = () => Effect.sync(() => void ranAfter.push(fake.changes().length));
   const nodes = { agents: 1, gvisor: ["20990101.0"] };
   await run((cluster) => cluster.up(kubeconfig, { beforeRestart }), nodes);
   await run((cluster) => cluster.down);
@@ -271,7 +271,7 @@ test("up runs what it is given once before it makes the first node that runs ane
   assert.deepEqual(ranAfter, [changes]);
   assert.ok(fake.changes().slice(changes).includes("POST /containers/dev-agent-0/stop"));
   const before = fake.changes().length;
-  assert.equal(await run((cluster) => Effect.flip(cluster.up(kubeconfig, { beforeRestart: Effect.fail("still bound") })), { agents: 1, gvisor: ["21010101.0"] }), "still bound");
+  assert.equal(await run((cluster) => Effect.flip(cluster.up(kubeconfig, { beforeRestart: () => Effect.fail("still bound") })), { agents: 1, gvisor: ["21010101.0"] }), "still bound");
   assert.deepEqual(fake.changes().slice(before), []);
 });
 

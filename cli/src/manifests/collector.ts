@@ -44,7 +44,7 @@ import type {
 
 import { COMPUTE_CTL_PORT } from "../../../neon/control/branches.ts";
 import { imageReference } from "../images.ts";
-import { COLLECTOR_PORT, collectorRuns, componentName, given, goJson, lakeRuns, MOVABLE, NAMESPACE, ONE, replicasOf, restrictedContainer, scaled, selectorLabels, sha256, stackLabels, stackPodSpec } from "./common.ts";
+import { COLLECTOR_PORT, collectorRuns, componentName, given, goJson, lakeRuns, MOVABLE, NAMESPACE, ONE, readyOnce, replicasOf, restrictedContainer, scaled, selectorLabels, sha256, stackLabels, stackPodSpec, unversioned } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { LOG_BROKERS, LOG_METRICS_PORT, LOG_RECORD_BYTES, logPrincipalSecret, TELEMETRY_TOPICS } from "./log.ts";
 import { replicaBudget, spread } from "./disruption.ts";
@@ -287,7 +287,7 @@ function collectorContainer(config: InstallConfig, name: string, { env, resource
     args: ["--config=/etc/otelcol/config.yaml"],
     ...given("env", env),
     ports: [...ports, { name: "health", containerPort: 13133 }],
-    readinessProbe: { httpGet: { path: "/", port: "health" }, periodSeconds: 5 },
+    ...readyOnce({ httpGet: { path: "/", port: "health" } }, 5),
     securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
     ...(resources ? { resources } : {}),
     volumeMounts: [
@@ -333,7 +333,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(GATEWAY_COMPONENT) },
       template: {
-        metadata: { labels: { ...stackLabels(GATEWAY_COMPONENT), ...MOVABLE }, annotations: { "checksum/config": sha256(goJson(configuration)) } },
+        metadata: { labels: unversioned({ ...stackLabels(GATEWAY_COMPONENT), ...MOVABLE }), annotations: { "checksum/config": sha256(goJson(configuration)) } },
         spec: {
           serviceAccountName: COLLECTOR,
           automountServiceAccountToken: false,
@@ -377,7 +377,7 @@ function scraperObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(SCRAPER_COMPONENT) },
       template: {
-        metadata: { labels: { ...stackLabels(SCRAPER_COMPONENT), ...MOVABLE }, annotations: { "checksum/config": sha256(goJson(configuration)) } },
+        metadata: { labels: unversioned({ ...stackLabels(SCRAPER_COMPONENT), ...MOVABLE }), annotations: { "checksum/config": sha256(goJson(configuration)) } },
         spec: {
           serviceAccountName: SCRAPER,
           ...priority("floor"),

@@ -71,8 +71,23 @@ export async function startTelemetry(env: NodeJS.ProcessEnv = process.env): Prom
   sdk.start();
 }
 
-/** Flushes and stops the SDK, if it was started. */
+/**
+ * How long a program that stops waits for what telemetry it still holds to be taken: long past what a collector that
+ * answers takes, and no longer, as one that does not, being rolled itself as an upgrade rolls everything, would hold the
+ * program's stop for its export's every retry, up to a minute, and with it whatever waits for the program to be replaced.
+ */
+export const FLUSH_WITHIN_MS = 2_000;
+
+/** `flush`, waited for `withinMs` at most, its failure no one's. */
+export async function boundedFlush(flush: Promise<unknown>, withinMs = FLUSH_WITHIN_MS): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([flush.catch(() => undefined), new Promise((resolve) => void (timer = setTimeout(resolve, withinMs)))]);
+  clearTimeout(timer);
+}
+
+/** Flushes and stops the SDK, if it was started, within FLUSH_WITHIN_MS. */
 export async function stopTelemetry(): Promise<void> {
-  await sdk?.shutdown();
+  const stopping = sdk;
   sdk = null;
+  if (stopping) await boundedFlush(stopping.shutdown());
 }

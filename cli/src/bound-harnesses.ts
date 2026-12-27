@@ -4,8 +4,8 @@
  * binding's Lease names its holder, whose conversation's turn runs in it, and what it holds of
  * the conversation lives in it, until its release. A pod stopped while it is bound is lost
  * with what it held, and its turn is run again on another (src/harness/host-events.ts), so an
- * upgrade that would stop the cluster's pods, restarting k3s or making its nodes anew, waits
- * for them to be released first, unless told to go on now.
+ * upgrade that may stop the cluster's pods, installing another release of k3s or making its nodes
+ * anew, has the idle ones released and waits for the rest first, unless told to go on now.
  *
  * `alasio status` says each environment's bound harnesses as the sandbox gateway lists them to
  * that environment's caller (src/gateway/harnesses.ts), each host asked as it lists them.
@@ -14,6 +14,8 @@ import { Clock, Duration, Effect, Schema } from "effect";
 
 import type { BindingLease } from "../../src/binder/bindings.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../../src/binder/names.ts";
+import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
+import { harnessKey } from "../../src/gateway/names.ts";
 import { CLAUDE_HARNESS, CODEX_HARNESS, harnessDisplayName } from "../../src/harness/names.ts";
 import { ago } from "./folders.ts";
 import { callAs, GatewayUnreached } from "./gateway-calls.ts";
@@ -35,6 +37,9 @@ const ListedHarness = Schema.Struct({
 });
 export type ListedHarness = typeof ListedHarness.Type;
 const Listed = Schema.fromJsonString(Schema.Struct({ harnesses: Schema.Array(ListedHarness) }));
+
+/** How long the gateway is given to release the idle harnesses, as an upgrade asks it to. */
+const RELEASE_IDLE_WITHIN = "1 minute";
 
 /** An environment's bound harnesses, as the gateway lists them; or why they could not be read. */
 export type HarnessListing = { readonly listed: readonly ListedHarness[] } | { readonly unread: string };
@@ -99,7 +104,19 @@ export class HarnessesBound extends Schema.TaggedError<HarnessesBound>()("Harnes
   }
 }
 
-/** Waits for no harness to be bound on the cluster, looking every `poll`, and saying once what it waits for: for `timeout` at most. */
+/**
+ * Has the sandbox gateway release main's harnesses that are idle, whose conversations are quiet but
+ * not for harness.pools.releaseAfter yet, as it does once they have been. One it does not release,
+ * as a message came to it meanwhile, is waited for as those running are.
+ */
+const releaseIdle: Effect.Effect<void, never, KubeApi> = Effect.gen(function*() {
+  const listing = yield* harnessesOf(MAIN_ENVIRONMENT_NAME);
+  if ("unread" in listing) return;
+  const idle = listing.listed.filter(({ host }) => "running" in host && !host.running && !host.background);
+  yield* Effect.forEach(idle, ({ conversation }) => callAs(MAIN_ENVIRONMENT_NAME, harnessKey(conversation), "POST", "/release"), { concurrency: 4, discard: true });
+}).pipe(Effect.timeout(RELEASE_IDLE_WITHIN), Effect.ignore);
+
+/** Waits for no harness to be bound on the cluster, those idle released at once (releaseIdle), looking every `poll`, and saying once what it waits for: for `timeout` at most. */
 export const untilHarnessesReleased = ({ timeout, poll }: WaitOptions): Effect.Effect<void, HarnessesBound | KubeApiError, KubeApi> =>
   Effect.gen(function*() {
     const limit = Duration.fromInputUnsafe(timeout);
@@ -112,6 +129,7 @@ export const untilHarnessesReleased = ({ timeout, poll }: WaitOptions): Effect.E
       if (!said) {
         yield* Effect.logInfo(`waiting for ${bound.length} conversation harness${bound.length === 1 ? "" : "es"} to be released before the cluster restarts: ${bound.join(", ")}`);
         said = true;
+        yield* releaseIdle;
       }
       yield* Effect.sleep(poll);
     }

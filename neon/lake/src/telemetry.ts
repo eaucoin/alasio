@@ -11,13 +11,19 @@ import { defaultResource, detectResources, envDetector, resourceFromAttributes }
 import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 
+/**
+ * How long a process that ends waits for the collector to take what it still holds: one that does not answer, as it is
+ * itself rolled while an upgrade rolls the lake, would hold the process's end for the export's every retry otherwise.
+ */
+const FLUSH_WITHIN_MS = 5_000;
+
 /** Where the lake's events go as telemetry, once started. */
 export interface LakeTelemetry {
   /** Exports an event, its message the body and its fields the attributes. */
   emit(message: string, fields: Record<string, unknown>): void;
   /** Records the gauge `name` at `value`, of `attributes`, exported as the process ends. */
   gauge(name: string, value: number, attributes: Record<string, string>): void;
-  /** Exports what is still held, and stops. */
+  /** Exports what is still held, for FLUSH_WITHIN_MS at most, and stops. */
   shutdown(): Promise<void>;
 }
 
@@ -46,7 +52,9 @@ export function startTelemetry(): LakeTelemetry | null {
       meters.getMeter("alasio-lake").createGauge(name).record(value, attributes);
     },
     shutdown: async () => {
-      await Promise.all([provider.shutdown(), meters?.shutdown()]);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.allSettled([provider.shutdown(), meters?.shutdown()]), new Promise((resolve) => void (timer = setTimeout(resolve, FLUSH_WITHIN_MS)))]);
+      clearTimeout(timer);
     },
   };
 }

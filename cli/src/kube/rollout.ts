@@ -35,6 +35,7 @@ import { MOVABLE_LABEL } from "../../../src/gateway/names.ts";
 import { takes } from "../../../src/kube/schedulable.ts";
 import { daemonPodNode } from "../../../src/kube/daemon-pods.ts";
 import { cpuMillis, cpuText, memoryBytes, memoryText } from "../capacity.ts";
+import { STOPPED_WITHIN_ANNOTATION } from "../manifests/common.ts";
 import { priorityClassName } from "../manifests/priorities.ts";
 import { describeRef, kind, KubeApi, type KubeApiError, type ObjectRef } from "./api.ts";
 
@@ -362,6 +363,23 @@ const lastLogged = (pod: V1Pod): Effect.Effect<string, never, KubeApi> =>
     ));
 
 /**
+ * Lets go of those of `stopping`, pods being deleted, that have been for `withinSeconds` or longer, as their workload asks
+ * (STOPPED_WITHIN_ANNOTATION): each deleted outright, so its successor is made at once, while the kubelet ends what is
+ * left of it with its grace, which it cuts no shorter once it has begun to stop its containers.
+ */
+const letGoHeldOn = (stopping: readonly V1Pod[], withinSeconds: number): Effect.Effect<void, KubeApiError, KubeApi> =>
+  Effect.gen(function*() {
+    const kube = yield* KubeApi;
+    const now = yield* Clock.currentTimeMillis;
+    for (const { metadata } of stopping) {
+      const forSeconds = (now - new Date(metadata?.deletionTimestamp ?? 0).getTime()) / 1000 + (metadata?.deletionGracePeriodSeconds ?? 0);
+      if (forSeconds < withinSeconds) continue;
+      yield* Effect.logInfo(`letting pod ${metadata?.name} go, stopping for ${withinSeconds}s, longer than its server takes to end`);
+      yield* kube.remove({ ...POD, namespace: metadata?.namespace, name: metadata?.name ?? "" }, { graceSeconds: 0 });
+    }
+  });
+
+/**
  * Where `object`, a workload, is (readinessOf), a DaemonSet ready apart from the nodes that are not
  * Ready (readyApartFromNotReady); and, while it waits, which of its pods stop, each as it may until
  * its grace ends, and what it last logged.
@@ -377,6 +395,7 @@ const workloadReadiness = (object: KubernetesObject & { spec?: { selector?: { ma
     const pods = yield* kube.list<V1Pod>(POD, { namespace: object.metadata?.namespace, labelSelector: podSelectorOf(matchLabels) });
     const stopping = pods.filter(({ metadata }) => metadata?.deletionTimestamp !== undefined);
     if (stopping.length === 0) return state;
+    yield* letGoHeldOn(stopping, Number(object.metadata?.annotations?.[STOPPED_WITHIN_ANNOTATION] ?? Infinity));
     const said = yield* Effect.forEach(stopping, (pod) =>
       Effect.map(lastLogged(pod), (line) => {
         const until = new Date(pod.metadata?.deletionTimestamp ?? 0).toISOString();
@@ -682,7 +701,14 @@ export const awaitRolled = (ref: ObjectRef, options: WaitOptions): Effect.Effect
         if (!set) return waiting("not found");
         if ((set.status?.observedGeneration ?? 0) < (set.metadata?.generation ?? 0)) return waiting("not yet rolled out");
         const { ready, unrolled } = yield* rolloutOf(set);
-        if (unrolled.length > 0) return waiting(`not rolled on ${unrolled.map(({ node }) => node).join(", ")}`);
+        if (unrolled.length > 0) {
+          const nodes = yield* Effect.forEach(unrolled, ({ node, pods }) =>
+            Effect.map(Effect.forEach(pods.filter(({ metadata }) => metadata?.deletionTimestamp !== undefined), lastLogged), (lines) => {
+              const said = lines.filter((line) => line !== "");
+              return said.length === 0 ? node : `${node}, where its pod before stops, last saying: ${said.join("; ")}`;
+            }));
+          return waiting(`not rolled on ${nodes.join(", ")}`);
+        }
         return ready === 0 && (set.status?.desiredNumberScheduled ?? 0) > 0 ? waiting("no node it runs a pod on is Ready") : READY;
       }),
     (of) =>

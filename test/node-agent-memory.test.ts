@@ -40,13 +40,13 @@ function memoryNode() {
   writeFileSync(ownProc, "0::/kubepods.slice/agent.scope\n");
   mkdirSync(join(nodeRoot, "proc"), { recursive: true });
   writeFileSync(join(nodeRoot, "proc", "meminfo"), `MemTotal:       ${16 * 1024 * 1024} kB\nMemFree:         1000 kB\nMemAvailable:    ${9 * 1024 * 1024} kB\n`);
-  /** A pod's cgroup, as kubelet makes it under systemd's driver, of `bytes`, `anon` of them anonymous, `shmem` of the rest its MemoryFile's, and zswap's where given. */
-  const cgroupOf = (uid: string, bytes: number, anon: number, shmem: number, zswap?: number) => {
+  /** A pod's cgroup, as kubelet makes it under systemd's driver, of `bytes`, `anon` of them anonymous, `shmem` of the rest its MemoryFile's, and what the swap holds of it where given. */
+  const cgroupOf = (uid: string, bytes: number, anon: number, shmem: number, swap?: number) => {
     const dir = join(ownCgroups, "kubepods.slice", "kubepods-burstable.slice", `kubepods-burstable-pod${uid.replaceAll("-", "_")}.slice`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "memory.current"), `${bytes}\n`);
     writeFileSync(join(dir, "memory.stat"), `anon ${anon}\nfile ${bytes - anon}\nkernel 1000\nshmem ${shmem}\n`);
-    if (zswap !== undefined) writeFileSync(join(dir, "memory.zswap.current"), `${zswap}\n`);
+    if (swap !== undefined) writeFileSync(join(dir, "memory.swap.current"), `${swap}\n`);
   };
   /** Processes in the pod sandbox's scope of the pod `uid`, as the node's /proc says them: each pid's argv and smaps_rollup's Pss, in kB. */
   const processes = (uid: string, each: Readonly<Record<number, readonly [readonly string[], number]>>) => {
@@ -196,9 +196,9 @@ test("each sandbox's memory is read from its pod's cgroup, its MemoryFile's of i
     node.releases.died("sandboxes-none-3ddd-bayma");
     const memory = await node.read();
     assert.deepEqual(memory.sandboxes, [
-      { namespace: "alasio-sessions", pod: "sandboxes-none-0aaa", tier: "bound", leaseVersion: null, bytes: 3 * GIB, anonBytes: 64 * MIB, fileBytes: 3 * GIB - 64 * MIB, shmemBytes: 2900 * MIB, zswapBytes: 64 * MIB, goferBytes: 4_000 * 1024 },
-      { namespace: "alasio-sessions", pod: "sandboxes-none-2ccc", tier: "free", leaseVersion: null, bytes: null, anonBytes: null, fileBytes: null, shmemBytes: null, zswapBytes: null, goferBytes: null },
-      { namespace: "alasio-sessions", pod: "sandboxes-none-restore-1bbb", tier: "standby", leaseVersion: null, bytes: 32 * MIB, anonBytes: 16 * MIB, fileBytes: 16 * MIB, shmemBytes: 8 * MIB, zswapBytes: 0, goferBytes: null },
+      { namespace: "alasio-sessions", pod: "sandboxes-none-0aaa", tier: "bound", leaseVersion: null, bytes: 3 * GIB, anonBytes: 64 * MIB, fileBytes: 3 * GIB - 64 * MIB, shmemBytes: 2900 * MIB, swapBytes: 64 * MIB, goferBytes: 4_000 * 1024 },
+      { namespace: "alasio-sessions", pod: "sandboxes-none-2ccc", tier: "free", leaseVersion: null, bytes: null, anonBytes: null, fileBytes: null, shmemBytes: null, swapBytes: null, goferBytes: null },
+      { namespace: "alasio-sessions", pod: "sandboxes-none-restore-1bbb", tier: "standby", leaseVersion: null, bytes: 32 * MIB, anonBytes: 16 * MIB, fileBytes: 16 * MIB, shmemBytes: 8 * MIB, swapBytes: 0, goferBytes: null },
     ]);
     assert.deepEqual([memory.totalBytes, memory.availableBytes, memory.agentBytes, memory.agentAnonBytes, memory.agentFileBytes], [16 * GIB, 9 * GIB, 150 * MIB, 40 * MIB, 100 * MIB]);
     assert.deepEqual(memory.agentEvents, { high: 0, max: 3, oom: 1, oomKill: 1 });
@@ -240,7 +240,7 @@ test("the sandboxes are read without their split where asked, of what their cgro
     const [sandbox] = await Effect.runPromise(sandboxesOf({ runsc: node.runsc, nodeRoot: node.nodeRoot, attachRoot: node.attachRoot }, false));
     assert.deepEqual(
       { ...sandbox, cgroup: sandbox?.cgroup?.endsWith("kubepods-burstable-podaaaa_0001.slice") },
-      { namespace: "alasio-sessions", pod: "sandboxes-none-0aaa", tier: "bound", leaseVersion: null, bytes: 3 * GIB, anonBytes: null, fileBytes: null, shmemBytes: null, zswapBytes: null, goferBytes: null, cgroup: true },
+      { namespace: "alasio-sessions", pod: "sandboxes-none-0aaa", tier: "bound", leaseVersion: null, bytes: 3 * GIB, anonBytes: null, fileBytes: null, shmemBytes: null, swapBytes: null, goferBytes: null, cgroup: true },
     );
   } finally {
     node.done();
@@ -338,7 +338,7 @@ test("the gauges say each tier's sandboxes, bound (T0), frozen (T1), standby and
     const gauges = await node.gauges(["alasio.node_agent.sandboxes", "alasio.node_agent.sandboxes.memory", "alasio.node_agent.sandboxes.lease_version"]);
     assert.deepEqual(gauges["alasio.node_agent.sandboxes"], { "alasio.sandbox.tier=bound": 2, "alasio.sandbox.tier=frozen": 2, "alasio.sandbox.tier=standby": 1, "alasio.sandbox.tier=free": 1 });
     assert.deepEqual(gauges["alasio.node_agent.sandboxes.lease_version"], { "alasio.sandbox.tier=bound": 1002, "alasio.sandbox.tier=frozen": 1010, "alasio.sandbox.tier=standby": 0, "alasio.sandbox.tier=free": 0 });
-    // Each tier's parts, the sums of its sandboxes' cgroups: all of it, anonymous, file-backed, the MemoryFile's, the rest, and zswap's.
+    // Each tier's parts, the sums of its sandboxes' cgroups: all of it, anonymous, file-backed, the MemoryFile's, the rest, and what the swap holds.
     const parts = (tier: string) =>
       Object.fromEntries(
         Object.entries(gauges["alasio.node_agent.sandboxes.memory"] ?? {})
@@ -351,7 +351,7 @@ test("the gauges say each tier's sandboxes, bound (T0), frozen (T1), standby and
       file: cgroups.reduce((sum, [bytes, anon]) => sum + bytes - anon, 0),
       memoryfile: cgroups.reduce((sum, [, , shmem]) => sum + shmem, 0),
       overhead: cgroups.reduce((sum, [bytes, , shmem]) => sum + bytes - shmem, 0),
-      zswap: cgroups.reduce((sum, [, , , zswap]) => sum + zswap, 0),
+      swap: cgroups.reduce((sum, [, , , swap]) => sum + swap, 0),
       gofer: 0,
     });
     assert.deepEqual(parts("bound"), of([[1 * GIB, 100 * MIB, 800 * MIB, 4 * MIB], [512 * MIB, 50 * MIB, 400 * MIB, 0]]));

@@ -45,11 +45,14 @@ export class FakeMachine {
   reloads = 0;
   /** The kubeconfig k3s writes as it starts. */
   kubeconfig = "";
-  /** alasio's swap's service (cli/src/cluster/zswap.ts), as systemd says it is, and what its script's check answers. */
-  zswap: UnitState = { loaded: false, active: "inactive", enabled: false };
-  zswapCheck: Answer = { exitCode: 0, stdout: "" };
+  /** alasio's swap's service (cli/src/cluster/swap.ts), as systemd says it is, and what its script's check answers. */
+  swap: UnitState = { loaded: false, active: "inactive", enabled: false };
+  swapCheck: Answer = { exitCode: 0, stdout: "" };
   /** What its script's verify, the gate once it is on, answers. */
-  zswapVerify: Answer = { exitCode: 0, stdout: "" };
+  swapVerify: Answer = { exitCode: 0, stdout: "" };
+  /** The images k3s's containerd holds, and those it cannot pull. */
+  readonly images = new Set<string>();
+  readonly unpullable = new Set<string>();
   /** The targets masked, as systemctl says of each. */
   readonly masked = new Set<string>();
   /** What happens as k3s starts, beside its kubeconfig written. */
@@ -120,10 +123,10 @@ export class FakeMachine {
   /** What `ran` does to k3s and the firewall, as k3s's scripts, systemd, ufw and firewalld would. */
   act({ command, args, env }: RanCommand): void {
     const [verb, ...rest] = args;
-    if (command === "systemctl" && rest.some((unit) => unit.startsWith("alasio-zswap"))) {
-      if (verb === "enable") this.zswap = { ...this.zswap, loaded: true, enabled: true };
-      if (verb === "start") this.zswap = { ...this.zswap, loaded: true, active: "active" };
-      if (verb === "disable") this.zswap = { loaded: this.zswap.loaded, active: rest.includes("--now") ? "inactive" : this.zswap.active, enabled: false };
+    if (command === "systemctl" && rest.some((unit) => unit.startsWith("alasio-swap"))) {
+      if (verb === "enable") this.swap = { ...this.swap, loaded: true, enabled: true };
+      if (verb === "start") this.swap = { ...this.swap, loaded: true, active: "active" };
+      if (verb === "disable") this.swap = { loaded: this.swap.loaded, active: rest.includes("--now") ? "inactive" : this.swap.active, enabled: false };
       return;
     }
     if (command === "systemctl" && verb === "mask") return void rest.forEach((target) => this.masked.add(target));
@@ -161,10 +164,15 @@ export class FakeMachine {
     if (command === "ufw" && args.join(" ") === "show added") {
       return { exitCode: 0, stdout: ["Added user rules (see 'ufw status' for running firewall):", ...[...this.ufwRules].map((network) => `ufw allow from ${network}`), ""].join("\n") };
     }
-    if (command === "bash" && args[1] === "check" && (args[0] ?? "").endsWith("/alasio-zswap")) return this.zswapCheck;
-    if (command === "bash" && args[1] === "verify" && (args[0] ?? "").endsWith("/alasio-zswap")) return this.zswapVerify;
+    if (command === "bash" && args[1] === "check" && (args[0] ?? "").endsWith("/alasio-swap")) return this.swapCheck;
+    if (command === "bash" && args[1] === "verify" && (args[0] ?? "").endsWith("/alasio-swap")) return this.swapVerify;
     if (command === "systemctl" && args[0] === "--version") return { exitCode: 0, stdout: "systemd 257 (257.9-1~deb13u1)\n+PAM +AUDIT\n" };
     if (command === "systemctl" && args[0] === "is-enabled") return { exitCode: 0, stdout: this.masked.has(args[1] ?? "") ? "masked\n" : "static\n" };
+    if (command === "timeout" && args[2] === "crictl") {
+      const image = args.at(-1) ?? "";
+      if (args[3] === "pull" && !this.unpullable.has(image)) this.images.add(image);
+      return { exitCode: this.images.has(image) ? 0 : 1, stdout: "" };
+    }
     const query = /^--query-source=(.+)$/u.exec(args.at(-1) ?? "");
     if (command === "firewall-cmd" && query) return { exitCode: this.trusted.has(query[1] ?? "") ? 0 : 1, stdout: "" };
     return { exitCode: 1, stdout: "" };
@@ -175,7 +183,7 @@ export class FakeMachine {
       unit: (name) =>
         Effect.sync((): UnitState => {
           if (name === "firewalld") return this.firewalld;
-          if (name === "alasio-zswap") return this.zswap;
+          if (name === "alasio-swap") return this.swap;
           if (name === "stargz-snapshotter") {
             const loaded = this.has("/etc/systemd/system/stargz-snapshotter.service");
             return { loaded, active: loaded ? this.unit.active : "inactive", enabled: false };

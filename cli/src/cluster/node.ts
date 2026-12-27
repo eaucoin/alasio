@@ -32,7 +32,7 @@ import { clusterKubeconfig, containerdFiles, K3S_SERVER_ENV, KUBELET_ARGS, KUBEL
 import { Machine, type RootCommandFailed, RootSystem, under } from "./machine.ts";
 import { FUSE_MANAGER_SOCKET, FUSE_MANAGER_STORE, STARGZ_CONFIG, STARGZ_EXECUTABLES, STARGZ_MEMORY_LIMIT, STARGZ_ROOT, STARGZ_SOCKET, stargzConfig } from "./stargz.ts";
 import { tarEntries } from "./tar.ts";
-import { ConfigureZswap, configureZswap, describeZswapStep, RemoveZswap, removeZswap, ZswapStamp, type ZswapStepError } from "./zswap.ts";
+import { ConfigureSwap, configureSwap, describeSwapStep, RemoveSwap, removeSwap, SwapStamp, type SwapStepError } from "./swap.ts";
 
 /**
  * The k3s, gVisor and stargz-snapshotter a node runs, pinned: k3s's release, the gVisor
@@ -271,8 +271,8 @@ export const NodeStamp = Schema.Struct({
   stargz: Schema.optionalKey(Schema.String),
   config: Schema.optionalKey(Schema.String),
   firewall: Schema.optionalKey(Schema.Struct({ tool: Firewall, networks: Schema.Array(Schema.String), added: Schema.Array(Schema.String) })),
-  /** alasio's swap for frozen sessions, where it is installed (./zswap.ts). */
-  zswap: Schema.optionalKey(ZswapStamp),
+  /** alasio's swap for frozen sessions, where it is installed (./swap.ts). */
+  swap: Schema.optionalKey(SwapStamp),
 });
 export type NodeStamp = typeof NodeStamp.Type;
 
@@ -358,21 +358,27 @@ export const InstallK3s = Schema.TaggedStruct("InstallK3s", {
 });
 /** The step that starts k3s's service, enabling it, or restarts it. */
 export const StartK3s = Schema.TaggedStruct("StartK3s", { restart: Schema.Boolean });
+/** The step that has k3s, which runs, pull `images`, each it has not: one it cannot is left to the pod that runs it, and said. */
+export const PullImages = Schema.TaggedStruct("PullImages", { images: Schema.Array(Schema.String) });
 /** The step that stops k3s's service, disabling it, and stops its pods. */
 export const StopK3s = Schema.TaggedStruct("StopK3s", {});
 /** The step that removes k3s, with its uninstall script, gVisor's releases, and the firewall's rules for the cluster's networks alasio added, by STAMP's `firewall`. */
 export const RemoveNode = Schema.TaggedStruct("RemoveNode", {
   firewall: Schema.optionalKey(Schema.Struct({ tool: Firewall, added: Schema.Array(Schema.String) })),
   /** Whether alasio's swap for frozen sessions is installed, which goes first, its pages back in memory whatever room there is, as every pod stops. */
-  zswap: Schema.optionalKey(Schema.Boolean),
+  swap: Schema.optionalKey(Schema.Boolean),
 });
 /** The step that removes the directory of the node's volumes. */
 export const RemoveStorage = Schema.TaggedStruct("RemoveStorage", { path: Schema.String });
 /** The step that reads k3s's kubeconfig, after restarting k3s, which renews its certificates, when `renew`. */
 export const ReadKubeconfig = Schema.TaggedStruct("ReadKubeconfig", { renew: Schema.Boolean });
 
-export const NodeStep = Schema.Union([OpenFirewall, ConfigureNode, InstallGvisor, RemoveGvisor, InstallStargz, InstallK3s, StartK3s, StopK3s, RemoveNode, RemoveStorage, ReadKubeconfig, ConfigureZswap, RemoveZswap]);
+export const NodeStep = Schema.Union([OpenFirewall, ConfigureNode, InstallGvisor, RemoveGvisor, InstallStargz, InstallK3s, StartK3s, PullImages, StopK3s, RemoveNode, RemoveStorage, ReadKubeconfig, ConfigureSwap, RemoveSwap]);
 export type NodeStep = typeof NodeStep.Type;
+
+/** How long an image is given to be pulled ahead of the pods that run it (PullImages), in seconds, as timeout(1) reads them, and how many are pulled at once. */
+const PULL_SECONDS = "600";
+const PULLS_AT_ONCE = 6;
 
 /** What `step` does, as alasio says it will. */
 export function describeNodeStep(step: NodeStep): string {
@@ -396,13 +402,15 @@ export function describeNodeStep(step: NodeStep): string {
       return `install k3s ${step.version}${replacing(step.previous)} in ${BIN}, with its own install script, as the systemd service ${SERVICE}, enabled and started anew`;
     case "StartK3s":
       return step.restart ? `restart the service ${SERVICE}, with its new configuration` : `enable and start the service ${SERVICE}`;
+    case "PullImages":
+      return `have k3s pull ${step.images.length} image${step.images.length === 1 ? "" : "s"} its pods run next: ${step.images.join(", ")}`;
     case "StopK3s":
       return `stop and disable the service ${SERVICE}, and stop the cluster's pods, gVisor's and those k3s-killall.sh stops`;
-    case "ConfigureZswap":
-    case "RemoveZswap":
-      return describeZswapStep(step);
+    case "ConfigureSwap":
+    case "RemoveSwap":
+      return describeSwapStep(step);
     case "RemoveNode":
-      return `${step.zswap ? `${describeZswapStep(RemoveZswap.make({ force: true }))}, ` : ""}stop the cluster's gVisor pods, ` +
+      return `${step.swap ? `${describeSwapStep(RemoveSwap.make({ force: true }))}, ` : ""}stop the cluster's gVisor pods, ` +
         (step.firewall && step.firewall.added.length > 0 ? `remove the rules alasio added to ${step.firewall.tool} for ${step.firewall.added.join(" and ")}, ` : "") +
         `uninstall k3s with k3s-uninstall.sh, which removes its service, ${K3S_ETC} and its data, ` +
         `and remove what it leaves, its node's password in ${NODE_PASSWORD}, gVisor's releases in ${GVISOR_RELEASES}, stargz-snapshotter from ${BIN}, ` +
@@ -415,7 +423,7 @@ export function describeNodeStep(step: NodeStep): string {
 }
 
 /** How a node's step fails. */
-export type NodeStepError = PlatformError.PlatformError | ChecksumMismatch | RootCommandFailed | NotYet | ZswapStepError;
+export type NodeStepError = PlatformError.PlatformError | ChecksumMismatch | RootCommandFailed | NotYet | SwapStepError;
 
 /** The services a node's step runs with. */
 type NodeServices = FileSystem.FileSystem | Machine | RootSystem;
@@ -596,24 +604,32 @@ export const performNodeStep = (step: NodeStep): Effect.Effect<string | void, No
       }
       case "StartK3s":
         return yield* (step.restart ? systemctl("restart", SERVICE) : systemctl("enable", "--now", SERVICE));
+      case "PullImages":
+        return yield* Effect.forEach(step.images, (image) =>
+          Effect.gen(function*() {
+            const crictl = [PULL_SECONDS, `${BIN}/k3s`, "crictl"];
+            if ((yield* system.ask("timeout", [...crictl, "inspecti", "--quiet", image])).exitCode === 0) return;
+            const { exitCode } = yield* system.ask("timeout", [...crictl, "pull", image]);
+            yield* exitCode === 0 ? Effect.logInfo(`pulled ${image}`) : Effect.logWarning(`${image} was not pulled ahead (crictl exited with ${exitCode}): the pod that runs it pulls it`);
+          }), { concurrency: PULLS_AT_ONCE, discard: true });
       case "StopK3s": {
         yield* systemctl("disable", "--now", SERVICE);
         yield* killGvisor(yield* installedGvisor);
         if (yield* fs.exists(under(root, KILLALL))) yield* system.run(KILLALL, []);
         return;
       }
-      case "ConfigureZswap": {
+      case "ConfigureSwap": {
         // Its stamp recorded before anything of it is written, and again once it is on.
-        const stamp = yield* configureZswap((yield* readStamp)?.zswap?.masked ?? [], (zswap) => (zswap ? recordStamp({ zswap }) : recordStamp({}, ["zswap"])));
-        return yield* recordStamp({ zswap: stamp });
+        const stamp = yield* configureSwap((yield* readStamp)?.swap?.masked ?? [], (swap) => (swap ? recordStamp({ swap }) : recordStamp({}, ["swap"])));
+        return yield* recordStamp({ swap: stamp });
       }
-      case "RemoveZswap": {
-        yield* removeZswap(step, (yield* readStamp)?.zswap?.masked ?? []);
-        return yield* recordStamp({}, ["zswap"]);
+      case "RemoveSwap": {
+        yield* removeSwap(step, (yield* readStamp)?.swap?.masked ?? []);
+        return yield* recordStamp({}, ["swap"]);
       }
       case "RemoveNode": {
         // alasio's swap first, as its service would be left with nothing to run, its file and drop-ins behind.
-        if (step.zswap) yield* removeZswap({ _tag: "RemoveZswap", force: true }, (yield* readStamp)?.zswap?.masked ?? []);
+        if (step.swap) yield* removeSwap({ _tag: "RemoveSwap", force: true }, (yield* readStamp)?.swap?.masked ?? []);
         // k3s first, which would start the pods gVisor's end again.
         if (yield* serviceInstalled) yield* systemctl("stop", SERVICE);
         yield* killGvisor(yield* installedGvisor);

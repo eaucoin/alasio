@@ -216,8 +216,8 @@ export class KubeApi extends Context.Service<KubeApi, {
   readonly list: <T extends KubernetesObject = KubernetesObject>(kind: Kind, options?: ListOptions) => Effect.Effect<readonly T[], KubeApiError>;
   /** A JSON merge patch, as `fieldManager`. */
   readonly patch: (ref: ObjectRef, patch: object, fieldManager: string) => Effect.Effect<KubernetesObject, KubeApiError>;
-  /** Deletes it, with its dependents in the background; one already gone is not an error. */
-  readonly remove: (ref: ObjectRef) => Effect.Effect<void, KubeApiError>;
+  /** Deletes it, with its dependents in the background, a pod given `graceSeconds` to stop where given, even one stopping already; one already gone is not an error. */
+  readonly remove: (ref: ObjectRef, options?: { readonly graceSeconds?: number }) => Effect.Effect<void, KubeApiError>;
   /** What the container writes to its log, as it writes it while `follow`. */
   readonly logs: (namespace: string, pod: string, options: LogOptions) => Stream.Stream<Uint8Array, KubeApiError>;
   /** Runs `command` in the container with `streams`: its exit code. Interrupting it closes the exec. */
@@ -485,8 +485,8 @@ function makeKubeApi(kubeConfig: KubeConfig, busyUntil: number | undefined): Kub
       ),
     patch: (ref, patch, fieldManager) =>
       json({ method: "PATCH", path: objectPath(ref), query: { fieldManager }, body: { contentType: "application/merge-patch+json", content: patch } }),
-    remove: (ref) =>
-      json({ method: "DELETE", path: objectPath(ref), query: { propagationPolicy: "Background" } }).pipe(
+    remove: (ref, { graceSeconds } = {}) =>
+      json({ method: "DELETE", path: objectPath(ref), query: { propagationPolicy: "Background", gracePeriodSeconds: graceSeconds === undefined ? undefined : String(graceSeconds) } }).pipe(
         Effect.asVoid,
         Effect.catchIf(hasStatus(404), () => Effect.void),
       ),

@@ -241,21 +241,20 @@ export const markTier = (lease: BindingLease, tier: Tier, annotations: Readonly<
   annotated(lease, { ...(tier === "T0" ? { [FROZEN_BY_ANNOTATION]: undefined } : {}), [RECLAIMED_ANNOTATION]: undefined, ...annotations, [TIER_ANNOTATION]: tier });
 
 /**
- * The annotation of a frozen binding's Lease that says its sandbox's memory was reclaimed into zswap on its node, as its
- * agent said (../node-agent/freeze.ts reclaim): `<moved bytes>/<zswap bytes>`, its pages' size and what they take
- * compressed. Its tier stays T1, so every reader of a frozen binding reads it as it ever did.
+ * The annotation of a frozen binding's Lease that says its sandbox's memory was moved to its node's swap, as its
+ * agent said (../node-agent/freeze.ts reclaim): how much of it, in bytes.
  */
 export const RECLAIMED_ANNOTATION = "alasio.dev/reclaimed";
 
 /** What a frozen binding's Lease says was reclaimed of it (RECLAIMED_ANNOTATION); null where none was. */
-export const reclaimedOf = (lease: BindingLease): { readonly movedBytes: number; readonly zswapBytes: number } | null => {
-  const said = /^([0-9]+)\/([0-9]+)$/u.exec(lease.metadata?.annotations?.[RECLAIMED_ANNOTATION] ?? "");
-  return said ? { movedBytes: Number(said[1]), zswapBytes: Number(said[2]) } : null;
+export const reclaimedOf = (lease: BindingLease): { readonly movedBytes: number } | null => {
+  const said = lease.metadata?.annotations?.[RECLAIMED_ANNOTATION] ?? "";
+  return /^[0-9]+$/u.test(said) ? { movedBytes: Number(said) } : null;
 };
 
 /** Marks the frozen Lease `lease` reclaimed, as `reclaimed` says, by an update conditioned on its version: null where it moved meanwhile, as a bind's thaw moves it. */
-export const markReclaimed = (lease: BindingLease, reclaimed: { readonly movedBytes: number; readonly zswapBytes: number }): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
-  annotated(lease, { [RECLAIMED_ANNOTATION]: `${reclaimed.movedBytes}/${reclaimed.zswapBytes}` });
+export const markReclaimed = (lease: BindingLease, reclaimed: { readonly movedBytes: number }): Effect.Effect<BindingLease | null, KubeApiError, KubeClient> =>
+  annotated(lease, { [RECLAIMED_ANNOTATION]: String(reclaimed.movedBytes) });
 
 /**
  * The annotation of a binding's Lease that a promote holds for its session's turn: the stamp of the promote's own bind (Bound

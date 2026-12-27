@@ -162,8 +162,8 @@
  *   not frozen is left; 502 where containerd failed. An agent that freezes none has nothing of its
  *   own frozen, so it answers 204, but where it resumes what an earlier agent froze (./freeze.ts
  *   makeFreezes resumes), which it thaws as asked.
- * - `POST /reclaim`, `{ namespace, pod }`: reclaims the sandbox it froze into zswap (./freeze.ts reclaim), answering what it
- *   came to, `{ outcome, requestedBytes, movedBytes, zswapBytes }` (200); 409 where it is not frozen by it, reclaimed
+ * - `POST /reclaim`, `{ namespace, pod }`: moves the memory of the sandbox it froze to its node's swap (./freeze.ts reclaim), answering what it
+ *   came to, `{ outcome, requestedBytes, movedBytes }` (200); 409 where it is not frozen by it, reclaimed
  *   already, or the node is not one to reclaim to, nothing opened, saying why; 501 where the agent freezes none.
  * - `GET /healthz`: 200 once it serves.
  *
@@ -213,6 +213,7 @@ import {
   type SaveDeferred,
   WorkspaceRef,
 } from "./agent.ts";
+import { keepAged } from "./ageing.ts";
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
 import { makeGoferReads } from "./gofer-reads.ts";
@@ -269,7 +270,7 @@ import { type Failure, makeOperations, type Operations } from "./operations.ts";
 import { KILL_TIMEOUT_MS, makeRunsc } from "./runsc.ts";
 import { nodeAdmitted } from "./store-admission.ts";
 import { makeStoreUrls } from "./store-urls.ts";
-import { makeS3Bucket, RESEND_WITHIN_MS, type StoreUnconditional } from "./s3.ts";
+import { makeS3Bucket, RESEND_WITHIN_MS, type S3Error, type StoreUnconditional } from "./s3.ts";
 import { makeStandbyRestores, StandbyRestoreRequest, type StandbyRestores } from "./standby.ts";
 import { makeStoreProxy, type StoreProxyError } from "./store-proxy.ts";
 import { type NodeMemory, nodeMemory, observeNodeMemory } from "./memory.ts";
@@ -461,7 +462,7 @@ export const CHANGE_BOUNDS = {
   abandon: ABANDON_SCANS * KILL_TIMEOUT_MS + LOOKUPS_MS,
   /** `DELETE /cache/...`: the node's cache's own files. */
   cache: LOOKUPS_MS,
-  /** `POST /reclaim`: a frozen sandbox's memory, 2 GiB at most as the swap holds no more, taken into zswap a chunk at a time. */
+  /** `POST /reclaim`: a frozen sandbox's memory, moved to its node's swap a chunk at a time. */
   reclaim: OPERATION_LIMIT_SECONDS * 1000,
 } as const;
 
@@ -843,7 +844,14 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const juicefs = Option.match(metaUrl, { onNone: () => null, onSome: (url) => makeJuicefs({ metaUrl: Redacted.value(url) }) });
   // What workspace storage holds, as the node's mount counts it, where the agent works with it.
   if (juicefs) yield* observeStorageUsage(WORKSPACES_ROOT);
-  const workspaces = yield* makeWorkspaces({ host, runsc, juicefs, node });
+  const workspaces = yield* makeWorkspaces({
+    host,
+    runsc,
+    juicefs,
+    node,
+    // The agent's, made below, as a record of a release is asked for only once it serves; one that is no manifest restores nothing.
+    current: (ref): Effect.Effect<Manifest | null, S3Error> => Effect.suspend(() => agent.current(ref)).pipe(Effect.catchTag("SnapshotCorrupt", (error) => Effect.as(Effect.logWarning(error.message), null))),
+  });
   // The node's sandboxes being restored, as the agent and its standbys' shims restore them, for the guard of its memory.
   const restores = new Restores();
   const agent = yield* makeNodeAgent({
@@ -879,7 +887,7 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // its API answers, not by its guard, which looks far oftener, by what it froze. Where it freezes none, it reads no Lease,
   // makes no client of containerd, and answers no freeze, as before freezes were.
   const freezing = yield* Config.Boolean(NODE_AGENT_FREEZES_VARIABLE).pipe(Config.withDefault(false));
-  // Where the frozen are reclaimed into zswap as its gateway asks; else none, and what an earlier agent opened closed as it starts.
+  // Where the memory of the frozen is moved to the node's swap as its gateway asks; else none, and what an earlier agent opened closed as it starts.
   const reclaiming = freezing && (yield* Config.Boolean(NODE_AGENT_RECLAIMS_VARIABLE).pipe(Config.withDefault(false)));
   const leases = (namespace: string) =>
     kube.list("coordination.k8s.io/v1", "Lease", namespace, BINDING_LABEL).pipe(
@@ -932,6 +940,8 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   // names (SWAPLESS_NAMESPACES_VARIABLE), and of its branch environments.
   const swaplessNamespaces = (yield* Config.String(SWAPLESS_NAMESPACES_VARIABLE).pipe(Config.withDefault(""))).split(",").filter(Boolean);
   yield* makeSwapless({ nodeRoot: NODE_ROOT, host, namespaces: swaplessNamespaces, opened: () => openedUnits(frozenDir(runDir)) });
+  // Those bound to sessions aged as they work, so that a reclaim leaves in memory what their sessions used last.
+  if (reclaiming) yield* keepAged({ nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
   const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });

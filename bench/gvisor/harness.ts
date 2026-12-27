@@ -36,7 +36,7 @@ const DOWNLOAD = ["--at-once", "16", "--range-bytes", String(16 << 20)];
 const RUNSC = "/usr/local/bin/runsc";
 const RCLONE = "/usr/local/bin/rclone";
 /** The release this job runs, as install.sh installs the variant's. */
-const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.15", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
+const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.16", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
 export const RCLONE_VERSION = "v1.76.1";
 const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.37@sha256:82c90bf72b5d2dfa656afada5392d376696dfed64f764a578bea08443f1937af";
 
@@ -989,7 +989,9 @@ async function main([profile]: readonly string[]): Promise<void> {
   await prepareRootfs();
   // The job's variant: `all` and `tuned` are the tuned setup; `defaults`, runsc and the runner as they come; `base`,
   // upstream's release the fork is built on; `fork`, the fork alone.
-  const setup = { defaults: DEFAULTS, base: BASE, fork: FORK }[process.env["BENCH_VARIANT"] ?? ""] ?? TUNED;
+  const asShipped = { defaults: DEFAULTS, base: BASE, fork: FORK }[process.env["BENCH_VARIANT"] ?? ""] ?? TUNED;
+  // BENCH_BACKGROUND=off: every restore loads its memory whole before the sandbox runs, to tell what loading behind it does.
+  const setup = process.env["BENCH_BACKGROUND"] === "off" ? { ...asShipped, background: false } : asShipped;
   let checked = false;
   for (const { run: runNo, asked } of roundsOf(process.env, runs, cases)) {
     console.log(`run ${runNo}: ${asked.fixture} ${asked.size_mib}, ${setup.name}`);

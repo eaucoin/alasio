@@ -58,6 +58,7 @@ import {
   NAMESPACE,
   neonName,
   oncePolicyApplies,
+  readyOnce,
   replicasOf,
   restrictedContainer,
   ROLLS_WITH_CONFIG_ANNOTATION,
@@ -67,6 +68,9 @@ import {
   selectorLabels,
   stackLabels,
   stackPodSpec,
+  STAY_UNTIL_TERM,
+  TRAP_TERM,
+  unversioned,
 } from "./common.ts";
 import { filerStoreMaxmemoryBytes, type InstallConfig, type Scale } from "./config.ts";
 import { replicaBudget, spread } from "./disruption.ts";
@@ -328,7 +332,7 @@ function partStatefulSet(
       podManagementPolicy: ordered ? "OrderedReady" : "Parallel",
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -621,7 +625,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
     { bucket: buckets.snapshots, as: "SNAPSHOTS", secret: componentName("snapshots"), keys: aws },
   ];
   const image = imageReference(bundled.image);
-  const ready = { exec: { command: ["test", "-f", "/tmp/ready"] }, periodSeconds: 5 };
+  const ready = readyOnce({ exec: { command: ["test", "-f", "/tmp/ready"] } });
   const service: V1Service = {
     apiVersion: "v1",
     kind: "Service",
@@ -636,7 +640,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(COMPONENTS.gateway) },
       template: {
-        metadata: { labels: stackLabels(COMPONENTS.gateway) },
+        metadata: { labels: unversioned(stackLabels(COMPONENTS.gateway)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -697,11 +701,16 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
                 "-c",
                 script(
                   "set -e",
+                  TRAP_TERM,
                   `shell() { printf '%s\\n' "$1" | weed shell -master=${masters(config)} -filer=${FILER}:8888; }`,
-                  // A bucket, by its name exactly, as each line of the list starts with one.
-                  "listed() { shell 's3.bucket.list' | awk '{print $1}' | grep -qxF \"$1\"; }",
-                  "until wget -q -O /dev/null http://127.0.0.1:8333/healthz; do sleep 2; done",
+                  // A bucket, by its name exactly, as each line of the list starts with one; listed once, and again as one is
+                  // made alone, as each command of the store's shell takes a second or two, and a gateway that starts anew
+                  // finds every bucket made.
+                  "list() { known=$(shell 's3.bucket.list' | awk '{print $1}'); }",
+                  "listed() { printf '%s\\n' \"$known\" | grep -qxF \"$1\"; }",
+                  "until wget -q -O /dev/null http://127.0.0.1:8333/healthz; do sleep 1; done",
                   "shell 'fs.configure -locationPrefix=/buckets/ -volumeGrowthCount=1 -fsync -apply'",
+                  "list",
                   `for bucket in ${made.join(" ")}; do`,
                   "  if ! listed \"$bucket\"; then",
                   "    if shell 'volume.list' | grep -q \"Collection:$bucket,\"; then",
@@ -709,16 +718,17 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
                   "      exit 1",
                   "    fi",
                   "    shell \"s3.bucket.create -name $bucket\"",
+                  "    list",
                   "  fi",
                   "  listed \"$bucket\"",
                   "done",
                   `shell 's3.bucket.versioning -name ${buckets.neon} -enable'`,
                   `shell 's3.bucket.versioning -name ${buckets.neon}' | grep -qi enabled`,
                   "touch /tmp/ready",
-                  "exec sleep infinity",
+                  STAY_UNTIL_TERM,
                 ),
               ],
-              readinessProbe: ready,
+              ...ready,
               securityContext: restrictedContainer(),
               resources: { requests: { cpu: "10m", memory: "32Mi" }, limits: { memory: "256Mi" } },
               // Its configuration, the gateway's, but for its identities.
@@ -734,6 +744,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
                 "-c",
                 script(
                   "set -e",
+                  TRAP_TERM,
                   ...lifecycles.flatMap(({ bucket, as }) => {
                     const s3api = `AWS_ACCESS_KEY_ID="$${as}_KEY_ID" AWS_SECRET_ACCESS_KEY="$${as}_SECRET" aws s3api --endpoint-url http://127.0.0.1:8333`;
                     return [
@@ -742,7 +753,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
                     ];
                   }),
                   "touch /tmp/ready",
-                  "exec sleep infinity",
+                  STAY_UNTIL_TERM,
                 ),
               ],
               env: [
@@ -754,7 +765,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
                   { name: `${as}_SECRET`, valueFrom: { secretKeyRef: { name: secret, key } } },
                 ]),
               ],
-              readinessProbe: ready,
+              ...ready,
               securityContext: restrictedContainer(),
               resources: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "256Mi" } },
               volumeMounts: [{ name: "lifecycle-tmp", mountPath: "/tmp" }],
@@ -827,7 +838,7 @@ function lifecyclePass(config: InstallConfig): V1CronJob {
           // Its copies' too, which a lost volume server's many take.
           activeDeadlineSeconds: 2700,
           template: {
-            metadata: { labels: stackLabels(component) },
+            metadata: { labels: unversioned(stackLabels(component)) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),
@@ -936,7 +947,7 @@ function filerStoreBackup(config: InstallConfig): KubernetesObject[] {
           backoffLimit: 2,
           activeDeadlineSeconds: 1800,
           template: {
-            metadata: { labels: labels(BACKUP_COMPONENT) },
+            metadata: { labels: unversioned(labels(BACKUP_COMPONENT)) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),
@@ -987,7 +998,7 @@ export function backupsListing(config: InstallConfig): V1Job {
       activeDeadlineSeconds: 600,
       ttlSecondsAfterFinished: 3600,
       template: {
-        metadata: { labels: labels(BACKUP_COMPONENT) },
+        metadata: { labels: unversioned(labels(BACKUP_COMPONENT)) },
         spec: {
           restartPolicy: "Never",
           ...priority("component"),
@@ -1032,7 +1043,7 @@ export function filerStoreRestore(config: InstallConfig, file: string): Kubernet
     spec: {
       backoffLimit: 0,
       activeDeadlineSeconds: 3600,
-      template: { metadata: { labels: labels(component) }, spec: { restartPolicy: "Never", ...priority("component"), ...valkeyPod(config), ...spec } },
+      template: { metadata: { labels: unversioned(labels(component)) }, spec: { restartPolicy: "Never", ...priority("component"), ...valkeyPod(config), ...spec } },
     },
   });
   const service: V1Service = {

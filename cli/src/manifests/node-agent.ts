@@ -65,7 +65,7 @@ import { memoryBytes } from "../capacity.ts";
 import { currentGvisorRelease, NODE_PINS } from "../cluster/node.ts";
 import { imageReference } from "../images.ts";
 import { sessionsNamespace } from "./alasio.ts";
-import { componentName, given, imagePullSecrets, labels, MAIN_ENVIRONMENT, NAMESPACE, otelEnv, selectorLabels, TINI_SUBREAPER } from "./common.ts";
+import { componentName, given, imagePullSecrets, labels, MAIN_ENVIRONMENT, NAMESPACE, otelEnv, readyOnce, selectorLabels, TINI_SUBREAPER } from "./common.ts";
 import { durationSeconds, type InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -172,7 +172,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: NODE_AGENT_TOKEN_VARIABLE, valueFrom: { secretKeyRef: { name: NODE_AGENT_SECRET, key: "token" } } },
               // Its node's sandboxes frozen as their sessions idle, where the installation freezes them (sessions.freeze).
               ...(sessions.freeze ? [{ name: NODE_AGENT_FREEZES_VARIABLE, value: "true" }] : []),
-              // Where frozen sessions are reclaimed into zswap, over the swap alasio up sets up on its machine (cli/src/cluster/zswap.ts).
+              // Where frozen sessions' memory is moved to the swap alasio up sets up on its machine (cli/src/cluster/swap.ts).
               ...(sessions.reclaim ? [{ name: NODE_AGENT_RECLAIMS_VARIABLE, value: "true" }] : []),
               { name: SNAPSHOT_CACHE_BYTES_VARIABLE, value: String(sizeBytes(sessions.snapshots.nodeCache)) },
               { name: GVISOR_RELEASE_VARIABLE, value: currentGvisorRelease() },
@@ -211,7 +211,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
             ],
             envFrom: [{ secretRef: { name: SNAPSHOTS_SECRET } }],
             ports: [{ name: "api", containerPort: NODE_AGENT_PORT }],
-            readinessProbe: { httpGet: { path: "/healthz", port: "api" }, periodSeconds: 10 },
+            ...readyOnce({ httpGet: { path: "/healthz", port: "api" } }, 10),
             securityContext: { privileged: true, runAsUser: 0 },
             resources: sessions.snapshots.nodeAgent.resources,
             volumeMounts,

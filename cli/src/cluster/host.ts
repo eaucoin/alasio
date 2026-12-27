@@ -21,7 +21,7 @@ import { spawn } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 
 import { KubeConfig, type V1ConfigMap, type V1Node, type V1Pod, type V1RuntimeClass } from "@kubernetes/client-node";
-import { Context, type Duration, Effect, FileSystem, Layer, type PlatformError, Schema } from "effect";
+import { Context, type Duration, Effect, FileSystem, Layer, type PlatformError, Schedule, Schema } from "effect";
 
 import type { Registries } from "../config.ts";
 import { keptReleases, releasesInUse, snapshotReleases } from "../kept-releases.ts";
@@ -63,6 +63,7 @@ import {
   type NodePins,
   type NodeStamp,
   OpenFirewall,
+  PullImages,
   ReadKubeconfig,
   readStamp,
   RemoveGvisor,
@@ -74,7 +75,7 @@ import {
   StopK3s,
 } from "./node.ts";
 import { Root, type RootError, type RootStep } from "./root.ts";
-import { ConfigureZswap, RemoveZswap, ZSWAP_SERVICE, zswapDigest } from "./zswap.ts";
+import { ConfigureSwap, RemoveSwap, SWAP_SERVICE, swapDigest } from "./swap.ts";
 
 /** How the cluster names itself in what alasio says. */
 const CLUSTER = "k3s on this machine";
@@ -127,6 +128,9 @@ export class Systemd extends Context.Service<Systemd, {
   );
 }
 
+/** How many times a release is asked for before its download has failed. */
+const DOWNLOAD_TRIES = 5;
+
 /** A download failed: what, and why. */
 export class DownloadFailed extends Schema.TaggedError<DownloadFailed>()("DownloadFailed", {
   url: Schema.String,
@@ -142,7 +146,10 @@ export class NodeReleases extends Context.Service<NodeReleases, {
   readonly pins: NodePins;
   readonly fetch: (url: string) => Effect.Effect<Uint8Array, DownloadFailed>;
 }>()("alasio/cluster/NodeReleases") {
-  /** This version's pins, downloaded over HTTPS with Node's fetch, which follows redirects. */
+  /**
+   * This version's pins, downloaded over HTTPS with Node's fetch, which follows redirects: asked again, DOWNLOAD_TRIES times
+   * in all, each wait twice the last, where the host could not be reached or answered that it cannot now (429, or a 5xx).
+   */
   static readonly layer: Layer.Layer<NodeReleases> = Layer.succeed(
     NodeReleases,
     NodeReleases.of({
@@ -151,11 +158,14 @@ export class NodeReleases extends Context.Service<NodeReleases, {
         Effect.tryPromise({
           try: async (signal) => {
             const response = await fetch(url, { signal });
-            if (!response.ok) throw new Error(`it answered ${response.status} ${response.statusText}`);
+            if (!response.ok) throw Object.assign(new Error(`it answered ${response.status} ${response.statusText}`), { final: response.status < 500 && response.status !== 429 });
             return new Uint8Array(await response.arrayBuffer());
           },
-          catch: (cause) => new DownloadFailed({ url, reason: cause instanceof Error ? cause.message : String(cause) }),
-        }),
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.retry({ times: DOWNLOAD_TRIES - 1, schedule: Schedule.exponential("1 second"), while: (cause) => !(cause as { readonly final?: boolean } | null)?.final }),
+          Effect.mapError((cause) => new DownloadFailed({ url, reason: cause instanceof Error ? cause.message : String(cause) })),
+        ),
     }),
   );
 }
@@ -261,26 +271,26 @@ export function planNode(pins: NodePins, { stamp, config, unit, kubeconfig, fire
 }
 
 /**
- * The steps that make alasio's swap for frozen sessions (./zswap.ts) as `reclaim` says, by what
+ * The steps that make alasio's swap for frozen sessions (./swap.ts) as `reclaim` says, by what
  * alasio installed of it (`stamp`), the digest of what it is made of now, and its service:
  * configured where reclaims are on and it is not there, or its service is not active; removed,
  * then configured again, where what it is made of changed, never restarted for a change (its
  * pages pulled back by the removal, room checked first); removed where reclaims are off. Pure,
  * for tests.
  */
-export function planZswap({ reclaim, stamp, digest, unit }: {
+export function planSwap({ reclaim, stamp, digest, unit }: {
   readonly reclaim: boolean;
   readonly stamp: NodeStamp | null;
   readonly digest: string;
   readonly unit: UnitState;
-}): readonly (typeof ConfigureZswap.Type | typeof RemoveZswap.Type)[] {
-  const installed = stamp?.zswap;
+}): readonly (typeof ConfigureSwap.Type | typeof RemoveSwap.Type)[] {
+  const installed = stamp?.swap;
   // Removed where its stamp says it is installed, or its service is there with no stamp, as one whose stamp went: what is on
   // the machine, not the stamp alone.
-  if (!reclaim) return installed || unit.loaded ? [RemoveZswap.make({ force: false })] : [];
-  if (!installed) return [ConfigureZswap.make({})];
-  if (installed.digest !== digest) return [RemoveZswap.make({ force: false }), ConfigureZswap.make({})];
-  return unit.active === "active" ? [] : [ConfigureZswap.make({})];
+  if (!reclaim) return installed || unit.loaded ? [RemoveSwap.make({ force: false })] : [];
+  if (!installed) return [ConfigureSwap.make({})];
+  if (installed.digest !== digest) return [RemoveSwap.make({ force: false }), ConfigureSwap.make({})];
+  return unit.active === "active" ? [] : [ConfigureSwap.make({})];
 }
 
 /** k3s's service, stargz-snapshotter's daemon's, which k3s's starts, and what alasio installed, when anything. */
@@ -310,9 +320,10 @@ export class HostCluster extends Context.Service<HostCluster, {
    * gVisor's RuntimeClasses, deleting those of releases no longer kept: those it pins, and
    * every other installed that a snapshot names, a pod may run, or `gvisor` runs the pods
    * made next with, as read as it begins and again just before root removes one, are kept
-   * (../kept-releases.ts), the others removed, their sandboxes stopped. Of a k3s that runs,
-   * which it would install anew or restart, stopping the cluster's pods, it runs `beforeRestart`
-   * first, on the cluster's API, as an upgrade waits on it for what those pods hold.
+   * (../kept-releases.ts), the others removed, their sandboxes stopped. Of a k3s that runs, it
+   * pulls `images` as it downloads what it installs, before it changes anything; and, where it would
+   * install it anew or restart it, runs `beforeRestart` first, on the cluster's API, as an upgrade
+   * waits on it for what the pods that stop hold.
    */
   readonly up: <E = never>(kubeconfig: string, options?: UpOptions<E>) => Effect.Effect<void, HostClusterError | E>;
   /** Stops k3s, as root, keeping everything; nothing when it is not installed. */
@@ -323,10 +334,10 @@ export class HostCluster extends Context.Service<HostCluster, {
    */
   readonly remove: (options: { readonly storage: boolean }) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
   /**
-   * alasio's swap for frozen sessions made as `reclaim` says (planZswap), as root: run once alasio is applied, its node agents
+   * alasio's swap for frozen sessions made as `reclaim` says (planSwap), as root: run once alasio is applied, its node agents
    * rolled, so that none reclaims to a swap not there, and each has let go of the pods it opened before it goes.
    */
-  readonly zswap: (reclaim: boolean) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
+  readonly swap: (reclaim: boolean) => Effect.Effect<void, SystemdUnavailable | ForeignK3s | RootError | PlatformError.PlatformError>;
   /** k3s's service and what alasio installed, refusing a k3s alasio did not install. */
   readonly status: Effect.Effect<HostClusterStatus, SystemdUnavailable | ForeignK3s | PlatformError.PlatformError>;
 }>()("alasio/cluster/HostCluster") {
@@ -428,7 +439,17 @@ const makeHostCluster = Effect.fnUntraced(function*({
     yield* Effect.forEach(desired, (runtimeClass) => kube.apply(runtimeClass), { discard: true });
   });
 
-  const up = Effect.fnUntraced(function*<E = never>(kubeconfig: string, { beforeRestart }: UpOptions<E> = {}): Effect.fn.Return<void, HostClusterError | E> {
+  /**
+   * Has the k3s that runs, whose API `kubeconfig` reaches, pull what `images` says, as root, where it
+   * says any: what cannot be is left to the pods that run it, and said, as nothing depends on it.
+   */
+  const pullAhead = (kubeconfig: string, images: Effect.Effect<readonly string[], never, KubeApi>): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      const pulled = yield* Effect.provide(images, KubeApi.layer({ path: kubeconfig }));
+      if (pulled.length > 0) yield* root.run([PullImages.make({ images: pulled })]);
+    }).pipe(Effect.catch((error) => Effect.logWarning(`the images the cluster's pods run next were not pulled ahead: ${error.message}`)));
+
+  const up = Effect.fnUntraced(function*<E = never>(kubeconfig: string, { beforeRestart, images }: UpOptions<E> = {}): Effect.fn.Return<void, HostClusterError | E> {
     const { unit, stamp } = yield* installed;
     // Made by the operator, whose it stays, though k3s makes the volumes in it as root.
     yield* fs.makeDirectory(storagePath, { recursive: true });
@@ -470,16 +491,23 @@ const makeHostCluster = Effect.fnUntraced(function*({
       // Downloaded as the operator, and read by root, which checks them again.
       const directory = plan.gvisor.install.length > 0 || plan.stargz || plan.k3s === "install" ? yield* fs.makeTempDirectoryScoped({ prefix: "alasio-node-" }) : "";
       const from = downloads(pins);
-      const installs = yield* Effect.forEach(
-        [...from.gvisor].filter(([release]) => plan.gvisor.install.includes(release)),
-        ([release, download]) => Effect.map(fetched(directory, `gvisor-${release}.tar.zstd`, download), (archive) => InstallGvisor.make({ release, archive })),
-      );
-      const stargz = plan.stargz ? yield* fetched(directory, "stargz-snapshotter.tar.gz", from.stargz) : null;
-      const binary = plan.k3s === "install" ? yield* fetched(directory, "k3s", from.k3s) : null;
-      const script = plan.k3s === "install" ? yield* fetched(directory, "install.sh", from.installScript) : null;
-      // Its pods stopped with k3s, once all it needs is downloaded, so as little as can be starts on them meanwhile.
-      if (beforeRestart && unit.active === "active" && copy !== null && (plan.k3s === "install" || plan.k3s === "restart")) {
-        yield* Effect.provide(beforeRestart, KubeApi.layer({ path: kubeconfig }));
+      const fetchedIf = (needed: boolean, name: string, download: Download) => (needed ? fetched(directory, name, download) : Effect.succeed(null));
+      const running = unit.active === "active" && copy !== null;
+      // All at once, and the images its pods run next pulled beside them, while what the cluster runs serves on.
+      const [installs, stargz, binary, script] = yield* Effect.all([
+        Effect.forEach(
+          [...from.gvisor].filter(([release]) => plan.gvisor.install.includes(release)),
+          ([release, download]) => Effect.map(fetched(directory, `gvisor-${release}.tar.zstd`, download), (archive) => InstallGvisor.make({ release, archive })),
+          { concurrency: "unbounded" },
+        ),
+        fetchedIf(plan.stargz, "stargz-snapshotter.tar.gz", from.stargz),
+        fetchedIf(plan.k3s === "install", "k3s", from.k3s),
+        fetchedIf(plan.k3s === "install", "install.sh", from.installScript),
+        running && images ? pullAhead(kubeconfig, images) : Effect.void,
+      ], { concurrency: "unbounded" });
+      // Once all it needs is there, so that as little as can be starts on the cluster between this and its restart.
+      if (beforeRestart && running && (plan.k3s === "install" || plan.k3s === "restart")) {
+        yield* Effect.provide(beforeRestart({ stopsPods: plan.k3s === "install" || plan.stargz }), KubeApi.layer({ path: kubeconfig }));
       }
       // Read again just before a release is removed, as the downloads and the wait may have taken long: a pod made
       // meanwhile, under the RuntimeClass gvisor, which runs the current release until this up makes it anew, or a
@@ -529,17 +557,17 @@ const makeHostCluster = Effect.fnUntraced(function*({
         const forget = yield* onMachine(forgetInotifyStep);
         yield* root.run([
           ...(unit.loaded || stamp !== null
-            ? [RemoveNode.make({ ...(stamp?.firewall ? { firewall: { tool: stamp.firewall.tool, added: stamp.firewall.added } } : {}), ...(stamp?.zswap ? { zswap: true } : {}) })]
+            ? [RemoveNode.make({ ...(stamp?.firewall ? { firewall: { tool: stamp.firewall.tool, added: stamp.firewall.added } } : {}), ...(stamp?.swap ? { swap: true } : {}) })]
             : []),
           ...(storage && (yield* fs.exists(storagePath)) ? [RemoveStorage.make({ path: storagePath })] : []),
           ...(forget ? [forget] : []),
         ]);
       }),
 
-    zswap: (reclaim) =>
+    swap: (reclaim) =>
       Effect.gen(function*() {
         const { stamp } = yield* installed;
-        const steps = planZswap({ reclaim, stamp, digest: zswapDigest(), unit: yield* systemd.unit(ZSWAP_SERVICE) });
+        const steps = planSwap({ reclaim, stamp, digest: swapDigest(), unit: yield* systemd.unit(SWAP_SERVICE) });
         if (steps.length > 0) yield* root.run(steps);
       }),
 

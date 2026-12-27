@@ -48,6 +48,7 @@ import {
   NAMESPACE,
   neonName,
   otelEnv,
+  readyOnce,
   replicasOf,
   restrictedContainer,
   s3Endpoint,
@@ -55,6 +56,7 @@ import {
   sleeps,
   stackLabels,
   stackPodSpec,
+  unversioned,
 } from "./common.ts";
 import { replicaBudget, spread } from "./disruption.ts";
 import type { InstallConfig } from "./config.ts";
@@ -142,7 +144,7 @@ function loaderObjects(config: InstallConfig, environment: Environment): Kuberne
       strategy: { type: "Recreate" },
       selector: { matchLabels: selectorLabels(LOADER_COMPONENT) },
       template: {
-        metadata: { labels: stackLabels(LOADER_COMPONENT) },
+        metadata: { labels: unversioned(stackLabels(LOADER_COMPONENT)) },
         spec: {
           ...priority("component"),
           ...stackPodSpec(config),
@@ -166,7 +168,7 @@ function loaderObjects(config: InstallConfig, environment: Environment): Kuberne
             ],
             ports: [{ name: "metrics", containerPort: LAKE_METRICS_PORT }],
             // Live while its loads are not failing for long; ready once it has the lake open, under its lock, and its member of the group.
-            readinessProbe: { ...probe("/readyz"), periodSeconds: 10 },
+            ...readyOnce(probe("/readyz"), 10),
             livenessProbe: { ...probe("/healthz"), initialDelaySeconds: 60, periodSeconds: 30, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
             resources,
@@ -210,7 +212,7 @@ function passTemplate(config: InstallConfig, environment: Environment, pass: "ma
     backoffLimit: 2,
     activeDeadlineSeconds: 3600,
     template: {
-      metadata: { labels: stackLabels(pass === "reconcile" ? RECONCILE_COMPONENT : MAINTENANCE_COMPONENT) },
+      metadata: { labels: unversioned(stackLabels(pass === "reconcile" ? RECONCILE_COMPONENT : MAINTENANCE_COMPONENT)) },
       spec: {
         restartPolicy: "Never",
         ...priority("component"),
@@ -329,7 +331,7 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(QUERY_COMPONENT) },
       template: {
-        metadata: { labels: { ...stackLabels(QUERY_COMPONENT), ...MOVABLE } },
+        metadata: { labels: unversioned({ ...stackLabels(QUERY_COMPONENT), ...MOVABLE }) },
         spec: {
           // They serve Grafana's alerts, which never sleep.
           ...priority("floor"),
@@ -351,7 +353,7 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
             ],
             ports: [{ name: "query", containerPort: LAKE_QUERY_PORT }],
             // Ready once it has the lake open, so its Service sends no query to one that cannot read it.
-            readinessProbe: { httpGet: { path: "/readyz", port: "query" }, periodSeconds: 10 },
+            ...readyOnce({ httpGet: { path: "/readyz", port: "query" } }, 10),
             livenessProbe: { httpGet: { path: "/healthz", port: "query" }, periodSeconds: 30, failureThreshold: 3 },
             // Stopping, it answers the queries under way in it first, which its stop would end.
             lifecycle: { preStop: { exec: { command: ["node", "src/drain.ts"] } } },
@@ -389,7 +391,7 @@ function intakeObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(INTAKE_COMPONENT) },
       template: {
-        metadata: { labels: { ...stackLabels(INTAKE_COMPONENT), ...MOVABLE } },
+        metadata: { labels: unversioned({ ...stackLabels(INTAKE_COMPONENT), ...MOVABLE }) },
         spec: {
           ...priority("component"),
           ...stackPodSpec(config),
@@ -413,7 +415,7 @@ function intakeObjects(config: InstallConfig): KubernetesObject[] {
               { name: "OTEL_SERVICE_NAME", value: "alasio-lake-intake" },
             ],
             ports: [{ name: "metrics", containerPort: LAKE_METRICS_PORT }],
-            readinessProbe: { ...probe("/readyz"), periodSeconds: 10 },
+            ...readyOnce(probe("/readyz"), 10),
             // A batch being decoded holds its event loop a while: given time to answer.
             livenessProbe: { ...probe("/healthz"), initialDelaySeconds: 60, periodSeconds: 30, timeoutSeconds: 10, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },

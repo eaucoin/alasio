@@ -82,7 +82,9 @@
  * through, and which a record of the snapshot it was compacted from is read with, its manifest
  * the compaction's: a restore of it then reads the one image. One written late, of a snapshot
  * the workspace was released into before, is of none it is released into now, and read with
- * none. Each written whole or not at all, a file of its own synced then renamed over it, the
+ * none. A record the releases before 10.0.26 left names a snapshot alone, whose manifest is then
+ * the bucket's of the workspace's current snapshot, where that is it, or one compacted from it, as
+ * those releases restored it; it is of none otherwise. Each written whole or not at all, a file of its own synced then renamed over it, the
  * directory synced after.
  */
 import { execFile } from "node:child_process";
@@ -190,6 +192,15 @@ export const Compacted = Schema.Struct({ from: SnapshotId, manifest: Manifest })
   Schema.makeFilter(({ from, manifest }) => manifest.compactedFrom === from || "its manifest must be of a snapshot compacted from it"),
 );
 export type Compacted = typeof Compacted.Type;
+
+/** A Released as the releases before 10.0.26 recorded it: with no manifest. */
+const Unmanifested = Schema.Struct({
+  snapshot: SnapshotId,
+  release: Released.fields.release,
+  manifest: Schema.optional(Schema.Undefined),
+  memoryLimit: Released.fields.memoryLimit,
+  pod: Released.fields.pod,
+});
 
 /** The name of a workspace's record of the snapshot it was released into, beside its files. */
 const RELEASED_FILE = "released.json";
@@ -345,6 +356,8 @@ export interface WorkspacesOptions {
   readonly orphanGraceMs?: number;
   /** The node, as a clone's mark names it (CLONING_FILE): this machine's name, but for tests. */
   readonly node?: string;
+  /** The manifest of a workspace's current snapshot, as the bucket has it, which completes a record of none; none has one unless given. */
+  readonly current?: ((ref: WorkspaceRef) => Effect.Effect<Manifest | null, { readonly message: string }>) | undefined;
 }
 
 /** What a sweep did: the pods, `<namespace>/<pod>`, it detached, and those it left for their sandbox's end. */
@@ -511,7 +524,7 @@ async function writeRecord(file: string, text: string): Promise<void> {
 }
 
 export const makeWorkspaces = Effect.fnUntraced(function*(
-  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, mountRestarts = MOUNT_RESTARTS, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, cloneWithinMs = CLONE_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname() }: WorkspacesOptions,
+  { host, runsc, juicefs, mounted = fuseAt, reaches = reaching(lookOnNode(host)), workspacesRoot = WORKSPACES_ROOT, attachRoot = ATTACH_ROOT, mountRestarts = MOUNT_RESTARTS, agentUid = AGENT_UID, quotaSettleMs = QUOTA_SETTLE_MS, holds = holdsQuota(), quotaHeldWithinMs = QUOTA_HELD_WITHIN_MS, cloneWithinMs = CLONE_WITHIN_MS, own = OWN_MOUNTS, orphanGraceMs = ORPHAN_GRACE_MS, node = hostname(), current = () => Effect.succeed(null) }: WorkspacesOptions,
 ): Effect.fn.Return<Workspaces, never, Scope.Scope> {
   /** Each pod directory's lock of its detaches, held while one is under way. */
   const detaching = yield* RcMap.make({ lookup: (_directory: string) => Semaphore.make(1) });
@@ -521,6 +534,15 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
     !ENVIRONMENT.test(environment) || !isValidVolumeId(workspace)
       ? Effect.fail(refused(400, `no workspace is named ${environment}/${workspace}`))
       : Effect.succeed(join(workspacesRoot, environment, workspace, "files"));
+
+  /** `recorded`, a record of no manifest, of `ref`, with that of its current snapshot, as the module says; null where that is another. */
+  const manifested = (ref: WorkspaceRef, recorded: typeof Unmanifested.Type): Effect.Effect<Released | null, WorkspaceRefused> =>
+    current(ref).pipe(
+      Effect.mapError((error) => refused(503, `the snapshot ${ref.environment}/${ref.workspace} was released into could not be read: ${error.message}`)),
+      Effect.map((manifest) =>
+        manifest !== null && manifest.release === recorded.release && (manifest.snapshot === recorded.snapshot || manifest.compactedFrom === recorded.snapshot) ? { ...recorded, manifest } : null
+      ),
+    );
 
   /** Where the directory of `pod` of `namespace` is on the node, their names checked. */
   const podDirectory = (namespace: string, pod: string): Effect.Effect<string, WorkspaceRefused> =>
@@ -948,9 +970,11 @@ export const makeWorkspaces = Effect.fnUntraced(function*(
         // Read at once, the record and the compaction's.
         const [text, compactedText] = yield* Effect.all([onMount(what, () => readRecord(join(directory, RELEASED_FILE))), onMount(what, () => readRecord(join(directory, COMPACTED_FILE)))], { concurrency: 2 });
         if (text === null) return null;
-        const released = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Released))(text).pipe(
+        const recorded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Union([Released, Unmanifested])))(text).pipe(
           Effect.mapError(() => refused(500, `${ref.environment}/${ref.workspace}'s record of its release is not one`)),
         );
+        const released = recorded.manifest === undefined ? yield* manifested(ref, recorded) : recorded;
+        if (released === null) return null;
         // One that is not of the workspace, or not of a compaction, is of none it was released into.
         const compacted = compactedText === null ? null : Option.getOrNull(Schema.decodeUnknownOption(Schema.fromJsonString(Compacted))(compactedText));
         const of = compacted !== null && compacted.from === released.snapshot && compacted.manifest.release === released.release &&

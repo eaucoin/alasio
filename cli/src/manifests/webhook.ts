@@ -24,7 +24,7 @@ import type { KubernetesObject, V1ContainerPort, V1Deployment, V1Service } from 
 
 import { imageReference } from "../images.ts";
 import { LOG_BROKERS, logPrincipalSecret } from "./log.ts";
-import { componentName, imagePullSecrets, labels, NAMESPACE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
+import { componentName, imagePullSecrets, labels, NAMESPACE, readyOnce, replicasOf, restrictedContainer, restrictedPod, selectorLabels, unversioned } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 import { GATEWAY, GATEWAY_PORT } from "./sandbox-gateway.ts";
@@ -66,7 +66,7 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
       ...(webhook.exposure === "loadBalancer" ? {} : { strategy: { type: "Recreate" } }),
       selector: { matchLabels: selectorLabels(WEBHOOK_COMPONENT) },
       template: {
-        metadata: { labels: labels(WEBHOOK_COMPONENT) },
+        metadata: { labels: unversioned(labels(WEBHOOK_COMPONENT)) },
         spec: {
           ...priority("floor"),
           automountServiceAccountToken: false,
@@ -100,7 +100,7 @@ export function webhookObjects(config: InstallConfig): KubernetesObject[] {
                 : []),
             ],
             ports: [https, { name: "health", containerPort: WEBHOOK_HEALTH_PORT }],
-            readinessProbe: { httpGet: { path: "/readyz", port: "health" }, periodSeconds: 5 },
+            ...readyOnce({ httpGet: { path: "/readyz", port: "health" } }, 5),
             livenessProbe: { httpGet: { path: "/healthz", port: "health" }, periodSeconds: 20, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
             resources: webhook.resources,

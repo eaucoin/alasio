@@ -29,7 +29,7 @@
 import type { KubernetesObject, V1ConfigMap, V1Container, V1EnvVar, V1EnvVarSource, V1PodSpec, V1Service, V1StatefulSet } from "@kubernetes/client-node";
 
 import { imageReference } from "../images.ts";
-import { claimSpec, imagePullSecrets, labels, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels, sha256, stackPlacement } from "./common.ts";
+import { claimSpec, imagePullSecrets, labels, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels, sha256, stackPlacement, STOPPED_WITHIN_ANNOTATION, unversioned } from "./common.ts";
 import type { Image, InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -162,13 +162,15 @@ export function valkeyObjects(config: InstallConfig, instance: ValkeyInstance, s
   const statefulSet: V1StatefulSet = {
     apiVersion: "apps/v1",
     kind: "StatefulSet",
-    metadata,
+    // Its server ends within a second or two, all it took on its append-only file already; beside it, the sidecar of the
+    // releases up to 10.0.40 ended with its pod's grace alone.
+    metadata: { ...metadata, annotations: { [STOPPED_WITHIN_ANNOTATION]: "5" } },
     spec: {
       serviceName: name,
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: labels(component), annotations: { "checksum/config": sha256(conf) } },
+        metadata: { labels: unversioned(labels(component)), annotations: { "checksum/config": sha256(conf) } },
         spec: {
           ...priority("platform"),
           ...valkeyPod(config),

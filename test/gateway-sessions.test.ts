@@ -142,8 +142,8 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       freeze: (node, namespace, pod) => Effect.sync(() => void asked.push(`freeze ${node} ${namespace}/${pod}`)),
       thaw: (node, namespace, pod) => Effect.sync(() => void asked.push(`thaw ${node} ${namespace}/${pod}`)),
       abortRelease: (node, request) => Effect.sync(() => (asked.push(`abort ${node} ${request.pod}`), true)),
-      // And reclaimed into zswap, a 512 MiB sandbox's, in 128 MiB.
-      reclaim: (node, namespace, pod) => Effect.sync(() => (asked.push(`reclaim ${node} ${namespace}/${pod}`), { outcome: "reclaimed" as const, requestedBytes: 512 * 1024 ** 2, movedBytes: 512 * 1024 ** 2, zswapBytes: 128 * 1024 ** 2 })),
+      // And a 512 MiB sandbox's memory moved to its node's swap.
+      reclaim: (node, namespace, pod) => Effect.sync(() => (asked.push(`reclaim ${node} ${namespace}/${pod}`), { outcome: "reclaimed" as const, requestedBytes: 512 * 1024 ** 2, movedBytes: 512 * 1024 ** 2 })),
       checkpoint: (node, request) =>
         Effect.gen(function*() {
           asked.push(`checkpoint ${node} ${request.pod}${request.live ? " live" : ""}`);
@@ -881,7 +881,7 @@ test("an idle session whose freeze would bring its node over its budget of what 
   }
 });
 
-test("a frozen session idle past the policy's point for its reclaim is reclaimed into zswap by its node's agent, its Lease marked so and tier T1 still, counted as reclaim; released for its node's budget, it is released into its idle save, never thawed nor saved", async () => {
+test("a frozen session idle past the policy's point for its reclaim has its memory moved to its node's swap by its node's agent, its Lease marked so and tier T1 still, counted as reclaim; released for its node's budget, it is released into its idle save, never thawed nor saved", async () => {
   const env = await environment(1, { gvisor: true });
   const stand = await bayma();
   const recorded = agents();
@@ -894,7 +894,7 @@ test("a frozen session idle past the policy's point for its reclaim is reclaimed
       current: () => Effect.succeed({ snapshot: "s-live", release: "r1", durability: "store", live: { stateDir: "/state", generation: 1, running: [] } } as unknown as Manifest),
     };
     // Reclaimed once idle 2 s, as the policy would say of a node far under pressure.
-    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, memoryFreshMs: 0, reclaim: true, reclaimOf: () => ({ reclaimAfterMs: 2_000, faultMs: 926 }) };
+    const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, memoryFreshMs: 0, reclaim: true, reclaimOf: () => ({ reclaimAfterMs: 2_000 }) };
     const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents);
     const { key, pod } = await frozenSession(env, of, stand, recorded, "fs-reclaimed");
     // Each sweep a gateway's started anew, which asks of each binding at once, its Lease stamped as the test says.
@@ -910,7 +910,7 @@ test("a frozen session idle past the policy's point for its reclaim is reclaimed
     assert.equal(decided["alasio.gateway.tier=T1,alasio.gateway.tier.decision=reclaim"], 1);
     assert.deepEqual(recorded.asked.filter((each) => each.startsWith("reclaim ")), [`reclaim node-a ${env.namespace}/${pod}`]);
     const lease = await run(readLease(env.none, key));
-    assert.deepEqual([lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.["alasio.dev/reclaimed"]], ["T1", `${512 * 1024 ** 2}/${128 * 1024 ** 2}`]);
+    assert.deepEqual([lease?.metadata?.annotations?.[TIER_ANNOTATION], lease?.metadata?.annotations?.["alasio.dev/reclaimed"]], ["T1", String(512 * 1024 ** 2)]);
     // Reclaimed already: not asked again.
     assert.deepEqual(await sweep(), []);
     assert.equal(recorded.asked.filter((each) => each.startsWith("reclaim ")).length, 1);
@@ -944,7 +944,7 @@ test("where the gateway reclaims none, a frozen session whose Lease says it was 
     const { key, pod } = await frozenSession(env, of, stand, recorded, "fs-was-reclaimed");
     const lease = await run(readLease(env.none, key));
     assert.ok(lease);
-    await run(markReclaimed(lease, { movedBytes: 512 * 1024 ** 2, zswapBytes: 128 * 1024 ** 2 }));
+    await run(markReclaimed(lease, { movedBytes: 512 * 1024 ** 2 }));
     const sweep = async () => Effect.runPromise(Effect.provide((await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze }, nodeAgents)).sessions.sweep, Layer.fresh(KubeClient.layer)));
     node.budgetedBytes = node.budgetBytes + 1;
     recorded.asked.splice(0);
@@ -970,8 +970,8 @@ test("a reclaimed session thawed on a node whose memory would fall short of the 
     const thawed = await frozenSession(env, of, stand, recorded, "fs-thawed");
     await run(touchLease(env.none, other.key, Date.now() - 1_000));
     const lease = await run(readLease(env.none, thawed.key));
-    assert.ok(lease && (await run(markReclaimed(lease, { movedBytes: 1024 ** 3, zswapBytes: 256 * 1024 ** 2 }))));
-    // 768 MiB coming back into what leaves 512 MiB above the trigger.
+    assert.ok(lease && (await run(markReclaimed(lease, { movedBytes: 1024 ** 3 }))));
+    // 1 GiB coming back into what leaves 512 MiB above the trigger.
     node.availableBytes = TRIGGER_BYTES + 512 * 1024 ** 2;
     const before = await releasedFor(env.namespace, "room");
     recorded.asked.splice(0);

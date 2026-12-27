@@ -10,7 +10,7 @@
 import type { KubernetesObject, V1Deployment } from "@kubernetes/client-node";
 
 import { imageReference } from "../images.ts";
-import { componentName, imagePullSecrets, labels, NAMESPACE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
+import { componentName, imagePullSecrets, labels, NAMESPACE, replicasOf, restrictedContainer, restrictedPod, selectorLabels, unversioned } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 
@@ -29,7 +29,7 @@ export function headroomObjects(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels("headroom") },
       template: {
-        metadata: { labels: labels("headroom") },
+        metadata: { labels: unversioned(labels("headroom")) },
         spec: {
           ...priority("headroom"),
           automountServiceAccountToken: false,

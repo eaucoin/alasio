@@ -37,12 +37,14 @@ import {
   letGoForRoom,
   MOVABLE,
   NAMESPACE,
+  readyOnce,
   replicasOf,
   restrictedContainer,
   restrictedPod,
   scaled,
   script,
   selectorLabels,
+  unversioned,
 } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { replicaBudget, replicated, spread } from "./disruption.ts";
@@ -114,7 +116,7 @@ export function grafanaObjects(config: InstallConfig): KubernetesObject[] {
       strategy: replicated(scaling) ? { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } } : { type: "Recreate" },
       selector: { matchLabels: selectorLabels("grafana") },
       template: {
-        metadata: { labels: { ...labels("grafana"), ...MOVABLE } },
+        metadata: { labels: unversioned({ ...labels("grafana"), ...MOVABLE }) },
         spec: {
           automountServiceAccountToken: false,
           enableServiceLinks: false,
@@ -159,7 +161,7 @@ export function grafanaObjects(config: InstallConfig): KubernetesObject[] {
               { name: "http", containerPort: GRAFANA_PORT },
               ...(ha ? [{ name: "gossip-tcp", containerPort: GOSSIP_PORT, protocol: "TCP" }, { name: "gossip-udp", containerPort: GOSSIP_PORT, protocol: "UDP" }] : []),
             ],
-            readinessProbe: { httpGet: { path: "/api/health", port: "http" }, periodSeconds: 10 },
+            ...readyOnce({ httpGet: { path: "/api/health", port: "http" } }, 10),
             // Its first start migrates its database, which takes a minute or so.
             livenessProbe: { httpGet: { path: "/api/health", port: "http" }, initialDelaySeconds: 180, periodSeconds: 30, failureThreshold: 3 },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },

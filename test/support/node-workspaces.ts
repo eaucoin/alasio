@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 
 import { Effect, Exit, Scope } from "effect";
 
+import type { Manifest } from "../../src/node-agent/agent.ts";
 import type { HostCommands } from "../../src/node-agent/host.ts";
 import { makeJuicefs } from "../../src/node-agent/juicefs.ts";
 import { RunscError } from "../../src/node-agent/runsc.ts";
@@ -101,6 +102,8 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0, c
   // The workspaces whose quota the node's mount does not hold, by name, as a test says; and each look at one, `<directory> <root>`.
   const unheld = new Set<string>();
   const looks: string[] = [];
+  // Each workspace's current snapshot in the bucket, by its name, as a test says; and whether the bucket answers.
+  const bucket = { current: new Map<string, Manifest>(), fails: false };
   // The scope the workspaces' locks live in, closed as the test is done.
   const scope = Scope.makeUnsafe();
   const workspaces = Effect.runSync(makeWorkspaces({
@@ -133,6 +136,7 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0, c
     workspacesRoot,
     attachRoot,
     mountRestarts: join(root, "mount-restarts"),
+    current: (ref) => Effect.suspend(() => bucket.fails ? Effect.fail({ message: "the bucket does not answer" }) : Effect.succeed(bucket.current.get(ref.workspace) ?? null)),
     agentUid: process.getuid?.() ?? 1000,
     quotaSettleMs: 0,
     own: {
@@ -161,7 +165,7 @@ export function workspacesNode({ quotaHeldWithinMs = 1_000, orphanGraceMs = 0, c
   const pod = (name: string, namespace = "main") => mkdirSync(join(attachRoot, namespace, name), { recursive: true });
   /** What JuiceFS's command was run with, a call a line. */
   const juicefsCalls = () => (existsSync(join(root, "juicefs.log")) ? readFileSync(join(root, "juicefs.log"), "utf8").trim().split("\n") : []);
-  return { root, workspacesRoot, attachRoot, mounts, stuck, busy, ran, tokenAtMount, running, annotations, execs, hooks, runscFails, storage, unreachable, unheld, looks, workspaces, files, pod, juicefsCalls, inconsistentChecks, checksFail, checksHold, clones, ownMounts, unmounts, done: () => {
+  return { root, workspacesRoot, attachRoot, mounts, stuck, busy, ran, tokenAtMount, running, annotations, execs, hooks, runscFails, storage, unreachable, unheld, looks, bucket, workspaces, files, pod, juicefsCalls, inconsistentChecks, checksFail, checksHold, clones, ownMounts, unmounts, done: () => {
     Effect.runSync(Scope.close(scope, Exit.void));
     rmSync(root, { recursive: true, force: true });
   } };

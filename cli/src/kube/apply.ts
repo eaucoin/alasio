@@ -7,7 +7,8 @@
  * (the Neon setup, which makes the Secrets the stack mounts); once each policy of pods holds
  * them as applied, the workloads: those applied first (APPLIED_FIRST_ANNOTATION), waited for
  * until ready, then the rest; each that rolls with what it reads (ROLLS_WITH_CONFIG_ANNOTATION)
- * given the checksum of the ConfigMaps and Secrets it reads as they are then; each that names
+ * given the checksum of the ConfigMaps and Secrets it reads as they are then, and each whose pods
+ * a release before labelled with its version kept so where that alone would replace them; each that names
  * others of them it waits for (APPLIED_AFTER_ANNOTATION) applied only once those are ready,
  * and each that names DaemonSets (APPLIED_ONCE_ROLLED_ANNOTATION) once those have rolled on the
  * Ready nodes they run a pod on, or ROLLED_WAIT has passed; then what
@@ -23,6 +24,7 @@
  * here where it has not within a minute, as it does not run.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import type { KubernetesObject, V1ConfigMap, V1Container, V1DaemonSet, V1Deployment, V1Pod, V1PodSpec, V1Secret, V1StatefulSet } from "@kubernetes/client-node";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
@@ -35,6 +37,7 @@ import {
   CONFIG_READ_ANNOTATION,
   RELEASE,
   ROLLS_WITH_CONFIG_ANNOTATION,
+  VERSION_LABEL,
 } from "../manifests/common.ts";
 import { describeRef, FIELD_MANAGER, hasStatus, type Kind, kind, type KindName, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./api.ts";
 import { atNone, awaitPlatformRoom, letGoForRoomOf, makeRollPlan, type NoRoomForPlatform, type RoomPlan, roomPlanOf, STAMPED, withTemplateHash } from "./room.ts";
@@ -202,7 +205,7 @@ const policiesInForce = Effect.fnUntraced(function*(objects: readonly Kubernetes
 });
 
 /** The installation's objects of `kinds`, as it has them now: none of a kind whose CRD the cluster lacks. */
-const installed = (kinds: readonly Kind[]): Effect.Effect<KubernetesObject[], KubeApiError, KubeApi> =>
+export const installed = (kinds: readonly Kind[]): Effect.Effect<KubernetesObject[], KubeApiError, KubeApi> =>
   Effect.flatMap(KubeApi, (kube) =>
     Effect.forEach(kinds, (each) => kube.list(each, { labelSelector: INSTALLATION_SELECTOR }).pipe(Effect.catchIf(hasStatus(404), () => Effect.succeed([]))), { concurrency: 4 }).pipe(
       Effect.map((lists) => lists.flat()),
@@ -393,6 +396,40 @@ const withConfigRead = Effect.fnUntraced(function*(object: KubernetesObject): Ef
   return annotated;
 });
 
+/** A workload whose pods its template makes. */
+type Templated = V1Deployment | V1StatefulSet | V1DaemonSet;
+
+/** `workload`, its pod template's label VERSION_LABEL `version`. */
+const withVersion = (workload: Templated, version: string): Templated => {
+  const template = workload.spec?.template;
+  return { ...workload, spec: { ...workload.spec, template: { ...template, metadata: { ...template?.metadata, labels: { ...template?.metadata?.labels, [VERSION_LABEL]: version } } } } } as Templated;
+};
+
+/**
+ * `object`, where its pods are given no release's version (../manifests/common.ts unversioned) and
+ * the cluster's of it has one in its template, as a release that gave them one left it, with that
+ * version kept where the template is otherwise as the cluster has it, as a dry run of the apply
+ * says: so its pods run on, where they would all be replaced for the label's going alone. Any
+ * other as it is.
+ */
+const withVersionKept = Effect.fnUntraced(function*(object: KubernetesObject): Effect.fn.Return<KubernetesObject, KubeApiError, KubeApi> {
+  if (!WORKLOADS.some((name) => name === object.kind)) return object;
+  const workload = object as Templated;
+  if (workload.spec?.template.metadata?.labels?.[VERSION_LABEL] !== undefined) return object;
+  const kube = yield* KubeApi;
+  const live = (yield* kube.get<Templated>(refOf(object)))?.spec?.template;
+  const version = live?.metadata?.labels?.[VERSION_LABEL];
+  if (version === undefined) return object;
+  const kept = withVersion(workload, version);
+  // One the cluster refuses is refused as it is applied.
+  const applied = yield* kube.dryApply(kept).pipe(Effect.catchIf(({ status }) => status !== undefined && status < 500, () => Effect.succeed(null)));
+  return isDeepStrictEqual((applied as Templated | null)?.spec?.template, live) ? kept : object;
+});
+
+/** The workloads `objects` as an apply gives them now: with the checksum of what they read (withConfigRead), and the version the cluster's keep (withVersionKept). */
+const asApplied = (objects: readonly KubernetesObject[]): Effect.Effect<readonly KubernetesObject[], KubeApiError, KubeApi> =>
+  Effect.forEach(objects, (object) => Effect.flatMap(withConfigRead(object), withVersionKept), { concurrency: 8 });
+
 /** `objects`, each Deployment and DaemonSet given the hash of its template, which says whether an apply rolls it (./room.ts). */
 const stamped = (objects: readonly KubernetesObject[]): readonly KubernetesObject[] =>
   objects.map((object) => ((STAMPED as readonly string[]).includes(object.kind ?? "") ? withTemplateHash(object as V1Deployment | V1DaemonSet) : object));
@@ -407,7 +444,7 @@ const stamped = (objects: readonly KubernetesObject[]): readonly KubernetesObjec
  */
 export const roomForInstallation = Effect.fnUntraced(function*(objects: readonly KubernetesObject[], letGo?: (pod: V1Pod) => boolean): Effect.fn.Return<RoomPlan | null, KubeApiError, KubeApi> {
   const workloads = objects.map(labelled).filter((object) => PHASES.some((phase) => phase.includes("Deployment") && phase.some((name) => name === object.kind)));
-  return yield* roomPlanOf(stamped(yield* Effect.forEach(workloads, withConfigRead)), yield* installed(STAMPED.map(kind)), letGo);
+  return yield* roomPlanOf(stamped(yield* asApplied(workloads)), yield* installed(STAMPED.map(kind)), letGo);
 });
 
 /** Whether `object` is applied before the rest of its phase (APPLIED_FIRST_ANNOTATION). */
@@ -476,9 +513,10 @@ const applyPhases = Effect.fnUntraced(function*(
   for (const phase of PHASES) {
     const kinds = objects.filter((object) => phase.some((name) => name === object.kind));
     // The workloads as what they read is now, the Jobs that make it run.
-    let batch: readonly KubernetesObject[] = phase.includes("Deployment") ? yield* Effect.forEach(kinds, withConfigRead) : kinds;
+    let batch: readonly KubernetesObject[] = phase.includes("Deployment") ? yield* asApplied(kinds) : kinds;
     if (phase.includes("Job")) {
-      for (const job of batch) yield* runJob(job, options);
+      // At once, as none of an installation's waits for another.
+      yield* Effect.forEach(batch, (job) => runJob(job, options), { concurrency: "unbounded", discard: true });
       continue;
     }
     if (phase.includes("PriorityClass")) yield* replaceChangedClasses(batch, options);
@@ -529,7 +567,9 @@ const applyPhases = Effect.fnUntraced(function*(
       const later = part.filter((object) => appliedOnceReady(object, batch).length > 0);
       // And, beside them, those held for DaemonSets to roll (APPLIED_ONCE_ROLLED_ANNOTATION), which ROLLED_WAIT bounds, and
       // which fail nothing: neither holds the other, nor does a wait of the first that fails keep the second from being applied.
-      const rolledFirst = part.filter((object) => !later.includes(object) && appliedOnceRolled(object, batch).length > 0);
+      // None where the cluster has neither it nor any of those yet, as nothing of a release before runs then.
+      const rolledFirst = yield* Effect.filter(part.filter((object) => !later.includes(object) && appliedOnceRolled(object, batch).length > 0), (object) =>
+        Effect.map(Effect.forEach([refOf(object), ...appliedOnceRolled(object, batch)], (ref) => kube.get(ref)), (found) => found.some((each) => each !== null)));
       const now = yield* rollPlan.plan(part.filter((object) => !later.includes(object) && !rolledFirst.includes(object)));
       yield* Effect.forEach(now, (object) => kube.apply(object), { concurrency: 8, discard: true });
       const afterReady = Effect.forEach(later, (object) =>

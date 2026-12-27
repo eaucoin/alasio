@@ -9,8 +9,9 @@ import { inotifyStep, requireLocalMachine } from "../cluster/machine.ts";
 import { Root } from "../cluster/root.ts";
 import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { baselineShortfalls } from "../cpu-baseline.ts";
-import { checkInstallation, install, type Installed } from "../install.ts";
+import { checkInstallation, install, type Installed, newImages } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
+import { splitPolicies } from "../kube/policies.ts";
 import { NAMESPACE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
 import { describeTarget, dockerCluster, kubeApi, type ResolvedTarget, resolveTarget } from "../target.ts";
@@ -20,8 +21,8 @@ import { timeoutFlag, waitOptions } from "./common.ts";
  * Makes or starts the cluster on this machine when it is the target, once this machine is
  * one it runs on, its inotify limits raised, as root, where they are too low, writing its
  * kubeconfig: k3s on the machine itself, with what it changes as root at once, or in
- * Docker; nothing for another. What `options` say is run before the pods of a cluster that
- * runs are stopped, as up restarts it.
+ * Docker; nothing for another. What `options` say is run and pulled before a cluster that runs
+ * is restarted.
  */
 export const ensureCluster = <E = never>(target: ResolvedTarget, options: UpOptions<E> = {}) =>
   Effect.gen(function*() {
@@ -36,12 +37,12 @@ export const ensureCluster = <E = never>(target: ResolvedTarget, options: UpOpti
   });
 
 /**
- * alasio's swap for frozen sessions on this machine, as `reclaim` says (../cluster/zswap.ts): once alasio is applied, its
+ * alasio's swap for frozen sessions on this machine, as `reclaim` says (../cluster/swap.ts): once alasio is applied, its
  * node agents rolled, so they reclaim nothing before it is on and have let go of what they opened before it goes. Only k3s
  * on this machine has one; the configuration refuses reclaims of another target.
  */
-export const ensureZswap = (target: ResolvedTarget, reclaim: boolean) =>
-  target._tag === "Host" ? Effect.provide(Effect.flatMap(HostCluster, (cluster) => cluster.zswap(reclaim)), HostCluster.layer(target.cluster)) : Effect.void;
+export const ensureSwap = (target: ResolvedTarget, reclaim: boolean) =>
+  target._tag === "Host" ? Effect.provide(Effect.flatMap(HostCluster, (cluster) => cluster.swap(reclaim)), HostCluster.layer(target.cluster)) : Effect.void;
 
 /** The cluster on this machine alasio made is stopped, so what an upgrade would refuse cannot be checked before it changes the machine. */
 export class ClusterStopped extends Schema.TaggedError<ClusterStopped>()("ClusterStopped", {
@@ -107,11 +108,11 @@ export const announce = (target: ResolvedTarget, { bot, claude, cpuBaseline, api
 export const bringUp = Effect.fnUntraced(function*(config: OperatorConfig, timeout: Parameters<typeof waitOptions>[0]) {
   const target = yield* resolveTarget(config);
   yield* refuseFirst(target, Effect.asVoid(checkInstallation(config)), "go on");
-  yield* ensureCluster(target);
+  yield* ensureCluster(target, { images: newImages(config), beforeRestart: () => splitPolicies });
   // The install's deadline, from when its waits start: what the API server is too busy for asked again until then at most.
   const busyUntil = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
   const installed = yield* Effect.provide(install(config, waitOptions(timeout)), kubeApi(target, { busyUntil }));
-  yield* ensureZswap(target, reclaims(config));
+  yield* ensureSwap(target, reclaims(config));
   yield* announce(target, installed);
 });
 
