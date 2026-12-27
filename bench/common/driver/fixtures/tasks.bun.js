@@ -209,7 +209,6 @@ async function typescriptBuild() {
   };
   const errors = await built(1, 600_000);
   if (errors !== 0) throw new Error(`the first build ended with ${errors} errors: ${fs.readFileSync(log, "utf8").slice(-1000)}`);
-  let builds = [...fs.readFileSync(log, "utf8").matchAll(/Found (\d+) errors?/gu)].length;
   // Every process under the compiler's: its launcher starts the compiler itself.
   const tree = () => {
     const parents = fs.readdirSync("/proc").filter((name) => /^\d+$/u.test(name)).flatMap((pid) => {
@@ -233,13 +232,20 @@ async function typescriptBuild() {
     },
     async verified() {
       const kept = check(`the project has ${files(root)} files, not ${counted}`, files(root) === counted);
-      // A file changed: the compiler that was watching notices, and says what is wrong; and again once it is put right.
+      // A file changed: the compiler that was watching notices, and says what is wrong; and again once it is put right. It may build
+      // one save twice, as it hears of the truncation and of the writing apart, so its last answer counts, not its next.
       const target = path.join(root, "src", "module0.ts");
       const before = fs.readFileSync(target, "utf8");
-      fs.writeFileSync(target, before.replace("value0: number = 0", 'value0: number = "wrong"'));
-      const wrong = await built(++builds, 60_000);
-      fs.writeFileSync(target, before.replace("value0: number = 0", "value0: number = 4242"));
-      const right = wrong === null ? null : await built(++builds, 60_000);
+      const answers = async (text, wanted) => {
+        const from = fs.readFileSync(log, "utf8").length;
+        fs.writeFileSync(target, before.replace("value0: number = 0", text));
+        for (const deadline = Date.now() + 60_000; ; await pause(50)) {
+          const last = [...fs.readFileSync(log, "utf8").slice(from).matchAll(/Found (\d+) errors?/gu)].at(-1)?.[1];
+          if (last === String(wanted) || Date.now() > deadline || watcher.exitCode !== null) return last === undefined ? null : Number(last);
+        }
+      };
+      const wrong = await answers('value0: number = "wrong"', 1);
+      const right = await answers("value0: number = 4242", 0);
       const out = fs.readFileSync(path.join(root, "out", "module0.js"), "utf8");
       return {
         file: kept,
