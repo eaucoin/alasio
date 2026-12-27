@@ -895,8 +895,6 @@ if (inShard("upgrade")) {
     const imagesHeld = async () =>
       (JSON.parse(await onNode("", "k3s crictl images --output json")) as { images: { repoDigests?: string[] }[] }).images.flatMap(({ repoDigests }) => repoDigests ?? []);
     let imagesBefore: readonly string[] = [];
-    /** When the cut-over that upgraded the installation began. */
-    let cutOverBegan = 0;
     test(`on ${PREVIOUS}: an image an earlier release left on the machine`, { timeout: 10 * 60_000 }, async () => {
       await onNode("", `k3s crictl pull ${LEFT_IMAGE}`);
       imagesBefore = await imagesHeld();
@@ -918,7 +916,6 @@ if (inShard("upgrade")) {
     });
 
     test(`the cut-over from ${PREVIOUS}, failing past its point of no return, before the upgrade, goes on with it when run again, its checks not run again`, { timeout: 60 * 60_000 }, async () => {
-      cutOverBegan = Date.now();
       const failed = await cutOver({ failAt: "past-the-point-of-no-return" });
       assert.notEqual(failed.code, 0, failed.stdout);
       assert.match(failed.stderr, /past the point of no return: a run again goes on from here\n[^]*FAILED: a failure injected past the point of no return, before the upgrade\n$/u);
@@ -978,7 +975,7 @@ if (inShard("upgrade")) {
       assert.deepEqual(imagesBefore.filter((image) => !held.includes(image)), [LEFT_IMAGE]);
     });
 
-    test(`no container of Neon's image holds a copy of what the image has at the volume it declares, but one ${PREVIOUS} made, ended, of a Job kept in its CronJob's history`, async (t) => {
+    test(`no container of Neon's image holds a copy of what the image has at the volume it declares, but one ended, of a Job ${PREVIOUS}'s CronJob made, kept in its history`, async (t) => {
       const containers = "/var/lib/rancher/k3s/agent/containerd/io.containerd.grpc.v1.cri/containers";
       const copies = (await onNode("", `find ${containers} -name postgres_install.tar.gz`)).split("\n").filter(Boolean);
       for (const id of new Set(copies.map((path) => path.slice(containers.length + 1).split("/")[0] ?? ""))) {
@@ -986,8 +983,13 @@ if (inShard("upgrade")) {
         const pod = `${status.labels["io.kubernetes.pod.namespace"]}/${status.labels["io.kubernetes.pod.name"]}`;
         const said = `${pod} ${status.labels["io.kubernetes.container.name"]}, made at ${status.createdAt}, ${status.state}`;
         t.diagnostic(said);
-        const owners = (await kube.get<V1Pod>(ref("Pod", pod.split("/")[1] ?? "", NAMESPACE)))?.metadata?.ownerReferences ?? [];
-        assert.ok(status.state === "CONTAINER_EXITED" && Date.parse(status.createdAt) < cutOverBegan && owners.some(({ kind }) => kind === "Job"), said);
+        // A Job keeps the template it was made with, the pods it tries again with included: one made before the upgrade applied its
+        // CronJob anew mounts nothing over the volume, whenever its pod ran.
+        const of = await kube.get<V1Pod>(ref("Pod", pod.split("/")[1] ?? "", NAMESPACE));
+        const container = [...(of?.spec?.initContainers ?? []), ...(of?.spec?.containers ?? [])].find(({ name }) => name === status.labels["io.kubernetes.container.name"]);
+        const templateBefore = container !== undefined && !(container.volumeMounts ?? []).some(({ mountPath }) => mountPath === "/data");
+        const ofJob = (of?.metadata?.ownerReferences ?? []).some(({ kind }) => kind === "Job");
+        assert.ok(status.state === "CONTAINER_EXITED" && ofJob && templateBefore, said);
       }
     });
 

@@ -475,7 +475,8 @@ test("a request that comes once a session's pod is frozen, the front's watches h
   t.diagnostic(`the request that came once the pod was frozen was answered in ${answered.tookMs} ms`);
   answeredPromptly(answered, "the request that came once the pod was frozen");
   assert.equal(stand.reachedFrozen, 0);
-  assert.deepEqual(asked, [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
+  // Thawed again once its Lease is marked running, which may be by now.
+  assert.deepEqual(asked.slice(0, 2), [`freeze node-a ${env.namespace}/none-0`, `thaw node-a ${env.namespace}/none-0`]);
   const ofIts = reads.filter(({ call }) => call.endsWith(` ${leaseName(key)}`) || call.includes(keyHash(key)));
   assert.deepEqual(ofIts.filter(({ thawed }) => thawed === 0), [], JSON.stringify(reads));
   await eventually("its Lease running", async () => ((await tierOf(env.pool, key)) === "T0" || undefined));
