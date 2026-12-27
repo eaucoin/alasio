@@ -18,6 +18,7 @@ import type {
   V1PersistentVolumeClaimSpec,
   V1PodSecurityContext,
   V1PodSpec,
+  V1Probe,
   V1SecurityContext,
   V1Volume,
   V1VolumeMount,
@@ -96,6 +97,14 @@ export const APPLIED_FIRST_ANNOTATION = "alasio.dev/applied-first";
  */
 export const ROLLS_WITH_CONFIG_ANNOTATION = "alasio.dev/rolls-with-config";
 
+/**
+ * The annotation of a workload whose pods, stopping for this many seconds, are deleted outright as an apply waits for
+ * them, though their grace is longer (../kube/rollout.ts): for one whose pods of a release before hold a container no
+ * signal ends, which would keep the workload away for the whole of a grace its server needs little of. Its servers each
+ * hold their volume's lock (./volume-lock.ts), so the next waits for one that has not ended yet.
+ */
+export const STOPPED_WITHIN_ANNOTATION = "alasio.dev/stopped-within-seconds";
+
 /** The annotation of the pod template of a workload that rolls with what it reads: a checksum of what each ConfigMap and Secret its pods read holds. */
 export const CONFIG_READ_ANNOTATION = "checksum/config-read";
 
@@ -149,7 +158,7 @@ export function labels(component: string): Labels {
   return {
     "app.kubernetes.io/name": "alasio",
     "app.kubernetes.io/instance": RELEASE,
-    "app.kubernetes.io/version": VERSION,
+    [VERSION_LABEL]: VERSION,
     "app.kubernetes.io/managed-by": "alasio",
     "app.kubernetes.io/part-of": "alasio",
     "app.kubernetes.io/component": component,
@@ -164,13 +173,18 @@ export function stackLabels(component: string): Labels {
   return { ...labels(component), "alasio.dev/stack": "neon" };
 }
 
+/** The label that says the release an object is of. */
+export const VERSION_LABEL = "app.kubernetes.io/version";
+
 /**
- * Labels as a StatefulSet's claim template carries them: `of`, but the release's version,
- * as Kubernetes changes no StatefulSet's claim templates, which the version would change at
- * each release, every upgrade refused.
+ * `of`, but the release's version: as a StatefulSet's claim template carries its labels, which
+ * Kubernetes changes for none, so that the version would have every upgrade refused; and as the
+ * pods do of what a release may leave as it is, the data stack, KEDA and VPA among them, which the
+ * version alone would replace at every release. The pods of alasio and of its pools carry it, as
+ * the node agents', whose release the sandbox gateway reads by it.
  */
-export function claimLabels(of: Labels): Labels {
-  const { "app.kubernetes.io/version": _version, ...kept } = of;
+export function unversioned(of: Labels): Labels {
+  const { [VERSION_LABEL]: _version, ...kept } = of;
   return kept;
 }
 
@@ -357,6 +371,24 @@ export function waitFor(config: InstallConfig, name: string, url: string): V1Con
 export function waitForObjectStore(config: InstallConfig): V1Container[] {
   return config.objectStore.bundled.enabled ? [waitFor(config, "object-store", `http://${componentName("seaweedfs")}:8333/healthz`)] : [];
 }
+
+/**
+ * The probes of a container that is ready once `probe` succeeds: looked at every second until it first does, so what
+ * waits for it goes on at once, as an upgrade waits for each part it rolls; then every `periodSeconds`, or never again
+ * where none is given. One that has not succeeded within ten minutes is started again.
+ */
+export const readyOnce = (probe: V1Probe, periodSeconds?: number): Pick<V1Container, "startupProbe" | "readinessProbe"> => ({
+  startupProbe: { ...probe, periodSeconds: 1, failureThreshold: 600 },
+  ...(periodSeconds === undefined ? {} : { readinessProbe: { ...probe, periodSeconds } }),
+});
+
+/**
+ * The lines a sidecar's script starts and ends with that stays once its work is done, as a container of a pod that serves
+ * on must: PID 1, which the kernel sends no signal it has no handler for, it traps the SIGTERM its pod is stopped by and
+ * ends on it, rather than hold its pod, stopped, for its whole grace.
+ */
+export const TRAP_TERM = "trap 'exit 0' TERM";
+export const STAY_UNTIL_TERM = "sleep infinity & wait $!";
 
 /** A shell script of `lines`, one to a line. */
 export function script(...lines: string[]): string {

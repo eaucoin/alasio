@@ -463,7 +463,7 @@ const makeDockerCluster = Effect.fnUntraced(function*({
 
   const up = Effect.fnUntraced(function*<E = never>(kubeconfig: string, { beforeRestart }: UpOptions<E> = {}): Effect.fn.Return<void, DockerClusterError | E> {
     // Run once, before the first node that runs is made anew, on the API its kubeconfig, from the up that made it, reaches.
-    const restarting = beforeRestart && (yield* fs.exists(kubeconfig)) ? yield* Effect.cached(Effect.provide(beforeRestart, KubeApi.layer({ path: kubeconfig }))) : Effect.void;
+    const restarting = beforeRestart && (yield* fs.exists(kubeconfig)) ? yield* Effect.cached(Effect.provide(beforeRestart({ stopsPods: true }), KubeApi.layer({ path: kubeconfig }))) : Effect.void;
     if (!(yield* docker.inspectImage(image))) {
       yield* Effect.logInfo(`pulling ${image}`);
       yield* docker.pullImage(image);

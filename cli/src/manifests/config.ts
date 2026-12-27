@@ -792,7 +792,7 @@ const ObjectStore = Schema.Struct({
           scaling: Scaling({ min: 1, max: 1 }, { floor: true, scaled: false }),
           storage: Storage("100Gi"),
           /** The most volumes each keeps, each up to 1GiB. */
-          volumes: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(30, { message: "must be at least 30" })), 100),
+          volumes: defaulted(Schema.Int.check(Schema.isGreaterThanOrEqualTo(30, { message: "must be at least 30" })), 200),
           /**
            * The disk each leaves free. Once its disk has less free, a volume server takes no
            * more writes; once none takes any, nor does the store, as each of its filers'

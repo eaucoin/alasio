@@ -27,7 +27,7 @@ import type { KubernetesObject, V1Container, V1CronJob, V1PodSpec } from "@kuber
 
 import { WORKSPACE_QUOTAS_USER } from "../../../neon/control/secrets.ts";
 import { imageReference } from "../images.ts";
-import { BACKGROUND_CPU, componentName, imagePullSecrets, type Labels, labels, NAMESPACE, restrictedContainer, restrictedPod, s3Endpoint, script, stackPlacement } from "./common.ts";
+import { BACKGROUND_CPU, componentName, imagePullSecrets, type Labels, labels, NAMESPACE, readyOnce, restrictedContainer, restrictedPod, s3Endpoint, script, stackPlacement, STAY_UNTIL_TERM, TRAP_TERM, unversioned } from "./common.ts";
 import { everyIntervalCron, type InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 import { VALKEY_PORT, valkeyObjects, valkeyPassword } from "./valkey.ts";
@@ -109,7 +109,7 @@ function dailyAdminTask(config: InstallConfig, component: string, schedule: stri
           backoffLimit: 2,
           activeDeadlineSeconds: 3600,
           template: {
-            metadata: { labels: { ...labels(component), ...JUICEFS_ADMIN } },
+            metadata: { labels: unversioned({ ...labels(component), ...JUICEFS_ADMIN }) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),
@@ -221,7 +221,7 @@ function staleSessions(config: InstallConfig): V1CronJob {
           backoffLimit: 1,
           activeDeadlineSeconds: 240,
           template: {
-            metadata: { labels: { ...labels(component), ...JUICEFS_ADMIN } },
+            metadata: { labels: unversioned({ ...labels(component), ...JUICEFS_ADMIN }) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),
@@ -311,7 +311,7 @@ function metadataDump(config: InstallConfig): V1CronJob {
           backoffLimit: 2,
           activeDeadlineSeconds: 1800,
           template: {
-            metadata: { labels: { ...labels(component), ...JUICEFS_ADMIN } },
+            metadata: { labels: unversioned({ ...labels(component), ...JUICEFS_ADMIN }) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),
@@ -345,11 +345,12 @@ function formatter(config: InstallConfig): V1Container {
       "-c",
       script(
         "set -eu",
+        TRAP_TERM,
         `meta="redis://:$VALKEY_PASSWORD@127.0.0.1:${VALKEY_PORT}/1"`,
         'until juicefs status "$meta" >/dev/null 2>&1 || juicefs format --storage "$STORAGE" --bucket "$BUCKET" --access-key "$ACCESS_KEY" --secret-key "$SECRET_KEY" \\',
         `  --trash-days ${config.workspaceStorage.trashDays} "$meta" "$NAME"; do sleep 5; done`,
         "touch /tmp/ready",
-        "exec sleep infinity",
+        STAY_UNTIL_TERM,
       ),
     ],
     env: [
@@ -360,7 +361,7 @@ function formatter(config: InstallConfig): V1Container {
       credential("ACCESS_KEY", "access-key"),
       credential("SECRET_KEY", "secret-key"),
     ],
-    readinessProbe: { exec: { command: ["test", "-f", "/tmp/ready"] }, periodSeconds: 5 },
+    ...readyOnce({ exec: { command: ["test", "-f", "/tmp/ready"] } }),
     securityContext: restrictedContainer(),
     resources: { requests: { cpu: "10m", memory: "32Mi" }, limits: { memory: "256Mi" } },
   };

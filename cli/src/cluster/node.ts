@@ -358,6 +358,8 @@ export const InstallK3s = Schema.TaggedStruct("InstallK3s", {
 });
 /** The step that starts k3s's service, enabling it, or restarts it. */
 export const StartK3s = Schema.TaggedStruct("StartK3s", { restart: Schema.Boolean });
+/** The step that has k3s, which runs, pull `images`, each it has not: one it cannot is left to the pod that runs it, and said. */
+export const PullImages = Schema.TaggedStruct("PullImages", { images: Schema.Array(Schema.String) });
 /** The step that stops k3s's service, disabling it, and stops its pods. */
 export const StopK3s = Schema.TaggedStruct("StopK3s", {});
 /** The step that removes k3s, with its uninstall script, gVisor's releases, and the firewall's rules for the cluster's networks alasio added, by STAMP's `firewall`. */
@@ -371,8 +373,12 @@ export const RemoveStorage = Schema.TaggedStruct("RemoveStorage", { path: Schema
 /** The step that reads k3s's kubeconfig, after restarting k3s, which renews its certificates, when `renew`. */
 export const ReadKubeconfig = Schema.TaggedStruct("ReadKubeconfig", { renew: Schema.Boolean });
 
-export const NodeStep = Schema.Union([OpenFirewall, ConfigureNode, InstallGvisor, RemoveGvisor, InstallStargz, InstallK3s, StartK3s, StopK3s, RemoveNode, RemoveStorage, ReadKubeconfig, ConfigureSwap, RemoveSwap]);
+export const NodeStep = Schema.Union([OpenFirewall, ConfigureNode, InstallGvisor, RemoveGvisor, InstallStargz, InstallK3s, StartK3s, PullImages, StopK3s, RemoveNode, RemoveStorage, ReadKubeconfig, ConfigureSwap, RemoveSwap]);
 export type NodeStep = typeof NodeStep.Type;
+
+/** How long an image is given to be pulled ahead of the pods that run it (PullImages), in seconds, as timeout(1) reads them, and how many are pulled at once. */
+const PULL_SECONDS = "600";
+const PULLS_AT_ONCE = 6;
 
 /** What `step` does, as alasio says it will. */
 export function describeNodeStep(step: NodeStep): string {
@@ -396,6 +402,8 @@ export function describeNodeStep(step: NodeStep): string {
       return `install k3s ${step.version}${replacing(step.previous)} in ${BIN}, with its own install script, as the systemd service ${SERVICE}, enabled and started anew`;
     case "StartK3s":
       return step.restart ? `restart the service ${SERVICE}, with its new configuration` : `enable and start the service ${SERVICE}`;
+    case "PullImages":
+      return `have k3s pull ${step.images.length} image${step.images.length === 1 ? "" : "s"} its pods run next: ${step.images.join(", ")}`;
     case "StopK3s":
       return `stop and disable the service ${SERVICE}, and stop the cluster's pods, gVisor's and those k3s-killall.sh stops`;
     case "ConfigureSwap":
@@ -596,6 +604,14 @@ export const performNodeStep = (step: NodeStep): Effect.Effect<string | void, No
       }
       case "StartK3s":
         return yield* (step.restart ? systemctl("restart", SERVICE) : systemctl("enable", "--now", SERVICE));
+      case "PullImages":
+        return yield* Effect.forEach(step.images, (image) =>
+          Effect.gen(function*() {
+            const crictl = [PULL_SECONDS, `${BIN}/k3s`, "crictl"];
+            if ((yield* system.ask("timeout", [...crictl, "inspecti", "--quiet", image])).exitCode === 0) return;
+            const { exitCode } = yield* system.ask("timeout", [...crictl, "pull", image]);
+            yield* exitCode === 0 ? Effect.logInfo(`pulled ${image}`) : Effect.logWarning(`${image} was not pulled ahead (crictl exited with ${exitCode}): the pod that runs it pulls it`);
+          }), { concurrency: PULLS_AT_ONCE, discard: true });
       case "StopK3s": {
         yield* systemctl("disable", "--now", SERVICE);
         yield* killGvisor(yield* installedGvisor);

@@ -16,8 +16,8 @@ import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind }
 import { folderTemplateChanged, releaseFolders } from "./folders.ts";
 import { type BaselineDecision, decideCpuBaseline, recordedBaseline, sameBaseline, surveyCpu } from "./cpu-baseline.ts";
 import { clusterReleases } from "./kept-releases.ts";
-import { describeRef, hasStatus, kind, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
-import { type ApplyError, applyInstallation, labelled } from "./kube/apply.ts";
+import { describeRef, hasStatus, kind, type KindName, KubeApi, type KubeApiError, refOf } from "./kube/api.ts";
+import { type ApplyError, applyInstallation, installed, labelled, WORKLOADS } from "./kube/apply.ts";
 import { type AutoscalerMismatch, checkAutoscalers } from "./kube/autoscalers.ts";
 import { checkObjectStoreLayout, checkObjectStoreScale, type ObjectStoreScaleRefused } from "./kube/object-store-scale.ts";
 import type { NotReadyInTime, RolloutFailed, WaitOptions } from "./kube/rollout.ts";
@@ -46,6 +46,31 @@ export const readMountServices = (names: readonly string[]) =>
 export function installationObjects(config: InstallConfig, carried: Carried = NOTHING_CARRIED): readonly KubernetesObject[] {
   return [NAMESPACE_OBJECT, ...manifests(config, carried)];
 }
+
+/** The images every pod spec in `objects` names, wherever its kind keeps it. */
+const imagesIn = (objects: readonly KubernetesObject[]): ReadonlySet<string> => {
+  const images = new Set<string>();
+  const read = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    for (const [field, held] of Object.entries(value)) {
+      if (field === "image" && typeof held === "string") images.add(held);
+      else read(held);
+    }
+  };
+  for (const object of objects) read("spec" in object ? object.spec : undefined);
+  return images;
+};
+
+/**
+ * The images the installation `config` describes runs that no workload the cluster has of it does,
+ * but for those its Jobs alone run, which are gone from the cluster once run: none where they cannot be told, which the apply
+ * says itself.
+ */
+export const newImages = (config: OperatorConfig): Effect.Effect<readonly string[], never, KubeApi> =>
+  Effect.gen(function*() {
+    const running = imagesIn(yield* installed([...WORKLOADS, "CronJob"].map((name) => kind(name as KindName))));
+    return [...imagesIn(installationObjects(yield* installConfig(config)).filter((object) => object.kind !== "Job"))].filter((image) => !running.has(image)).sort();
+  }).pipe(Effect.catch(() => Effect.succeed([])));
 
 /** alasio's namespace, applied as the installation's, so its Secrets can be written before the rest of it is. */
 export const applyNamespace: Effect.Effect<void, KubeApiError, KubeApi> = Effect.flatMap(KubeApi, (kube) => kube.apply(labelled(NAMESPACE_OBJECT))).pipe(

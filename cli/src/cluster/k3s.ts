@@ -19,8 +19,19 @@ import { SNAPSHOTTER, STARGZ_ROOT, STARGZ_SOCKET } from "./stargz.ts";
 
 /** What a cluster's up is given beyond the kubeconfig it writes. */
 export interface UpOptions<E> {
-  /** Run on the cluster's API before up stops the pods that run on it, as restarting k3s or making a node anew does: nothing unless given. */
-  readonly beforeRestart?: Effect.Effect<void, E, KubeApi> | undefined;
+  /**
+   * Run on the cluster's API before up restarts k3s there, or makes a node anew, given whether
+   * that may stop the pods that run on it: a node in Docker made anew stops its own, and k3s or its
+   * snapshotter's daemon installed in place of another release may; k3s restarted on the machine
+   * itself leaves its pods running. Nothing unless given.
+   */
+  readonly beforeRestart?: ((restart: { readonly stopsPods: boolean }) => Effect.Effect<void, E, KubeApi>) | undefined;
+  /**
+   * The images what is applied once up is through will run and the cluster runs none of yet, read
+   * on its API: pulled by k3s on this machine while what it runs serves on, before any restart, so
+   * that no pod waits on its image. None unless given; a cluster in Docker pulls them as its pods start.
+   */
+  readonly images?: Effect.Effect<readonly string[], never, KubeApi> | undefined;
 }
 
 /** A name the cluster's DNS resolves to an address, as an /etc/hosts line says. */

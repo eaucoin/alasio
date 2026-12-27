@@ -65,7 +65,7 @@ import { memoryBytes } from "../capacity.ts";
 import { currentGvisorRelease, NODE_PINS } from "../cluster/node.ts";
 import { imageReference } from "../images.ts";
 import { sessionsNamespace } from "./alasio.ts";
-import { componentName, given, imagePullSecrets, labels, MAIN_ENVIRONMENT, NAMESPACE, otelEnv, selectorLabels, TINI_SUBREAPER } from "./common.ts";
+import { componentName, given, imagePullSecrets, labels, MAIN_ENVIRONMENT, NAMESPACE, otelEnv, readyOnce, selectorLabels, TINI_SUBREAPER } from "./common.ts";
 import { durationSeconds, type InstallConfig } from "./config.ts";
 import { priority } from "./priorities.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -211,7 +211,7 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
             ],
             envFrom: [{ secretRef: { name: SNAPSHOTS_SECRET } }],
             ports: [{ name: "api", containerPort: NODE_AGENT_PORT }],
-            readinessProbe: { httpGet: { path: "/healthz", port: "api" }, periodSeconds: 10 },
+            ...readyOnce({ httpGet: { path: "/healthz", port: "api" } }, 10),
             securityContext: { privileged: true, runAsUser: 0 },
             resources: sessions.snapshots.nodeAgent.resources,
             volumeMounts,

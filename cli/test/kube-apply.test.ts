@@ -27,10 +27,10 @@ import { kind, KubeApi } from "../src/kube/api.ts";
 import { applyInstallation, applyObjects, configReadBy, labelled, removeInstallation, roomForInstallation } from "../src/kube/apply.ts";
 import { checkAutoscalers } from "../src/kube/autoscalers.ts";
 import { describeRoomPlan, letGoForRoomOf, makeRollPlan, platformRoom, rollRoom, TEMPLATE_HASH_ANNOTATION, UNSURGED, withTemplateHash } from "../src/kube/room.ts";
-import { awaitRolled, neverFits, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
+import { awaitReady, awaitRolled, neverFits, READY_ONCE_BOUND_ANNOTATION, readiness, readinessOf, waitsForRoom } from "../src/kube/rollout.ts";
 import { memoryBytes } from "../src/capacity.ts";
 import { POLICY_PROBE_POD_ANNOTATION, POLICY_REVISION_ANNOTATION } from "../src/manifests/admission.ts";
-import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter } from "../src/manifests/common.ts";
+import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter, STOPPED_WITHIN_ANNOTATION, VERSION_LABEL } from "../src/manifests/common.ts";
 import type { VerticalPodAutoscaler } from "../src/manifests/sizing.ts";
 import { VERSION } from "../src/release.ts";
 import { MOVABLE_LABEL } from "../../src/gateway/names.ts";
@@ -97,6 +97,29 @@ function nodeServiceObjects() {
   ];
 }
 
+test("a workload whose pods a release before labelled with its version keeps that label while its template is otherwise as it was, so its pods run on, and loses it once anything else of it changes", async (t) => {
+  const { kube, run } = await rig(t);
+  const broker = (image: string, version?: string): V1Deployment => ({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name: "broker", namespace: "alasio" },
+    spec: { selector: { matchLabels: { app: "broker" } }, template: { metadata: { labels: { app: "broker", ...(version === undefined ? {} : { [VERSION_LABEL]: version }) } }, spec: { containers: [{ name: "broker", image }] } } },
+  });
+  const label = () => (kube.objects.get("/apis/apps/v1/namespaces/alasio/deployments/broker") as unknown as V1Deployment).spec?.template.metadata?.labels?.[VERSION_LABEL];
+  await run(applyInstallation([broker("example.com/broker:1", "10.0.23")], WAIT));
+  assert.equal(label(), "10.0.23");
+  // Applied again of none, as by each release after it.
+  for (let times = 0; times < 2; times++) {
+    await run(applyInstallation([broker("example.com/broker:1")], WAIT));
+    assert.equal(label(), "10.0.23");
+  }
+  await run(applyInstallation([broker("example.com/broker:2")], WAIT));
+  assert.equal(label(), undefined);
+  // One whose pods say their release has it as this release says it.
+  await run(applyInstallation([broker("example.com/broker:2", "10.0.41")], WAIT));
+  assert.equal(label(), "10.0.41");
+});
+
 test("an installation is applied as alasio, in the order what runs needs it, every object labelled as the installation's", async (t) => {
   const { kube, run } = await rig(t);
   await run(applyInstallation(objectsOf(), WAIT));
@@ -112,8 +135,8 @@ test("an installation is applied as alasio, in the order what runs needs it, eve
   assert.ok(last("PATCH networkpolicies") < first("PATCH jobs"));
   // Where the API server reaches KEDA, with what pods run as and with; KEDA itself with the workloads.
   assert.ok(last("PATCH apiservices") < first("PATCH jobs") && last("PATCH validatingwebhookconfigurations") < first("PATCH jobs"));
-  // The Jobs (the setup, and VPA's certificate's) run to completion, one after the other, and are deleted, before any workload is applied.
-  assert.ok(first("PATCH jobs") < first("DELETE jobs") && first("DELETE jobs") < last("PATCH jobs"));
+  // The Jobs (the setup, and VPA's certificate's) run to completion, at once, and are deleted, before any workload is applied.
+  assert.ok(first("PATCH jobs") < first("DELETE jobs"));
   assert.ok(last("DELETE jobs") < first("PATCH deployments"));
   assert.ok(last("DELETE jobs") < first("PATCH statefulsets"));
   assert.deepEqual(changes.filter((change) => change.startsWith("DELETE")), ["DELETE jobs", "DELETE jobs"]);
@@ -369,6 +392,27 @@ test("a workload one of whose pods stops within its grace, as a node agent's doe
   const error = await run(Effect.flip(applyInstallation(objectsOf(), { timeout: "300 millis", poll: "10 millis" })));
   assert.equal(error._tag, "NotReadyInTime");
   assert.match(error.message, /^not ready within 0\.3s, still waiting for:\n {2}DaemonSet alasio\/alasio-node-agent: 0 of 1 nodes ready; pod alasio-node-agent-before on machine stopping/u);
+});
+
+test("a pod of a workload that says how long its pods take to stop is let go of once it has been stopping for longer, though its grace has long left, and no other is", async (t) => {
+  const { kube, progress, run } = await rig(t);
+  const metadata = { name: "store", namespace: "alasio", generation: 1, annotations: { [STOPPED_WITHIN_ANNOTATION]: "15" } };
+  kube.put("statefulsets", { apiVersion: "apps/v1", kind: "StatefulSet", metadata, spec: { replicas: 1, selector: { matchLabels: { app: "store" } } }, status: { observedGeneration: 1, updatedReplicas: 0 } } as never);
+  /** Looks at the store a while, its pod stopping for `seconds` of a grace of a minute: the grace each of its deletions gave it. */
+  const deletions = async (seconds: number) => {
+    const from = kube.changes.length;
+    kube.put("pods", {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: "store-0", namespace: "alasio", labels: { app: "store" }, deletionGracePeriodSeconds: 60, deletionTimestamp: new Date(Date.now() + (60 - seconds) * 1000).toISOString() },
+      spec: { containers: [{ name: "store", image: "store" }] },
+    });
+    await run(Effect.exit(awaitReady([{ apiVersion: "apps/v1", kind: "StatefulSet", namespace: "alasio", name: "store" }], { timeout: "100 millis", poll: "10 millis" })).pipe(Effect.timeoutOption("400 millis")));
+    return kube.changes.slice(from).filter(({ method, path }) => method === "DELETE" && path.endsWith("/pods/store-0")).map(({ query }) => query?.get("gracePeriodSeconds"));
+  };
+  assert.deepEqual(await deletions(5), []);
+  assert.deepEqual(await deletions(20), ["0"]);
+  assert.ok(progress.includes("letting pod store-0 go, stopping for 15s, longer than its server takes to end"));
 });
 
 test("a stopping pod whose container has ended is said to say nothing last, not what the kubelet answers in its log's place", async (t) => {
@@ -1203,6 +1247,10 @@ test("a Deployment cheap to make again is rolled with or without its surge pod a
     const strategy = (name: string) => (kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined)?.spec?.strategy;
     return { early: strategy("early"), late: strategy("late"), progress };
   };
+  // Neither it nor the DaemonSet on the cluster yet, nothing of a release before runs for it to wait out.
+  const fresh = await rig(t);
+  await fresh.run(applyInstallation([agent, late], WAIT));
+  assert.ok(!fresh.progress.some((line) => line.startsWith("applying Deployment alasio/late once")), fresh.progress.join("\n"));
   // Room for both as the apply begins, taken once the DaemonSet is applied: the late one, decided then, rolls without its surge pod.
   const shrunk = await applied(false, (kube) => kube.put("pods", hog));
   assert.deepEqual([shrunk.early, shrunk.late], [undefined, UNSURGED]);
@@ -1339,6 +1387,8 @@ test("the sandbox gateway waits on a Ready node the node agents run on that has 
     spec: { affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: ["scheduling"] }] }] } } } },
     status: { phase: "Pending" },
   });
+  // The agents of the release before on the cluster, which the gateway waits out.
+  kube.put("daemonsets", labelled(agents) as never);
   // Applied all the same once its bound has passed, the DaemonSet's own status saying its one pod ready.
   await run(applyInstallation(objects, { timeout: "500 millis", poll: "10 millis" }));
   const warned = progress.find((line) => line.startsWith("going on though DaemonSet alasio/alasio-node-agent has not rolled"));
@@ -1444,6 +1494,9 @@ test("a DaemonSet whose pods are unready only on nodes not Ready is as ready as 
 
 test("an apply whose wait for the workloads others are held for fails, and whose apply of those held for DaemonSets to roll fails too, says both", async (t) => {
   const { kube, run, progress } = await rig(t);
+  const agents = objectsOf().find(({ kind: of, metadata }) => of === "DaemonSet" && metadata?.name === "alasio-node-agent");
+  assert.ok(agents, "the installation has no node agents");
+  kube.put("daemonsets", labelled(agents) as never);
   kube.stuck.add("alasio-valkey");
   kube.busy.set("PATCH /apis/apps/v1/namespaces/alasio/deployments/alasio-sandbox-gateway", [{ status: 422 }]);
   const error = await run(Effect.flip(applyInstallation(objectsOf(), { timeout: "300 millis", poll: "10 millis" })));

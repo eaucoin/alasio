@@ -270,7 +270,7 @@ import { type Failure, makeOperations, type Operations } from "./operations.ts";
 import { KILL_TIMEOUT_MS, makeRunsc } from "./runsc.ts";
 import { nodeAdmitted } from "./store-admission.ts";
 import { makeStoreUrls } from "./store-urls.ts";
-import { makeS3Bucket, RESEND_WITHIN_MS, type StoreUnconditional } from "./s3.ts";
+import { makeS3Bucket, RESEND_WITHIN_MS, type S3Error, type StoreUnconditional } from "./s3.ts";
 import { makeStandbyRestores, StandbyRestoreRequest, type StandbyRestores } from "./standby.ts";
 import { makeStoreProxy, type StoreProxyError } from "./store-proxy.ts";
 import { type NodeMemory, nodeMemory, observeNodeMemory } from "./memory.ts";
@@ -844,7 +844,14 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   const juicefs = Option.match(metaUrl, { onNone: () => null, onSome: (url) => makeJuicefs({ metaUrl: Redacted.value(url) }) });
   // What workspace storage holds, as the node's mount counts it, where the agent works with it.
   if (juicefs) yield* observeStorageUsage(WORKSPACES_ROOT);
-  const workspaces = yield* makeWorkspaces({ host, runsc, juicefs, node });
+  const workspaces = yield* makeWorkspaces({
+    host,
+    runsc,
+    juicefs,
+    node,
+    // The agent's, made below, as a record of a release is asked for only once it serves; one that is no manifest restores nothing.
+    current: (ref): Effect.Effect<Manifest | null, S3Error> => Effect.suspend(() => agent.current(ref)).pipe(Effect.catchTag("SnapshotCorrupt", (error) => Effect.as(Effect.logWarning(error.message), null))),
+  });
   // The node's sandboxes being restored, as the agent and its standbys' shims restore them, for the guard of its memory.
   const restores = new Restores();
   const agent = yield* makeNodeAgent({

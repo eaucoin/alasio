@@ -38,7 +38,7 @@
  * this checkout by the cut-over the box runs (cutOver).
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -77,6 +77,7 @@ import { RESTORE_READS_DEFAULT } from "../../cli/src/manifests/config.ts";
 import { LOG_COMPONENT } from "../../cli/src/manifests/log.ts";
 import { COMPONENTS as OBJECT_STORE_COMPONENTS } from "../../cli/src/manifests/object-store.ts";
 import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, JUICEFS_METRICS_PORT, JUICEFS_STATE } from "../../cli/src/manifests/sandbox-gateway.ts";
+import { VERSION } from "../../cli/src/release.ts";
 import { WORKSPACES_ROOT } from "../../src/node-agent/names.ts";
 import { BINDING_LABEL, environmentKey, keyHash, POOL_LABEL } from "../../src/binder/names.ts";
 import { NO_BIND_HEADER } from "../../src/binder/names.ts";
@@ -1207,7 +1208,7 @@ async function trustTelegramStandIn(): Promise<void> {
 const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /**
- * The upgrade shard's cut-over, as the box runs it: upgrades/from-<PREVIOUS>.sh, as root,
+ * The upgrade shard's cut-over, as the box runs it: upgrades/cut-over.sh, as root,
  * kubectl reaching the cluster by the run's kubeconfig, its UPGRADE this checkout's
  * `alasio upgrade` as this user, the run's install configuration of this checkout laid over
  * the configuration first (./release-config.ts), as this checkout's command line, of no
@@ -1220,8 +1221,7 @@ const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`
 export async function cutOver({ failAt }: { readonly failAt?: string } = {}): Promise<Ran> {
   const { work, env, kubeconfig, release } = current();
   const configHome = env["XDG_CONFIG_HOME"] ?? "";
-  const script = join(root, "upgrades", `from-${PREVIOUS}.sh`);
-  if (!existsSync(script)) throw new Error(`no upgrades/from-${PREVIOUS}.sh says how an installation of ${PREVIOUS} upgrades to this release: write one, if only to run UPGRADE`);
+  const script = join(root, "upgrades", "cut-over.sh");
   const installFile = join(work, "release-install.json");
   writeFileSync(installFile, JSON.stringify(installation("release")), { mode: 0o600 });
   const user = userInfo().username;
@@ -1241,14 +1241,14 @@ export async function cutOver({ failAt }: { readonly failAt?: string } = {}): Pr
     command("sudo", "-u", user, "sudo", "-n", "true"),
   ].join(" && ");
   const out = cutOverRecord();
-  console.error(`# the cut-over from ${PREVIOUS}: upgrades/from-${PREVIOUS}.sh, recording in ${out}`);
-  const ran = await capture(spawn("sudo", ["-n", "env", `PATH=${process.env["PATH"] ?? ""}`, `KUBECONFIG=${kubeconfig}`, `OUT=${out}`, `CONFIG=${join(configHome, "alasio", "config.json")}`, `UPGRADE=${upgrade}`, `UPGRADE_CHECK=${check}`, ...(failAt === undefined ? [] : [`FAIL_AT=${failAt}`]), "bash", script], {
+  console.error(`# the cut-over from ${PREVIOUS}: upgrades/cut-over.sh, recording in ${out}`);
+  const ran = await capture(spawn("sudo", ["-n", "env", `PATH=${process.env["PATH"] ?? ""}`, `KUBECONFIG=${kubeconfig}`, `OUT=${out}`, `RELEASE=${VERSION}`, `CONFIG=${join(configHome, "alasio", "config.json")}`, `UPGRADE=${upgrade}`, `UPGRADE_CHECK=${check}`, ...(failAt === undefined ? [] : [`FAIL_AT=${failAt}`]), "bash", script], {
     stdio: ["ignore", "pipe", "pipe"],
   }));
   if (ran.code === 0) current().bin = release;
   // What the upgrade and its check said, which the cut-over keeps in its record alone: a failure of theirs says only where to look.
   for (const name of ["upgrade-check.log", "upgrade.log"]) {
-    const kept = await inCutOverRecord(`if [ -f ${name} ]; then tail -n 80 ${name}; else echo "(none)"; fi`).catch((error: unknown) => `could not be read: ${String(error)}`);
+    const kept = await inCutOverRecord(`if [ -f ${name} ]; then tail -n 250 ${name}; else echo "(none)"; fi`).catch((error: unknown) => `could not be read: ${String(error)}`);
     console.error(`# the cut-over's ${name}, its last lines:\n${kept.trimEnd()}`);
   }
   return ran;

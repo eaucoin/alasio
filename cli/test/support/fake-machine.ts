@@ -50,6 +50,9 @@ export class FakeMachine {
   swapCheck: Answer = { exitCode: 0, stdout: "" };
   /** What its script's verify, the gate once it is on, answers. */
   swapVerify: Answer = { exitCode: 0, stdout: "" };
+  /** The images k3s's containerd holds, and those it cannot pull. */
+  readonly images = new Set<string>();
+  readonly unpullable = new Set<string>();
   /** The targets masked, as systemctl says of each. */
   readonly masked = new Set<string>();
   /** What happens as k3s starts, beside its kubeconfig written. */
@@ -165,6 +168,11 @@ export class FakeMachine {
     if (command === "bash" && args[1] === "verify" && (args[0] ?? "").endsWith("/alasio-swap")) return this.swapVerify;
     if (command === "systemctl" && args[0] === "--version") return { exitCode: 0, stdout: "systemd 257 (257.9-1~deb13u1)\n+PAM +AUDIT\n" };
     if (command === "systemctl" && args[0] === "is-enabled") return { exitCode: 0, stdout: this.masked.has(args[1] ?? "") ? "masked\n" : "static\n" };
+    if (command === "timeout" && args[2] === "crictl") {
+      const image = args.at(-1) ?? "";
+      if (args[3] === "pull" && !this.unpullable.has(image)) this.images.add(image);
+      return { exitCode: this.images.has(image) ? 0 : 1, stdout: "" };
+    }
     const query = /^--query-source=(.+)$/u.exec(args.at(-1) ?? "");
     if (command === "firewall-cmd" && query) return { exitCode: this.trusted.has(query[1] ?? "") ? 0 : 1, stdout: "" };
     return { exitCode: 1, stdout: "" };

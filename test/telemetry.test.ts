@@ -60,6 +60,7 @@ const { pooledStore } = await import("./support/pools.ts");
 const { sessionFsWorkspace } = await import("../src/workspace/kind.ts");
 const { AlasioLoggerLayer, withLogScope } = await import("../src/shared/log.ts");
 const { outsideTraces, resolveTelemetry, sharedResourceAttributes, TracingLayer, withoutTelemetry, withAlasioSpan, withRpcCall } = await import("../src/telemetry/index.ts");
+const { boundedFlush } = await import("../src/telemetry/start.ts");
 const { makeClaudeLiveSessions } = await import("../src/harness/claude/live-sessions.ts");
 const { ActiveTurns } = await import("../src/harness/active-turns.ts");
 const { fakeQuery, initMessage, stamped, successResult } = await import("./support/claude-sdk.ts");
@@ -586,4 +587,14 @@ test("an effect's span is a span of alasio's tracer, which OTLP encodes", async 
   // As the OTLP exporter encodes a batch: a tracer without a name throws here, and the
   // batch, every span in it, is dropped.
   assert.ok(ProtobufTraceSerializer.serializeRequest([span]));
+});
+
+test("a program that stops waits for its telemetry to be taken no longer than it is told, whether the collector answers late, never, or refuses it", async () => {
+  const began = Date.now();
+  await boundedFlush(new Promise(() => {}), 50);
+  assert.ok(Date.now() - began < 1000);
+  await boundedFlush(Promise.reject(new Error("refused")), 60_000);
+  let taken = false;
+  await boundedFlush(new Promise<void>((resolve) => setTimeout(resolve, 20)).then(() => void (taken = true)), 60_000);
+  assert.ok(taken && Date.now() - began < 5000);
 });

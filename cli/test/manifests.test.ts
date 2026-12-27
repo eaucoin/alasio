@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
@@ -33,6 +34,7 @@ import type {
   V1Service,
   V1ServiceAccount,
   V1StatefulSet,
+  V1ValidatingAdmissionPolicy,
 } from "@kubernetes/client-node";
 import { Result } from "effect";
 
@@ -2487,7 +2489,8 @@ describe("workspace storage", () => {
     const format = valkey.spec?.template.spec?.containers.find(({ name }) => name === "juicefs-format");
     assert.ok(format);
     assert.equal(format.image, "juicedata/mount:ce-v1.4.1@sha256:ab99388a397fe52575fdeb84a9e017c3c594a6b07d63966cd4805bbf6f172673");
-    assert.deepEqual(format.readinessProbe?.exec?.command, ["test", "-f", "/tmp/ready"]);
+    assert.deepEqual(format.startupProbe?.exec?.command, ["test", "-f", "/tmp/ready"]);
+    assert.equal(format.readinessProbe, undefined);
     assert.deepEqual(format.env?.map(({ name, valueFrom }) => [name, valueFrom?.secretKeyRef?.name, valueFrom?.secretKeyRef?.key]), [
       ["VALKEY_PASSWORD", "alasio-valkey", "password"],
       ["NAME", "alasio-workspaces-juicefs", "name"],
@@ -2522,6 +2525,24 @@ describe("workspace storage", () => {
     } finally {
       remove();
     }
+  });
+
+  test("ends each sidecar that stays with its pod as its pod is stopped, rather than with its grace", async () => {
+    const objects = install();
+    const staying = objects.flatMap((object) => (object as V1Deployment).spec?.template?.spec?.containers ?? []).filter(({ command }) => /sleep infinity/u.test(command?.join(" ") ?? ""));
+    assert.deepEqual(staying.map(({ name }) => name).sort(), ["buckets", "juicefs-format", "lifecycle"]);
+    for (const { name, command } of staying) {
+      const lines = (command?.[2] ?? "").trimEnd().split("\n");
+      // What traps the signal, and what it stays with, between them all it does first.
+      const child = spawn("/bin/sh", ["-c", [lines[1], "echo staying", lines.at(-1)].join("\n")], { stdio: ["ignore", "pipe", "inherit"] });
+      await once(child.stdout, "data");
+      child.kill("SIGTERM");
+      assert.deepEqual(await once(child, "exit"), [0, null], name);
+    }
+  });
+
+  test("holds the log until the node agents have rolled, which what they stop with is taken through", () => {
+    assert.equal(one<V1StatefulSet>(install(), "StatefulSet", "alasio-log").metadata?.annotations?.["alasio.dev/applied-once-rolled"], "DaemonSet/alasio/alasio-node-agent");
   });
 
   test("installs no CSI driver nor StorageClass, nothing that a driver would need kept: each node's mount serves the workspaces", () => {
@@ -3867,9 +3888,10 @@ describe("admission", () => {
   type Policy = KubernetesObject & {
     spec: { matchConstraints: { resourceRules: object[] }; matchConditions: { expression: string }[]; validations: { expression: string }[]; variables?: { name: string; expression: string }[] };
   };
-  /** The expression of the variable `name` of the policy `policy` of `objects`. */
+  /** The expression of the variable `name` of the policy `policy` of `objects`, the parts it shares with others in their place. */
   const variableOf = (objects: readonly KubernetesObject[], policy: string, name: string): string =>
-    one<Policy>(objects, "ValidatingAdmissionPolicy", policy).spec.variables?.find((variable) => variable.name === name)?.expression ?? "";
+    (one<Policy>(objects, "ValidatingAdmissionPolicy", policy).spec.variables?.find((variable) => variable.name === name)?.expression ?? "")
+      .replace(/\bvariables\.(part\d+)\b/gu, (_, part: string) => variableOf(objects, policy, part));
   const binding = (objects: readonly KubernetesObject[], name: string) => one<KubernetesObject & { spec: object }>(objects, "ValidatingAdmissionPolicyBinding", name).spec;
 
   test("lets the sandbox gateway set of a pod's status its readiness gates' conditions alone, resumed and serving, true, where main's sessions are snapshotted", () => {
@@ -3893,7 +3915,7 @@ describe("admission", () => {
     // Of anyone, in the folder namespace: none is made there but by the gateway.
     assert.deepEqual(pods.spec.matchConditions.map(({ expression }) => expression), ['request.namespace == "alasio-host"']);
     assert.ok(pods.spec.validations.some(({ expression }) => expression === `request.operation != 'CREATE' || request.userInfo.username == "system:serviceaccount:alasio:alasio-sandbox-gateway"`));
-    assert.deepEqual(pods.spec.variables?.map(({ name }) => name), ["oldAnnotations", "newAnnotations", "folderSpec", "folderLabels", "folderAnnotations"]);
+    assert.deepEqual(pods.spec.variables?.map(({ name }) => name).filter((name) => !/^part\d+$/u.test(name)), ["oldAnnotations", "newAnnotations", "folderSpec", "folderLabels", "folderAnnotations"]);
     // As the folder template's account alone, of nothing a restore adds.
     const spec = variableOf(objects, "alasio-folder-pods", "folderSpec");
     assert.ok(spec.includes('object.spec["serviceAccountName"] == "alasio-host-agent"'), spec.slice(0, 400));
@@ -4505,6 +4527,20 @@ test("no field Kubernetes changes of no object once made carries the release's v
   const log = one<V1StatefulSet>(install(), "StatefulSet", "alasio-log");
   const { "app.kubernetes.io/version": _version, ...podLabels } = log.spec?.template.metadata?.labels ?? {};
   assert.deepEqual(log.spec?.volumeClaimTemplates?.[0]?.metadata?.labels, podLabels);
+});
+
+test("only the pods of alasio and its pools, and its node agents, are labelled with their release, so that a release changing nothing of the rest of the installation replaces none of it", () => {
+  const labelledPods = install({ host: { enabled: true } })
+    .filter(({ kind }) => ["Deployment", "StatefulSet", "DaemonSet"].includes(kind ?? ""))
+    .filter((object) => (object as V1Deployment).spec?.template.metadata?.labels?.["app.kubernetes.io/version"] !== undefined)
+    .map(({ metadata }) => metadata?.name ?? "").sort();
+  assert.deepEqual(labelledPods, ["alasio", "alasio-codex-login", "alasio-image", "alasio-lake-image", "alasio-node-agent", "alasio-receiver", "alasio-sandbox-gateway", "alasio-workspace-mount", "harness-claude", "harness-codex", "harness-folder-claude", "harness-folder-codex"]);
+});
+
+test("no variable of a policy is long, as the API server compiles each anew as it starts, in a time of the square of its length, and k3s ends where that takes it 20 s", () => {
+  for (const { metadata, spec } of all<V1ValidatingAdmissionPolicy>(install({ host: { enabled: true } }), "ValidatingAdmissionPolicy")) {
+    for (const { name, expression } of spec?.variables ?? []) assert.ok(expression.length < 8_000, `${metadata?.name}'s ${name} is ${expression.length} characters`);
+  }
 });
 
 describe("conversations' harnesses' pools", () => {

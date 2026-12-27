@@ -1,5 +1,5 @@
 /**
- * The cut-over of an installation of the release before (upgrades/from-10.0.39.sh), in how it
+ * The cut-over of an installation of an earlier release (upgrades/cut-over.sh), in how it
  * runs, without a cluster: its checks and refusals, its point of no return, and how a run
  * again goes on from where one before stopped. The end-to-end run's upgrade shard runs it on
  * an installation of that release (test/e2e/alasio.test.ts).
@@ -12,7 +12,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const SCRIPT = fileURLToPath(new URL("../upgrades/from-10.0.39.sh", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../upgrades/cut-over.sh", import.meta.url));
 
 /** The PATH the cut-over runs with: `bin`'s, and the system's. */
 const pathOf = (bin: string) => [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -36,6 +36,7 @@ function machine() {
   writeFileSync(join(bin, "kubectl"), `#!/bin/sh
 case "$*" in
   "get --raw=/readyz") exit 0 ;;
+  "-n alasio get deployment alasio -o jsonpath="*) printf 10.0.23 ;;
   "get namespace -l alasio.dev/branch -o jsonpath="*) cat '${namespaces}' ;;
   *) echo "kubectl $* is not the cut-over's" >&2; exit 2 ;;
 esac
@@ -47,6 +48,7 @@ esac
       encoding: "utf8",
       env: {
         PATH: pathOf(bin),
+        RELEASE: "10.0.41",
         OUT: out,
         CONFIG: config,
         UPGRADE: `echo upgrade >>'${ran}' && { [ ! -e '${upgradeSays}' ] || cat '${upgradeSays}'; } && [ ! -e '${upgradeFails}' ]`,
@@ -82,7 +84,7 @@ test("the cut-over checks, upgrades past its point of no return, and says it is 
     assert.equal(run.code, 0, run.said);
     assert.deepEqual(at.ran(), ["check", "upgrade"]);
     assert.deepEqual(at.marks(), ["point-of-no-return", "upgraded"]);
-    assert.match(run.said, /cutting over from 10\.0\.39[^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
+    assert.match(run.said, /cutting over from 10\.0\.23 to 10\.0\.41, [^\n]*\n[^\n]* checking that no branch environment exists[^\n]*\n[^\n]* checking that the upgrade can run[^\n]*\n[^\n]* past the point of no return[^\n]*\n[^\n]* upgrading, from the cut-over begun at [^\n]*\n[^\n]* upgraded at \S+\n[^\n]* through\n$/u);
   } finally {
     at.remove();
   }
@@ -93,7 +95,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
     // An earlier cut-over's, whose script named none: every step of it marked done.
     [{ "point-of-no-return": "2026-11-28T10:00:00Z\n", upgraded: "2026-11-28T10:05:00Z\n", remounted: "2026-11-28T10:06:00Z\n" }, /FAILED: \S+\/out holds the record of another cut-over, which says not whose \(point-of-no-return there\): give this one an OUT of its own\n$/u],
     // The cut-over before's, which names itself.
-    [{ "cut-over": "the cut-over from 10.0.33\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over from 10\.0\.33, not of the cut-over from 10\.0\.39: give this one an OUT of its own\n$/u],
+    [{ "cut-over": "the cut-over to 10.0.34\n", "point-of-no-return": "2026-12-02T10:00:00Z\n", upgraded: "2026-12-02T10:05:00Z\n" }, /FAILED: \S+\/out holds the record of the cut-over to 10\.0\.34, not of the cut-over to 10\.0\.41: give this one an OUT of its own\n$/u],
   ] as const) {
     const at = machine();
     try {
@@ -112,7 +114,7 @@ test("the cut-over refuses an OUT holding another cut-over's record, as one kept
   const at = machine();
   try {
     assert.equal(at.cutOver("after-the-upgrade").code, 1);
-    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over from 10.0.39\n");
+    assert.equal(readFileSync(join(at.out, "cut-over"), "utf8"), "the cut-over to 10.0.41\n");
     const again = at.cutOver();
     assert.equal(again.code, 0, again.said);
     assert.deepEqual(at.ran(), ["check", "upgrade"]);
@@ -197,7 +199,7 @@ test("the cut-over refuses a branch environment before it changes anything, nami
     at.namespaces("alasio-branch-one\tone\nalasio-branch-two\ttwo\nalasio-sessions\tone\nother\t\n");
     const refused = at.cutOver();
     assert.notEqual(refused.code, 0);
-    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.39 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
+    assert.match(refused.said, /FAILED: alasio upgrades main alone, and the branch environments 10\.0\.23 made [^\n]*\(alasio branch delete one, alasio branch delete two\)/u);
     assert.deepEqual([at.ran(), at.marks()], [[], []]);
     // A namespace labelled for a branch that is not that branch's own is no branch environment.
     at.namespaces("alasio-sessions\tone\n");
@@ -307,11 +309,11 @@ test("the cut-over refuses to run without what it needs, or a cluster to reach, 
   try {
     const run = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
     assert.notEqual(run.status, 0);
-    assert.match(run.stderr, /UPGRADE: the upgrade of the release/u);
-    const unchecked = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", UPGRADE: "true" } });
+    assert.match(run.stderr, /RELEASE: the version of the release upgraded to/u);
+    const unchecked = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", RELEASE: "10.0.41", UPGRADE: "true" } });
     assert.notEqual(unchecked.status, 0);
     assert.match(unchecked.stderr, /UPGRADE_CHECK: a command proving UPGRADE can run/u);
-    const needs = { PATH: pathOf(join(root, "bin")), OUT: join(root, "out"), UPGRADE: "true", UPGRADE_CHECK: "true" };
+    const needs = { PATH: pathOf(join(root, "bin")), OUT: join(root, "out"), RELEASE: "10.0.41", UPGRADE: "true", UPGRADE_CHECK: "true" };
     const unconfigured = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: needs });
     assert.notEqual(unconfigured.status, 0);
     assert.match(unconfigured.stderr, /CONFIG: the file of the configuration/u);

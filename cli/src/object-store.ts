@@ -92,8 +92,8 @@ export function describeGrowthFrozen(frozen: readonly string[], shell: string): 
 }
 
 /**
- * The ConfigMap of alasio's namespace by which a cut-over (upgrades/from-<release>.sh) names
- * the snapshot it took of the store's volumes before an upgrade, on this machine; deleted with
+ * The ConfigMap of alasio's namespace by which the cut-overs to 10.0.28 and 10.0.29 named
+ * the snapshot each took of the store's volumes before its upgrade, on this machine; deleted with
  * the snapshot, by the deletion the snapshot carries.
  */
 export const STORE_SNAPSHOT_CONFIGMAP = "alasio-object-store-snapshot";

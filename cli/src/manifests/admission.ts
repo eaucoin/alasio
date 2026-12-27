@@ -43,10 +43,13 @@ import { ATTACH_ROOT, RESTORE_POD } from "../../../src/node-agent/names.ts";
 import { componentName, labels, NAMESPACE, neonName, RELEASE } from "./common.ts";
 import { priorityClassName } from "./priorities.ts";
 
-/** A field's test, beyond its being a rendered value: given the field's CEL expression and how deep it is, the CEL that holds where it passes. */
+/** What a part of a pin's CEL is given as in the CEL it is a part of: itself, or a variable that is it (Shared). */
+type Share = (cel: string) => string;
+
+/** A field's test, beyond its being a rendered value: given the field's CEL expression and how its parts are shared, the CEL that holds where it passes. */
 class Check {
-  readonly cel: (expression: string, depth: number) => string;
-  constructor(cel: (expression: string, depth: number) => string) {
+  readonly cel: (expression: string, share: Share) => string;
+  constructor(cel: (expression: string, share: Share) => string) {
     this.cel = cel;
   }
 }
@@ -65,12 +68,12 @@ const sameAs = (value: string) => new Check((expression) => `${expression} == ${
 /** A quantity, as the API server writes one, of the amount `value` is. */
 const quantityOf = (value: string) => new Check((expression) => `isQuantity(${expression}) && quantity(${expression}).compareTo(quantity(${JSON.stringify(value)})) == 0`);
 /** Any of `alternatives`. */
-const oneOf = (...alternatives: Pinned[]) => new Check((expression, depth) => `(${alternatives.map((each) => pinned(expression, each, depth)).join(" || ")})`);
+const oneOf = (...alternatives: Pinned[]) => new Check((expression, share) => `(${alternatives.map((each) => pinned(expression, each, share)).join(" || ")})`);
 /** Of a map's key: that it may be absent; where present, `value`. */
 class Optional extends Check {
   readonly value: Pinned;
   constructor(value: Pinned) {
-    super((expression, depth) => pinned(expression, value, depth));
+    super((expression, share) => pinned(expression, value, share));
     this.value = value;
   }
 }
@@ -80,7 +83,7 @@ const optional = (value: Pinned): Optional => new Optional(value);
 type PinnedMap = { readonly [key: string]: Pinned | undefined };
 
 /** The map `value`, but that each key `defaults` names may be there where `value` has not got it, as `defaults` says: as the API server defaults it. */
-const defaulted = (value: PinnedMap, defaults: Readonly<Record<string, Pinned>>) => new Check((expression, depth) => pinnedMap(expression, value, defaults, depth));
+const defaulted = (value: PinnedMap, defaults: Readonly<Record<string, Pinned>>) => new Check((expression, share) => pinnedMap(expression, value, defaults, share));
 
 /**
  * A DNS label: a namespace's name, and a claim's as alasio names a session's, of a claim
@@ -89,21 +92,63 @@ const defaulted = (value: PinnedMap, defaults: Readonly<Record<string, Pinned>>)
  */
 const DNS_LABEL = "[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?";
 
+/** A part of a pin this long or longer is a variable of its own (Shared). */
+const SHARED_FROM = 300;
+
+/**
+ * The variables of a policy that its pins' parts are, each part once, whichever pins it is in: the
+ * API server's type checker takes a time of the square of what an expression asks of generic
+ * functions, and the templates a policy holds pods to, a pool's and the one before it, a pod's, a
+ * restore's and a standby's, are the same in most of their parts. It evaluates a variable once,
+ * where an expression comes to it.
+ */
+class Shared {
+  readonly #names = new Map<string, string>();
+  readonly share: Share = (cel) => {
+    if (cel.length < SHARED_FROM) return cel;
+    const name = this.#names.get(cel) ?? `part${this.#names.size}`;
+    this.#names.set(cel, name);
+    return `variables.${name}`;
+  };
+  /** The variables, each after those it reads. */
+  get variables(): { readonly name: string; readonly expression: string }[] {
+    return [...this.#names].map(([expression, name]) => ({ name, expression }));
+  }
+}
+
+/** Whether `expected` is a value alone, nothing in it left to a Check. */
+const isValue = (expected: Pinned | undefined): boolean =>
+  expected === undefined || (!(expected instanceof Check) && (typeof expected !== "object" || Object.values(expected).every((each: Pinned | undefined) => isValue(each))));
+
+/**
+ * The value `value` (isValue), as CEL writes it: what a map or a list holds each as a dyn where they
+ * are not all strings, as the API server's CEL has the items of each be of one type.
+ */
+function literal(value: Pinned): string {
+  if (typeof value !== "object") return JSON.stringify(value);
+  const held = Object.entries(value).filter((entry): entry is [string, Pinned] => entry[1] !== undefined);
+  const each = held.every(([, of]) => typeof of === "string") ? literal : (of: Pinned) => `dyn(${literal(of)})`;
+  return Array.isArray(value) ? `[${held.map(([, of]) => each(of)).join(",")}]` : `{${held.map(([key, of]) => `${JSON.stringify(key)}:${each(of)}`).join(",")}}`;
+}
+
 /**
  * A CEL expression that holds where `expression` is `expected`: of a map, no key but its,
- * and each as it is; of a list, its items alone, in order; of a Check, what it says.
+ * and each as it is; of a list, its items alone, in order; of a Check, what it says. What is a
+ * value alone is compared whole, not field by field: the API server compiles every policy anew
+ * as it starts, admitting no write until it has, and k3s ends where that takes it 20 s, as it
+ * did of templates pinned a field at a time. Its longer parts are given as `share` says.
  */
-export function pinned(expression: string, expected: Pinned, depth = 0): string {
-  if (expected instanceof Check) return expected.cel(expression, depth);
-  if (typeof expected !== "object") return `${expression} == ${JSON.stringify(expected)}`;
+export function pinned(expression: string, expected: Pinned, share: Share = (cel) => cel): string {
+  if (expected instanceof Check) return expected.cel(expression, share);
+  if (isValue(expected)) return `${expression} == ${literal(expected)}`;
   if (Array.isArray(expected)) {
-    return [`size(${expression}) == ${expected.length}`, ...expected.map((item: Pinned, index) => pinned(`${expression}[${index}]`, item, depth))].join(" && ");
+    return [`size(${expression}) == ${expected.length}`, ...expected.map((item: Pinned, index) => share(pinned(`${expression}[${index}]`, item, share)))].join(" && ");
   }
-  return pinnedMap(expression, expected as PinnedMap, {}, depth);
+  return pinnedMap(expression, expected as PinnedMap, {}, share);
 }
 
 /** pinned of the map `expected`, and of the keys `defaults` names that it has not got (defaulted). */
-function pinnedMap(expression: string, expected: PinnedMap, defaults: Readonly<Record<string, Pinned>>, depth: number): string {
+function pinnedMap(expression: string, expected: PinnedMap, defaults: Readonly<Record<string, Pinned>>, share: Share): string {
   const keys = Object.keys(expected).filter((key) => expected[key] !== undefined);
   const extra = Object.keys(defaults).filter((key) => !keys.includes(key));
   const at = (key: string) => `${expression}[${JSON.stringify(key)}]`;
@@ -111,10 +156,10 @@ function pinnedMap(expression: string, expected: PinnedMap, defaults: Readonly<R
     `${expression}.all(key, key in ${JSON.stringify([...keys, ...extra])})`,
     ...keys.map((key) => {
       const value = expected[key];
-      if (value instanceof Optional) return `(!(${JSON.stringify(key)} in ${expression}) || ${pinned(at(key), value.value, depth)})`;
-      return `${JSON.stringify(key)} in ${expression} && ${pinned(at(key), value as Pinned, depth)}`;
+      if (value instanceof Optional) return `(!(${JSON.stringify(key)} in ${expression}) || ${share(pinned(at(key), value.value, share))})`;
+      return `${JSON.stringify(key)} in ${expression} && ${share(pinned(at(key), value as Pinned, share))}`;
     }),
-    ...extra.map((key) => `(!(${JSON.stringify(key)} in ${expression}) || ${pinned(at(key), defaults[key] as Pinned, depth)})`),
+    ...extra.map((key) => `(!(${JSON.stringify(key)} in ${expression}) || ${share(pinned(at(key), defaults[key] as Pinned, share))})`),
   ].join(" && ");
 }
 
@@ -404,7 +449,7 @@ const OWN_DIRECTORY = new Check((expression) => `${expression} == ${JSON.stringi
  * restored paused from the image its node's agent prepared, under one of `runtimeClasses`, on that
  * node, its own directory there its volume's, ready once resumed, and never started again.
  */
-function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClasses: readonly string[], promoteClass: string | null): string {
+function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClasses: readonly string[], promoteClass: string | null, share: Share): string {
   // Its own directory named by its volume's path, its own name's (ownDirectory).
   const owned = ownDirectory(template.spec ?? { containers: [] }, "", "");
   const volumes = (owned.volumes ?? []).map((volume) => (volume.name === ATTACH_VOLUME ? { name: ATTACH_VOLUME, hostPath: { path: OWN_DIRECTORY, type: "Directory" } } : volume));
@@ -436,7 +481,7 @@ function restorePod(template: V1PodTemplateSpec, namespace: string, runtimeClass
     vpaObservedContainers: optional(ANY_STRING),
     vpaUpdates: optional(ANY_STRING),
   } as PinnedMap;
-  return `(${pinned("object.spec", restoring)} && ${pinned("variables.labels", labels)} && ${pinned("variables.annotations", annotations)})`;
+  return `(${pinned("object.spec", restoring, share)} && ${pinned("variables.labels", labels, share)} && ${pinned("variables.annotations", annotations, share)})`;
 }
 
 /** A standby's socket on its node, as standbySocket names it: its namespace's and its own name's, in the standbys' directory, its name a restore's pod's. */
@@ -448,7 +493,7 @@ const STANDBY_SOCKET = new Check((expression) => `${expression} == ${JSON.string
  * until a restore claims it, its image, which it has none of, as it boots a standby, its socket
  * its own, and its own directory, which kubelet makes, empty.
  */
-function standbyPod(template: V1PodTemplateSpec, runtimeClasses: readonly string[]): string {
+function standbyPod(template: V1PodTemplateSpec, runtimeClasses: readonly string[], share: Share): string {
   const owned = ownDirectory(template.spec ?? { containers: [] }, "", "");
   const volumes = (owned.volumes ?? []).map((volume) => (volume.name === ATTACH_VOLUME ? { name: ATTACH_VOLUME, hostPath: { path: OWN_DIRECTORY, type: "DirectoryOrCreate" } } : volume));
   const restoredOn: Pinned = {
@@ -473,7 +518,7 @@ function standbyPod(template: V1PodTemplateSpec, runtimeClasses: readonly string
     vpaObservedContainers: optional(ANY_STRING),
     vpaUpdates: optional(ANY_STRING),
   } as PinnedMap;
-  return `(${pinned("object.spec", standing)} && ${pinned("variables.labels", labels)} && ${pinned("variables.annotations", annotations)})`;
+  return `(${pinned("object.spec", standing, share)} && ${pinned("variables.labels", labels, share)} && ${pinned("variables.annotations", annotations, share)})`;
 }
 
 /**
@@ -499,15 +544,16 @@ function standbyPod(template: V1PodTemplateSpec, runtimeClasses: readonly string
 export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sessionsNamespace, restores = null }: SandboxPodScope): KubernetesObject[] {
   const name = SANDBOX_POD_POLICY;
   const metadata = { name, labels: labels("session") };
+  const parts = new Shared();
   // Each template's pin a variable of its own, as CEL holds each expression to 100,000 code points, which all of them together pass.
   const made = templates.map((template, index) => {
     const labels = { ...(template.metadata?.labels ?? {}), "pod-template-hash": ANY_STRING } as PinnedMap;
     const annotations = { ...(template.metadata?.annotations ?? {}), vpaObservedContainers: optional(ANY_STRING), vpaUpdates: optional(ANY_STRING) } as PinnedMap;
-    return { name: `made${index}`, expression: `${pinned("object.spec", poolPodSpec(template))} && ${pinned("variables.labels", labels)} && ${pinned("variables.annotations", annotations)}` };
+    return { name: `made${index}`, expression: `${pinned("object.spec", poolPodSpec(template), parts.share)} && ${pinned("variables.labels", labels, parts.share)} && ${pinned("variables.annotations", annotations, parts.share)}` };
   });
   const restoring = [
-    ...(restores?.templates ?? []).map((template, index) => ({ name: `restored${index}`, expression: restorePod(template, sessionsNamespace, restores?.runtimeClasses ?? [], restores?.promoteClass ?? null) })),
-    ...(restores?.templates ?? []).map((template, index) => ({ name: `standby${index}`, expression: standbyPod(template, restores?.runtimeClasses ?? []) })),
+    ...(restores?.templates ?? []).map((template, index) => ({ name: `restored${index}`, expression: restorePod(template, sessionsNamespace, restores?.runtimeClasses ?? [], restores?.promoteClass ?? null, parts.share) })),
+    ...(restores?.templates ?? []).map((template, index) => ({ name: `standby${index}`, expression: standbyPod(template, restores?.runtimeClasses ?? [], parts.share) })),
   ];
   const restored = restores
     ? [`(request.namespace == ${JSON.stringify(sessionsNamespace)} && request.userInfo.username == ${JSON.stringify(restores.restorer)} && (${restoring.map(({ name }) => `variables.${name}`).join(" || ")}))`]
@@ -537,6 +583,7 @@ export function sandboxPodPolicy(templates: readonly V1PodTemplateSpec[], { sess
         { name: "oldAnnotations", expression: "request.operation == 'UPDATE' ? oldObject.metadata.?annotations.orValue({}) : {}" },
         { name: "newAnnotations", expression: "object.metadata.?annotations.orValue({})" },
         { name: "pooled", expression: `${JSON.stringify(POOL_LABEL)} in variables.labels || ${JSON.stringify(POOL_LABEL)} in variables.oldLabels` },
+        ...parts.variables,
         ...made,
         ...restoring,
       ],
@@ -690,10 +737,11 @@ export const harnessPoolPodPolicyName = (branch: string | null): string => (bran
 export function harnessPoolPodPolicy({ namespace, branch, templates }: { readonly namespace: string; readonly branch: string | null; readonly templates: readonly V1PodTemplateSpec[] }): KubernetesObject[] {
   const name = harnessPoolPodPolicyName(branch);
   const metadata = { name, labels: labels("harness") };
+  const parts = new Shared();
   const pinOf = ({ template, pools }: TemplateKind) => {
     const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: oneOf(...pools), "pod-template-hash": ANY_STRING } as PinnedMap;
     const annotations = { ...(template.metadata?.annotations ?? {}), vpaObservedContainers: optional(ANY_STRING), vpaUpdates: optional(ANY_STRING) } as PinnedMap;
-    return `${pinned("object.spec", harnessPodSpec(template))} && ${pinned("variables.labels", podLabels)} && ${pinned("variables.annotations", annotations)}`;
+    return `${pinned("object.spec", harnessPodSpec(template), parts.share)} && ${pinned("variables.labels", podLabels, parts.share)} && ${pinned("variables.annotations", annotations, parts.share)}`;
   };
   // Each kind of template's pin a variable of its own, as CEL holds each expression to 100,000
   // code points; the templates of pools that differ in their pool's label alone pinned once, so
@@ -725,6 +773,7 @@ export function harnessPoolPodPolicy({ namespace, branch, templates }: { readonl
         { name: "newLabels", expression: "object.metadata.?labels.orValue({})" },
         { name: "oldAnnotations", expression: "request.operation == 'UPDATE' ? oldObject.metadata.?annotations.orValue({}) : {}" },
         { name: "newAnnotations", expression: "object.metadata.?annotations.orValue({})" },
+        ...parts.variables,
         ...pins,
       ],
       validations: [
@@ -834,6 +883,7 @@ export function folderPodPolicy(template: V1PodTemplateSpec, { namespace, maker,
   }) as unknown as V1PodSpec);
   // The release the template says, of any: a gateway of the release before, which runs on beside this one's as an upgrade rolls
   // them, makes its pods of its own template, which this release's policy admits where nothing else of it differs.
+  const parts = new Shared();
   const podLabels = { ...(template.metadata?.labels ?? {}), [POOL_LABEL]: FOLDER_POOL, [BINDING_LABEL]: matching("[0-9a-f]{40}"), [RELEASE_VERSION_LABEL]: optional(ANY_STRING) } as PinnedMap;
   const podAnnotations = {
     ...(template.metadata?.annotations ?? {}),
@@ -842,6 +892,12 @@ export function folderPodPolicy(template: V1PodTemplateSpec, { namespace, maker,
     vpaObservedContainers: optional(ANY_STRING),
     vpaUpdates: optional(ANY_STRING),
   } as PinnedMap;
+  // Each pin a variable of its own, as CEL holds each expression to 100,000 code points.
+  const pins = [
+    { name: "folderSpec", expression: pinned("object.spec", spec, parts.share) },
+    { name: "folderLabels", expression: pinned("object.metadata.?labels.orValue({})", podLabels, parts.share) },
+    { name: "folderAnnotations", expression: pinned("object.metadata.?annotations.orValue({})", podAnnotations, parts.share) },
+  ];
   const policy = probed({
     apiVersion: "admissionregistration.k8s.io/v1",
     kind: "ValidatingAdmissionPolicy",
@@ -858,10 +914,8 @@ export function folderPodPolicy(template: V1PodTemplateSpec, { namespace, maker,
       variables: [
         { name: "oldAnnotations", expression: "request.operation == 'UPDATE' ? oldObject.metadata.?annotations.orValue({}) : {}" },
         { name: "newAnnotations", expression: "object.metadata.?annotations.orValue({})" },
-        // Each pin a variable of its own, as CEL holds each expression to 100,000 code points.
-        { name: "folderSpec", expression: pinned("object.spec", spec) },
-        { name: "folderLabels", expression: pinned("object.metadata.?labels.orValue({})", podLabels) },
-        { name: "folderAnnotations", expression: pinned("object.metadata.?annotations.orValue({})", podAnnotations) },
+        ...parts.variables,
+        ...pins,
       ],
       validations: [
         { expression: "request.?subResource.orValue('') != 'ephemeralcontainers'", message: "no pod of the folder namespace gets an ephemeral container" },

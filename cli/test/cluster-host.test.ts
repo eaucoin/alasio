@@ -17,8 +17,7 @@ import { Effect, Layer, Logger } from "effect";
 import { BINDING_LABEL, KEY_ANNOTATION, POOL_LABEL } from "../../src/binder/names.ts";
 import { untilHarnessesReleased } from "../src/bound-harnesses.ts";
 import { HostCluster, kubeconfigState, planNode } from "../src/cluster/host.ts";
-import { GVISOR_RELEASE_ANNOTATION } from "../src/cluster/k3s.ts";
-import type { KubeApi } from "../src/kube/api.ts";
+import { GVISOR_RELEASE_ANNOTATION, type UpOptions } from "../src/cluster/k3s.ts";
 import { describeKept, keptReleases, releasesInUseOf, type SnapshotReleases, snapshotReleasesFrom } from "../src/kept-releases.ts";
 import { Machine } from "../src/cluster/machine.ts";
 import { gvisorReleases, NODE_PINS } from "../src/cluster/node.ts";
@@ -225,9 +224,9 @@ async function rig(t: TestContext, ready: { since: boolean }, releases = fakeRel
   machine.onStart = () => ready.since && node(new Date().toISOString());
   kube.put("configmaps", { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "coredns", namespace: "kube-system" }, data: { NodeHosts: "" } });
   /** Brings it up, with `registries` and before a restart `beforeRestart`, where given: what it failed with, or null. */
-  const up = ({ registries, beforeRestart }: { readonly registries?: typeof Registries.Type; readonly beforeRestart?: Effect.Effect<void, { readonly message: string }, KubeApi> } = {}) =>
+  const up = ({ registries, beforeRestart, images }: { readonly registries?: typeof Registries.Type; readonly beforeRestart?: UpOptions<{ readonly message: string }>["beforeRestart"]; readonly images?: readonly string[] } = {}) =>
     Effect.runPromise(
-      Effect.flatMap(HostCluster, (cluster) => cluster.up(join(directory, "kubeconfig"), { beforeRestart })).pipe(
+      Effect.flatMap(HostCluster, (cluster) => cluster.up(join(directory, "kubeconfig"), { beforeRestart, ...(images ? { images: Effect.succeed(images) } : {}) })).pipe(
         Effect.match({ onFailure: (error) => error.message, onSuccess: () => null }),
         Effect.provide(
           HostCluster.layer({ storagePath: join(directory, "storage"), readyTimeout: "300 millis", poll: "5 millis", ...(registries ? { registries } : {}) }).pipe(
@@ -304,26 +303,46 @@ test("what root's work did not do as it failed is done the next time, as alasio 
 /** A registry k3s pulls through, so a config that names it changes k3s's files, and restarts it. */
 const MIRRORED: typeof Registries.Type = { mirrors: { "docker.io": { endpoint: ["https://registry.internal"] } }, configs: {} };
 
-test("up runs what it is given before it restarts a k3s that runs, which stops its pods, and nothing as it installs one or changes nothing", async (t) => {
+test("up runs what it is given before it restarts a k3s that runs, saying whether that stops its pods, and nothing as it installs one or changes nothing", async (t) => {
   const { machine, up } = await rig(t, { since: true });
   /** The commands root had run as each run of it began. */
   const ranBefore: string[][] = [];
-  const beforeRestart = Effect.sync(() => void ranBefore.push(machine.commands()));
+  const stopped: boolean[] = [];
+  const beforeRestart = ({ stopsPods }: { readonly stopsPods: boolean }) => Effect.sync(() => {
+    stopped.push(stopsPods);
+    ranBefore.push(machine.commands());
+  });
   assert.equal(await up({ beforeRestart }), null);
   assert.equal(await up({ beforeRestart }), null);
   assert.equal(ranBefore.length, 0);
   assert.equal(await up({ registries: MIRRORED, beforeRestart }), null);
   assert.equal(ranBefore.length, 1);
+  // Its own configuration changed alone, which restarts it, its pods running on.
+  assert.deepEqual(stopped, [false]);
   assert.ok(!ranBefore[0]!.includes("systemctl restart k3s"), "k3s restarted before it ran");
   assert.ok(machine.commands().includes("systemctl restart k3s"));
   // Failing, it stops the restart.
   const restarts = () => machine.commands().filter((command) => command === "systemctl restart k3s").length;
   const before = restarts();
-  assert.equal(await up({ beforeRestart: Effect.fail({ message: "still bound" }) }), "still bound");
+  assert.equal(await up({ beforeRestart: () => Effect.fail({ message: "still bound" }) }), "still bound");
   assert.equal(restarts(), before);
 });
 
-test("an upgrade restarting k3s waits for each conversation's harness bound on it to be released, every environment's, and refuses past its timeout, restarting nothing", async (t) => {
+test("up has a k3s that runs pull the images its pods run next, each it has not, before what it is given runs and k3s restarts, one it cannot pull keeping nothing back; and asks root for none where k3s does not run yet or there are none", async (t) => {
+  const { machine, up } = await rig(t, { since: true });
+  const crictl = () => machine.commands().filter((command) => command.includes("crictl")).map((command) => command.replace("timeout 600 /usr/local/bin/k3s crictl ", ""));
+  assert.equal(await up({ images: ["example.com/a:1"] }), null);
+  assert.equal(await up({ images: [] }), null);
+  assert.deepEqual(crictl(), []);
+  machine.images.add("example.com/there:1");
+  machine.unpullable.add("example.com/gone:1");
+  let pulled: string[] = [];
+  assert.equal(await up({ registries: MIRRORED, images: ["example.com/a:1", "example.com/gone:1", "example.com/there:1"], beforeRestart: () => Effect.sync(() => void (pulled = crictl())) }), null);
+  assert.deepEqual(pulled.filter((command) => command.startsWith("pull")).sort(), ["pull example.com/a:1", "pull example.com/gone:1"]);
+  assert.ok(machine.commands().includes("systemctl restart k3s"));
+});
+
+test("an upgrade that may stop the cluster's pods waits for each conversation's harness bound on it to be released, every environment's, and refuses past its timeout, restarting nothing", async (t) => {
   const { kube, machine, up } = await rig(t, { since: true });
   assert.equal(await up(), null);
   const lease = (namespace: string, name: string, pool: string, holder: string | null) =>
@@ -340,7 +359,7 @@ test("an upgrade restarting k3s waits for each conversation's harness bound on i
   lease("alasio", "u1", "harness-codex", null);
   const restarts = () => machine.commands().filter((command) => command === "systemctl restart k3s").length;
   assert.match(
-    await up({ registries: MIRRORED, beforeRestart: untilHarnessesReleased({ timeout: "200 millis", poll: "10 millis" }) }) ?? "",
+    await up({ registries: MIRRORED, beforeRestart: () => untilHarnessesReleased({ timeout: "200 millis", poll: "10 millis" }) }) ?? "",
     /^2 conversation harnesses stayed bound for 200ms, which restarting the cluster would stop, ending the turn in each: alasio-branch-one\/harness-claude-pod-2 \(telegram:b1\), alasio\/harness-codex-pod-1 \(telegram:a1\)\. .* or with --now to go on at once/u,
   );
   assert.equal(restarts(), 0);
@@ -348,7 +367,7 @@ test("an upgrade restarting k3s waits for each conversation's harness bound on i
   setTimeout(() => kube.objects.delete("/apis/coordination.k8s.io/v1/namespaces/alasio/leases/a1"), 50);
   setTimeout(() => kube.objects.delete("/apis/coordination.k8s.io/v1/namespaces/alasio-branch-one/leases/b1"), 150);
   const asked = Date.now();
-  assert.equal(await up({ registries: MIRRORED, beforeRestart: untilHarnessesReleased({ timeout: "5 seconds", poll: "10 millis" }) }), null);
+  assert.equal(await up({ registries: MIRRORED, beforeRestart: () => untilHarnessesReleased({ timeout: "5 seconds", poll: "10 millis" }) }), null);
   assert.ok(Date.now() - asked >= 150, "k3s restarted before its harnesses were released");
   assert.equal(restarts(), 1);
 });

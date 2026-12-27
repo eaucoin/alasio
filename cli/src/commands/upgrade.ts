@@ -7,9 +7,10 @@ import { refuseBranchesOfOtherReleases } from "../branches.ts";
 import { untilHarnessesReleased } from "../bound-harnesses.ts";
 import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { letGoFirst } from "../folders.ts";
-import { checkInstallation, install, installationObjects, installConfig } from "../install.ts";
+import { checkInstallation, install, installationObjects, installConfig, newImages } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
 import { INSTALLATION_SELECTOR, roomForInstallation } from "../kube/apply.ts";
+import { splitPolicies } from "../kube/policies.ts";
 import { describeRoomPlan, NoRoomForUpgrade } from "../kube/room.ts";
 import { RELEASE } from "../manifests/common.ts";
 import { VERSION } from "../release.ts";
@@ -77,7 +78,7 @@ export const upgrade = Command.make("upgrade", {
   now: Flag.Boolean("now").pipe(
     Flag.withDefault(false),
     Flag.withDescription(
-      "Restart the cluster, where the upgrade does, without waiting for the conversations' harnesses to be released: each turn running is ended, and run again on a harness of its own",
+      "Where the upgrade stops the cluster's pods, as one to another release of k3s may, stop them without waiting for the conversations' harnesses to be released: each turn running is ended, and run again on a harness of its own",
     ),
   ),
 }, ({ timeout, check, now }) =>
@@ -92,8 +93,11 @@ export const upgrade = Command.make("upgrade", {
     // of one a kubeconfig reaches, which ensureCluster leaves be, here, before the install applies anything.
     if (target._tag === "Kubeconfig") yield* Effect.provide(Effect.asVoid(refusals(config)), kubeApi(target));
     else yield* refuseFirst(target, Effect.asVoid(refusals(config)), "refuse");
-    // A harness bound on the cluster is released before its pod stops with the cluster, unless told not to wait.
-    yield* ensureCluster(target, now ? {} : { beforeRestart: untilHarnessesReleased(waitOptions(timeout)) });
+    // A harness bound on the cluster is released before its pod stops, where the restart may stop it, unless told not to wait.
+    yield* ensureCluster(target, {
+      images: newImages(config),
+      beforeRestart: ({ stopsPods }) => Effect.andThen(splitPolicies, stopsPods && !now ? untilHarnessesReleased(waitOptions(timeout)) : Effect.void),
+    });
     // The install's deadline, from when its waits start: what the API server is too busy for asked again until then at most.
     const busyUntil = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
     yield* Effect.provide(
@@ -114,11 +118,10 @@ export const upgrade = Command.make("upgrade", {
     Command.withDescription(
       "Does what alasio up does, with the images this version of alasio's package pins, after saying which images change " +
         "and from which version of alasio, and, for k3s on this machine, with the k3s, gVisor and stargz-snapshotter it pins, saying which it " +
-        "installs in place of which; where that restarts the cluster, which stops its pods, it waits first for each conversation's harness " +
-        "bound on it to be released, as it is once its conversation has been quiet for harness.pools.releaseAfter, for --timeout at most, " +
-        "unless given --now, which ends the turns they run, each run again on a harness of its own. A conversation may bind a harness " +
-        "while it waits, as its operator's message comes, so a busy machine may not come to have none bound in time: run it when the " +
-        "conversations are quiet, or with --now. It upgrades main alone, and refuses while a branch environment another release of alasio " +
+        "installs in place of which. It downloads those and pulls the images alasio runs next first, while alasio serves on; k3s restarted " +
+        "leaves the cluster's pods running, and the turns in them. Where they may stop, as k3s of another release is installed, or a node in " +
+        "Docker made anew, it first has each idle conversation's harness released, and waits for those that run a turn, for --timeout at most, " +
+        "unless given --now, which ends the turns they run, each run again on a harness of its own. It upgrades main alone, and refuses while a branch environment another release of alasio " +
         "made exists, which would not run on what it changes: delete each first, and make it again once upgraded. What it refuses " +
         "it refuses before it changes anything, the room its workloads would ask as they roll among it, more than the nodes have " +
         "unrequested, printing then what each would ask and the room before and after it; where they are short of room without them, " +

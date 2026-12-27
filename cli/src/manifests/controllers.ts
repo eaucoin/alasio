@@ -8,7 +8,7 @@
  */
 import type { KubernetesObject, V1Container, V1Deployment, V1PolicyRule, V1Volume } from "@kubernetes/client-node";
 
-import { componentName, imagePullSecrets, labels, MOVABLE, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels } from "./common.ts";
+import { componentName, imagePullSecrets, labels, MOVABLE, NAMESPACE, ONE, replicasOf, restrictedContainer, restrictedPod, selectorLabels, unversioned } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { priority, type Tier } from "./priorities.ts";
 import { verticalPodAutoscaler } from "./sizing.ts";
@@ -26,7 +26,7 @@ function controllerDeployment(config: InstallConfig, component: string, serviceA
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: { ...labels(component), ...(tier === "floor" ? MOVABLE : {}) } },
+        metadata: { labels: unversioned({ ...labels(component), ...(tier === "floor" ? MOVABLE : {}) }) },
         spec: {
           serviceAccountName,
           ...priority(tier),

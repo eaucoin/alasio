@@ -50,6 +50,7 @@ import {
   selectorLabels,
   stackLabels,
   stackPodSpec,
+  unversioned,
   waitFor,
   waitForObjectStore,
 } from "./common.ts";
@@ -108,7 +109,7 @@ function setup(config: InstallConfig): KubernetesObject[] {
       backoffLimit: 3,
       activeDeadlineSeconds: 300,
       template: {
-        metadata: { labels: stackLabels("neon-setup") },
+        metadata: { labels: unversioned(stackLabels("neon-setup")) },
         spec: {
           serviceAccountName: name,
           restartPolicy: "Never",
@@ -173,7 +174,7 @@ function controllerDb(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -218,7 +219,7 @@ function storageBroker(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(ONE),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -252,7 +253,7 @@ function storageController(config: InstallConfig): KubernetesObject[] {
       strategy: { type: "Recreate" },
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -320,7 +321,7 @@ function safekeepers(config: InstallConfig): KubernetesObject[] {
       podManagementPolicy: "Parallel",
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -435,7 +436,7 @@ function pageserver(config: InstallConfig): KubernetesObject[] {
       podManagementPolicy: "Parallel",
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("platform"),
           ...stackPodSpec(config),
@@ -557,7 +558,7 @@ function control(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           serviceAccountName: name,
           ...priority("floor"),
@@ -636,7 +637,7 @@ function proxy(config: InstallConfig): KubernetesObject[] {
       ...replicasOf(scaling),
       selector: { matchLabels: selectorLabels(component) },
       template: {
-        metadata: { labels: stackLabels(component) },
+        metadata: { labels: unversioned(stackLabels(component)) },
         spec: {
           ...priority("floor"),
           ...stackPodSpec(config),
@@ -725,7 +726,7 @@ function computeObjects(config: InstallConfig, environment: Environment, replica
       selector: { matchLabels: selectorLabels(component) },
       template: {
         // Its Service's while no sleep has taken it off it (neon/control/endpoints.ts's SERVING_LABEL).
-        metadata: { labels: { ...stackLabels(component), [SERVING_LABEL]: "true" } },
+        metadata: { labels: unversioned({ ...stackLabels(component), [SERVING_LABEL]: "true" }) },
         spec: {
           // Main's primary is alasio's database, which every turn needs; a branch's, and every
           // read replica, serve what may wait.
@@ -874,7 +875,7 @@ function backup(config: InstallConfig): V1CronJob {
           backoffLimit: 2,
           activeDeadlineSeconds: 7200,
           template: {
-            metadata: { labels: stackLabels(component) },
+            metadata: { labels: unversioned(stackLabels(component)) },
             spec: {
               restartPolicy: "Never",
               ...priority("component"),

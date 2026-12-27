@@ -131,10 +131,9 @@ export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readon
     const within = Duration.millis(withinMs);
     const listing = yield* folderInstances.pipe(Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed<FolderListing>({ unread: `it did not answer within ${withinMs / 1000}s` }) }));
     if ("unread" in listing) return yield* Effect.logWarning(`the folder instances were not confirmed let go before the workloads were applied, as the sandbox gateway did not list them: ${listing.unread}`);
-    for (const { key, conversation, harness, pod } of listing.listed) {
-      if (pod === null) continue;
+    yield* Effect.forEach(listing.listed.filter(({ pod }) => pod !== null), ({ key, conversation, harness }) => {
       const failed = (why: string) => Effect.logWarning(`${conversation}'s folder instance under ${harness} was not confirmed let go before the workloads were applied, and may hold its old template's request until it is: ${why}`);
-      yield* asMain(key, "POST", "/release").pipe(
+      return asMain(key, "POST", "/release").pipe(
         Effect.timeoutOrElse({ duration: within, orElse: () => Effect.succeed({ status: 0, text: `the sandbox gateway did not answer within ${withinMs / 1000}s` }) }),
         Effect.flatMap(({ status, text }) =>
           status === 204
@@ -143,7 +142,7 @@ export const releaseFolders = ({ withinMs = FOLDER_RELEASE_WITHIN_MS }: { readon
         ),
         Effect.catch((error) => failed(error.message)),
       );
-    }
+    }, { concurrency: 4, discard: true });
   });
 
 /**
