@@ -6657,7 +6657,8 @@ if (inShard("branches")) {
           assert.match(served.said, new RegExp(`there is no environment ${BRANCH} of sessions`, "u"));
           break;
         }
-        assert.equal(served.status, 409, served.said);
+        // Until then it finds no binding of the branch's, or is forbidden to look for one, its role there gone with the namespace.
+        assert.ok(served.status === 409 || (served.status === 503 && served.said.includes("is forbidden")), `${served.status}: ${served.said}`);
         assert.ok(Date.now() < deadline, "main's gateway still serves the deleted branch");
       }
       assert.deepEqual(await mainSandboxService(), mainService);
