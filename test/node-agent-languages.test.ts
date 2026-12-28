@@ -55,6 +55,8 @@ function rig(t: TestContext, layers: Record<string, readonly string[]>, cachedAt
   write("proc/1/mountinfo", mounts.join("\n"));
   write("proc/1/stat", "1 (systemd) S 0 1");
   // One started before it, whose mounts were unmounted, which serves those still on them.
+  mkdirSync(join(nodeRoot, "proc/12/fd"), { recursive: true });
+  symlinkSync("/dev/fuse", join(nodeRoot, "proc/12/fd/9"));
   write("proc/12/stat", `12 (stargz-fuse-man) S ${Array.from({ length: 30 }, () => 3).join(" ")}`);
   write("proc/77/stat", `77 (stargz-fuse-man) S ${Array.from({ length: 30 }, (_, field) => field).join(" ")}`);
   mkdirSync(join(nodeRoot, "proc/77/fd"));
@@ -178,6 +180,33 @@ test("each layer of every session's, and of the languages kept, is read whole on
   node.write("proc/77/stat", `77 (stargz-fuse-man) S ${Array.from({ length: 30 }, (_, field) => field + 1).join(" ")}`);
   await Effect.runPromise(all.readKept);
   assert.equal(read.length, 5);
+});
+
+test("a process of the snapshotter's before the one that runs is ended once it serves nothing, and what those before it left in the caches is deleted, once, whatever the installation keeps", async (t) => {
+  const node = rig(t, LAYERS, 0);
+  const caches = join(node.nodeRoot, ROOT, "stargz");
+  const past = () => new Promise((resolve) => setTimeout(resolve, 50));
+  node.write(`${ROOT}/stargz/httpcache/left/cd/cd1`, "chunk");
+  node.write(`${ROOT}/stargz/fscache/left/wip/half`, "half a file");
+  await past();
+  node.write("run/containerd-stargz-grpc/fuse-manager.sock", "");
+  await past();
+  node.write(`${ROOT}/stargz/fscache/made/ab/ab1`, "file");
+  node.write(`${ROOT}/stargz/httpcache/made/cd/cd1`, "chunk");
+  const ended: number[] = [];
+  const languages = () => makeLanguages({ nodeRoot: node.nodeRoot, file: node.file, keep: "all", unusedForMs: WEEK }, { open: node.open, now: () => 0, free: async () => 0.5, end: (pid) => ended.push(pid) });
+  await Effect.runPromise(languages().sweep);
+  assert.deepEqual([ended, node.cached("base")], [[], 9], "one before it serves still");
+  rmSync(join(node.nodeRoot, "proc/12/fd/9"));
+  await Effect.runPromise(languages().sweep);
+  assert.deepEqual(ended, [12]);
+  assert.deepEqual(["base", "lean", "go"].map(node.cached), [0, 0, 0]);
+  assert.deepEqual(["fscache/left", "fscache/left/wip", "httpcache/left", "fscache/base0"].map((path) => readdirSync(join(caches, path))), [["wip"], [], [], ["wip"]]);
+  assert.ok(existsSync(join(caches, "fscache/made/ab/ab1")) && existsSync(join(caches, "httpcache/made/cd/cd1")), "what the one that runs fetched stays");
+  // Done for that process, by an agent after this one too.
+  node.cache("base", LAYERS.base[0] ?? "", 0);
+  await Effect.runPromise(languages().sweep);
+  assert.equal(node.cached("base"), 1);
 });
 
 test("on a node with no snapshotter of alasio's, nothing is looked at", async (t) => {

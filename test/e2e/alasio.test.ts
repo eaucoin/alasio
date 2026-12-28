@@ -1188,6 +1188,25 @@ if (inShard("upgrade")) {
       assert.deepEqual([again.live, again.checkpointed], [`restored into a standby by ${current}`, `restored into a standby by ${current}`]);
       assert.match(again.notice ?? "", CAME_BACK_WHOLE);
     });
+
+    // The release before's FUSE manager, where this release's settings had another started in its place, serves its pods until each
+    // has been replaced, as all have by now; its caches, gigabytes, are no other manager's to delete.
+    test("upgraded: one FUSE manager is left, and nothing in the caches of those before it", { skip: TARGET !== "host" && "a node's container is made anew, its manager with it", timeout: 20 * 60_000 }, async (t) => {
+      let said = "";
+      await until("the release before's FUSE manager and its caches gone", async () => {
+        said = await onNode(`${CLUSTER}-server-0`, [
+          "for p in $(pgrep -x stargz-fuse-man); do echo \"manager $p $(ls -l /proc/$p/fd | grep -c /dev/fuse)\"; done",
+          "since=$(stat -c %Y /run/containerd-stargz-grpc/fuse-manager.sock)",
+          "for d in /var/lib/containerd-stargz-grpc/stargz/*cache/*; do if [ \"$(stat -c %W $d)\" -lt \"$since\" ]; then find $d -type f; fi; done | wc -l",
+        ].join("; "));
+        return /^manager \d+ [1-9]\d*\n0\s*$/u.test(said) ? true : undefined;
+      }, 15 * 60_000).catch((error: unknown) => {
+        throw new Error(`${String(error)}: ${said}`);
+      });
+      const logs = await Promise.all([...(await nodeAgents()).values()].map((agent) => kube.logs(NAMESPACE, agent, "node-agent")));
+      const cleared = logs.flatMap((log) => log.split("\n")).filter((line) => line.includes("left in its caches on the node"));
+      t.diagnostic(cleared.join("; ") || "nothing was left, as the release before's manager serves on");
+    });
   });
 }
 

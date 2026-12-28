@@ -28,10 +28,16 @@
  * was last seen to have opened another of it. One it only holds open says nothing: gVisor holds what a
  * sandbox read once open for as long as it runs.
  *
+ * And what a process of the snapshotter's before the one that runs left: one in whose place another was
+ * started, as an upgrade's settings have it, serves the containers on its mounts until they end, then
+ * nothing, and is ended; and the caches of one that is gone, which it alone deletes and the next knows
+ * nothing of, are deleted, once for each process, when none but the last serves: those made before that
+ * one's socket was.
+ *
  * On a node without the snapshotter, which pulls the image whole, it does nothing.
  */
 import { spawn } from "node:child_process";
-import { mkdir, open, readdir, readFile, readlink, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, readlink, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { Effect, Schedule, type Scope } from "effect";
@@ -45,6 +51,8 @@ const SNAPSHOTTER_ROOT = "/var/lib/containerd-stargz-grpc";
 const SNAPSHOTS = `${SNAPSHOTTER_ROOT}/snapshotter/snapshots`;
 const FILES = `${SNAPSHOTTER_ROOT}/stargz/fscache`;
 const CHUNKS = `${SNAPSHOTTER_ROOT}/stargz/httpcache`;
+/** The socket the snapshotter's process that serves its mounts makes as it starts, before it mounts any (cli/src/cluster/stargz.ts FUSE_MANAGER_SOCKET). */
+const MANAGER_SOCKET = "/run/containerd-stargz-grpc/fuse-manager.sock";
 /** The snapshotter's process that serves its mounts, by the name the kernel keeps of it, of 15 bytes. */
 const MANAGER = "stargz-fuse-manager".slice(0, 15);
 
@@ -109,6 +117,8 @@ interface Layer {
 /** What outlives the agent, of the mounts of the snapshotter's process `manager`: its layers, by their mounts' ids. */
 interface Known {
   readonly manager: string;
+  /** Whether what those before it left was deleted. */
+  readonly cleared?: boolean;
   readonly layers: Record<string, Layer>;
 }
 
@@ -153,6 +163,8 @@ export interface LanguagesTools {
   readonly open: (path: string) => Promise<{ readonly readFile: () => Promise<Buffer>; readonly close: () => Promise<void> }>;
   /** Reads the files of the directory at `path` whole: why it could not, or null. */
   readonly read: (path: string) => Effect.Effect<string | null>;
+  /** Ends the process `pid` of the node's at once. */
+  readonly end: (pid: number) => void;
 }
 
 /** Runs the reader (./layer-reader.ts) on `path`, of a low priority, with threads enough for its reads. */
@@ -186,6 +198,12 @@ export function makeLanguages({ nodeRoot, file, keep, unusedForMs }: LanguagesOp
   });
   const openFile = tools.open ?? ((path: string) => open(path));
   const read = tools.read ?? readApart;
+  // At once, as one asked to end removes the record of the one in its place. It may be gone by now.
+  const end = tools.end ?? ((pid: number) => {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  });
   const on = (path: string) => join(nodeRoot, path);
   const kept = (kind: LayerKind) => kind === "every" || (kind !== "none" && (keep === "all" || keep.includes(kind)));
   let known: Known | null = null;
@@ -200,17 +218,17 @@ export function makeLanguages({ nodeRoot, file, keep, unusedForMs }: LanguagesOp
     await rename(`${file}.new`, file);
   };
 
-  /** The snapshotter's process that serves its mounts, the last started, as one before it may serve on what was unmounted: its pid, and when it started, which tell it from another. */
-  const manager = async (): Promise<{ readonly pid: string; readonly id: string } | null> => {
-    let found: { readonly pid: string; readonly id: string; readonly startedAt: number } | null = null;
+  /** The snapshotter's processes that serve its mounts, the last started first, as one before it may serve on what was unmounted: each its pid, and when it started, which tell it from another. */
+  const managers = async (): Promise<readonly { readonly pid: string; readonly id: string; readonly startedAt: number }[]> => {
+    const found: { readonly pid: string; readonly id: string; readonly startedAt: number }[] = [];
     for (const pid of (await names(on("/proc"))).filter((name) => /^\d+$/u.test(name))) {
       const said = await readFile(join(on("/proc"), pid, "stat"), "utf8").catch(() => "");
       if (!said.includes(`(${MANAGER})`)) continue;
       // Its 22nd field, the 20th past its name.
       const startedAt = Number(said.slice(said.lastIndexOf(")") + 2).split(" ")[19] ?? 0);
-      if (found === null || startedAt > found.startedAt) found = { pid, id: `${pid} ${startedAt}`, startedAt };
+      found.push({ pid, id: `${pid} ${startedAt}`, startedAt });
     }
-    return found;
+    return found.sort((a, b) => b.startedAt - a.startedAt);
   };
 
   /** The files of its cache the snapshotter's process `pid` holds open, each by its descriptor. */
@@ -259,8 +277,8 @@ export function makeLanguages({ nodeRoot, file, keep, unusedForMs }: LanguagesOp
 
   /** What is known, its layers those mounted now, by the snapshotter's process that runs; null where none does. */
   const look = async (): Promise<{ readonly known: Known; readonly pid: string } | null> => {
-    const running = await manager();
-    if (running === null) return null;
+    const [running] = await managers();
+    if (running === undefined) return null;
     if (known === null) {
       known = await readFile(file, "utf8").then((said) => JSON.parse(said) as Known, () => null);
     }
@@ -271,6 +289,7 @@ export function makeLanguages({ nodeRoot, file, keep, unusedForMs }: LanguagesOp
     const before: Record<string, Layer> = known?.manager === running.id ? known.layers : {};
     const looked: Known = {
       manager: running.id,
+      ...(known?.manager === running.id && known.cleared === true ? { cleared: true } : {}),
       layers: Object.fromEntries(mounts.map(({ id }) => [id, before[id] ?? { kind: kinds.get(id) ?? "every", whole: false, cache: null, sought: 0, foundAt: 0, usedAt: null }])),
     };
     known = looked;
@@ -288,9 +307,51 @@ export function makeLanguages({ nodeRoot, file, keep, unusedForMs }: LanguagesOp
     return bytes;
   };
 
+  /** Ends the processes before the last that serve nothing more, and once none before it serves, deletes the files of the caches made before its socket: their bytes; null where one serves still, or no socket says when. */
+  const clear = async (): Promise<number | null> => {
+    const [, ...before] = await managers();
+    for (const { pid } of before) {
+      const descriptors = join(on("/proc"), pid, "fd");
+      const opened = await Promise.all((await names(descriptors)).map((name) => readlink(join(descriptors, name)).catch(() => "")));
+      if (opened.includes("/dev/fuse")) return null;
+      end(Number(pid));
+    }
+    const since = await stat(on(MANAGER_SOCKET)).then(({ mtimeMs }) => mtimeMs, () => null);
+    if (since === null) return null;
+    let bytes = 0;
+    for (const root of [FILES, CHUNKS]) {
+      for (const name of await names(on(root))) {
+        const directory = join(on(root), name);
+        // 0 where the file system does not say when. The directory itself stays, empty, with the one files are written in: were it
+        // the running process's, its birth told by a clock set back since, the process fetches again what it reads, and no more.
+        const bornAt = await stat(directory).then(({ birthtimeMs }) => birthtimeMs, () => 0);
+        if (bornAt === 0 || bornAt >= since) continue;
+        for await (const { path, size } of cachedFiles(directory)) {
+          await rm(path, { force: true });
+          bytes += size;
+        }
+        for (const shard of await names(directory)) if (shard !== "wip") await rmdir(join(directory, shard)).catch(() => {});
+        for (const written of await names(join(directory, "wip"))) {
+          const path = join(directory, "wip", written);
+          const found = await stat(path).catch(() => null);
+          if (found === null || found.mtimeMs >= since) continue;
+          await rm(path, { force: true });
+          bytes += found.size;
+        }
+      }
+    }
+    return bytes;
+  };
+
   const sweep = Effect.gen(function*() {
     const looked = yield* Effect.promise(look);
     if (looked === null) return;
+    if (looked.known.cleared !== true) {
+      const bytes = yield* Effect.promise(clear);
+      // Of what is known by now, as the other of the module's loops may have looked meanwhile.
+      if (bytes !== null && known !== null && known.manager === looked.known.manager) known = { ...known, cleared: true };
+      if (bytes) yield* Effect.logInfo(`deleted what the snapshotter's processes before the one that runs left in its caches on the node, ${Math.round(bytes / 1e6)} MB`);
+    }
     const { layers } = looked.known;
     // The directories of the cache the snapshotter opened a file of since the last sweep: one held open since is of a sandbox
     // that read it once, which gVisor holds open for as long as it may, and one deleted since has another name, not another opening.
