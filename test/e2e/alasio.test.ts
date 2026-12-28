@@ -82,7 +82,7 @@ import { bindBranchSession, bindInBranch, mainSandboxService, sandboxService, se
 import type { ReleaseSeen } from "./claude-mcp-release.ts";
 import type { FolderBaymaSeen } from "./folder-bayma.ts";
 import type { FolderRestartSeen } from "./folder-gateway-restart.ts";
-import type { FolderReplsRead, FolderReplsSet, FolderRunaway } from "./folder-repl.ts";
+import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes } from "./folder-repl.ts";
 import {
   AGENTS,
   alasio,
@@ -605,7 +605,7 @@ if (inShard("upgrade")) {
           folderRepls = await inAlasio<FolderReplsSet>("./folder-repl.ts", "set", GATEWAY_MCP, await mainKeyToken(folderInstance.key), `kept by ${folderInstance.name}`);
           assert.ok(folderRepls.count > 0, JSON.stringify(folderRepls));
         },
-        keeps: "the folder conversation's REPL sessions in its folder instance, on its state directory: whole where this release's folders run the bayma the release before's did, else back from their checkpoints",
+        keeps: "the folder conversation's REPL sessions in its folder instance, on its state directory: whole where this release's bayma has their runtimes as the release before's had, else back from their checkpoints",
         check: async () => {
           const seen = await inAlasio<FolderReplsRead>("./folder-repl.ts", "read", GATEWAY_MCP, await mainKeyToken(folderInstance.key), folderRepls.python, folderRepls.bun);
           const [instance, ...others] = await folderInstances();
@@ -613,12 +613,13 @@ if (inShard("upgrade")) {
           const bayma = instance.spec?.containers.find(({ name }) => name === "bayma");
           assert.equal(bayma?.args?.[bayma.args.indexOf("--state-dir") + 1], folderInstance.state);
           const kept = `kept by ${folderInstance.name}`;
-          if ((await baymaOf(instance)) === folderInstance.bayma) {
+          // Of 0.15.19, whose runtimes this release's bayma has as they were, or one after it, each of whose snapshots says its runtime's digest.
+          if ((await baymaOf(instance)) === folderInstance.bayma || folderInstance.bayma.localeCompare("0.15.19", undefined, { numeric: true }) >= 0) {
             // Live, or saved whole as its instance stopped and restored so.
             assert.deepEqual([seen.python.live, seen.python.checkpointed, seen.python.counting, seen.bun.live, seen.bun.checkpointed], [kept, kept, true, kept, kept], JSON.stringify(seen));
             for (const notice of [seen.python.notice, seen.bun.notice]) assert.doesNotMatch(notice ?? "", CAME_BACK_FROM_CHECKPOINT);
           } else {
-            // A snapshot holds its bayma's version, which another refuses.
+            // Of a bayma whose snapshots say no runtime's digest, and whose runtimes are not known, which another refuses.
             assert.deepEqual([seen.python.live, seen.python.checkpointed, seen.python.counting, seen.bun.live, seen.bun.checkpointed], [null, kept, false, null, kept], JSON.stringify(seen));
             for (const notice of [seen.python.notice, seen.bun.notice]) assert.match(notice ?? "", CAME_BACK_FROM_CHECKPOINT);
           }
@@ -1048,7 +1049,7 @@ if (inShard("upgrade")) {
     // On this release's bayma, the folder conversation's REPL sessions, its instance let go, as
     // an idle one is, come back whole: the box's path once its folders run what this release pins.
     // Its instance made on the release before keeps its pod, and that pod's bayma, across the
-    // upgrade until it is let go, and a bayma refuses another's snapshot of its processes: so it is
+    // upgrade until it is let go, and a bayma may refuse another's snapshot of its processes: so it is
     // let go first, and the sessions set in the instance made anew, on this release's bayma.
     test("upgraded, on this release's bayma: the folder conversation's REPL sessions, its instance let go, come back whole, its thread counting on", { timeout: 30 * 60_000 }, async (t) => {
       /** Each of the folder chat's instances still running, and the bayma image it runs, as kubelet says it. */
@@ -1079,8 +1080,8 @@ if (inShard("upgrade")) {
       for (const notice of [seen.python.notice, seen.bun.notice]) assert.match(notice ?? "", FOLDER_CAME_BACK_WHOLE);
     });
 
-    // A later bump of the folders' bayma, a release of its own: a snapshot holds its bayma's
-    // version, which another refuses, so the folder's REPLs come back from their checkpoints.
+    // The folders' bayma changed to one of other runtimes: a snapshot is of its bayma's runtimes,
+    // which another without them refuses, so the folder's REPLs come back from their checkpoints.
     test("upgraded: the folders' bayma changed and the folder's instance restarted, its REPLs come back from their checkpoints, what those keep intact", { timeout: 30 * 60_000 }, async () => {
       const { configFile } = paths();
       const config = JSON.parse(readFileSync(configFile, "utf8"));
@@ -1497,6 +1498,11 @@ if (inShard("sessions")) {
       // The operator's home is the machine's, shared between alasio and the folder's bayma.
       assert.equal(readFileSync(`${home}/e2e-folder-proof`, "utf8"), `written by ${HOST_USER}`);
       assert.equal(await inAlasioContainer(["cat", `${home}/e2e-folder-proof`]), `written by ${HOST_USER}`);
+    });
+
+    test("a folder conversation's bayma runs code in each of its runtimes as the operator, whose user is none the image has", { skip: !HOST_PROFILE && "folder workspaces are for a single node", timeout: 30 * 60_000 }, async () => {
+      const printed = await inAlasio<FolderRuntimes>("./folder-repl.ts", "runtimes", GATEWAY_MCP, await mainKeyToken("folder:claude:e2e:folder"));
+      assert.deepEqual(printed, { bun: "3", python: "3", "dotnet-script": "3", rust: "3", c: "3", cpp: "3", lean: "3", go: "3" });
     });
 
     test("a folder conversation's instance restarted saves its REPL sessions whole as it stops, and the next bind's restores them", { skip: !HOST_PROFILE && "folder workspaces are for a single node", timeout: 20 * 60_000 }, async () => {

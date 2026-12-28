@@ -125,8 +125,6 @@ const OPERATOR = "1001";
 export const OTHER_OPERATOR = 1002;
 /** The users of the soak shard's conversations, each in a chat of their own, whom the bot is for there besides. */
 export const SOAK_OPERATORS: readonly number[] = Array.from({ length: 10 }, (_, index) => 2001 + index);
-/** The user folder workspaces run as. */
-export const HOST_USER = 1000;
 
 /** The target `value` names: the cluster in Docker unless it names the host. */
 export function targetOf(value: string | undefined): "host" | "docker" {
@@ -175,6 +173,13 @@ export function shardOf(value: string | undefined): Shard | undefined {
  * Each shard runs the command line's suite, and uninstall's, as well.
  */
 export const SHARD = shardOf(process.env["ALASIO_E2E_SHARD"]);
+
+/**
+ * The user folder workspaces run as: none any image has, as an installation's may be any. An
+ * upgrade's is the images' own, as the folder instances of 10.0.43, which it may be from, ran no
+ * code as another.
+ */
+export const HOST_USER = SHARD === "upgrade" ? 1000 : 1234;
 
 /** Whether `value`, BENCH_COW's, asks for copy-on-write saves: on, or off, as unset or empty is. */
 export function copyOnWriteOf(value: string | undefined): boolean {

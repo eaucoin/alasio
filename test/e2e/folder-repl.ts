@@ -14,6 +14,8 @@
  *   process of its own that takes `mib` MiB, each page written, as a runaway command does;
  *   then, in the same session, reads the value again; prints how that process ended, what
  *   the session held after, and what bayma told that exec of how its session came back.
+ * - `runtimes <url> <token>`: a session in each of bayma's runtimes, whose cell says three;
+ *   prints what each printed, or how it failed, by its runtime.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -42,9 +44,24 @@ export interface FolderReplsRead {
   readonly bun: { readonly live: string | null; readonly checkpointed: string | null; readonly notice: string | null };
 }
 
+/** A cell of each of bayma's runtimes that prints three. */
+const CELLS = {
+  bun: "console.log(1 + 2)",
+  python: "print(1 + 2)",
+  "dotnet-script": "Console.WriteLine(1 + 2);",
+  rust: 'println!("{}", 1 + 2);',
+  c: '#include <stdio.h>\nprintf("%d\\n", 1 + 2);',
+  cpp: "#include <iostream>\nstd::cout << 1 + 2 << std::endl;",
+  lean: "#eval 1 + 2",
+  go: 'import "fmt"\nfmt.Println(1 + 2)',
+} as const;
+
+/** What the cell of each runtime printed, or how it failed (`runtimes`). */
+export type FolderRuntimes = Readonly<Record<keyof typeof CELLS, string>>;
+
 const [verb, url, token, ...rest] = process.argv.slice(2);
-if (!url || !token || !(((verb === "set" || verb === "runaway") && rest.length === 1) || (verb === "read" && rest.length === 2))) {
-  throw new Error("usage: folder-repl.ts set <url> <token> <value> | read <url> <token> <python> <bun> | runaway <url> <token> <mib>");
+if (!url || !token || !(((verb === "set" || verb === "runaway") && rest.length === 1) || (verb === "read" && rest.length === 2) || (verb === "runtimes" && rest.length === 0))) {
+  throw new Error("usage: folder-repl.ts set <url> <token> <value> | read <url> <token> <python> <bun> | runaway <url> <token> <mib> | runtimes <url> <token>");
 }
 
 /** The text of a part of a tool's answer, where bayma gives its JSON. */
@@ -116,6 +133,19 @@ try {
     await call(client, "session.close", { session_id: session.session_id });
     const seen: FolderRunaway = { returncode: Number(ran.stdout.trim()), kept: after.stdout.trim() || null, notice: after.notice };
     console.log(JSON.stringify(seen));
+  } else if (verb === "runtimes") {
+    const printed: Record<string, string> = {};
+    // One after another, as Go's and Rust's first compile their standard library and support, of the folder's own cache.
+    for (const [runtime, code] of Object.entries(CELLS)) {
+      printed[runtime] = await (async () => {
+        const { session } = await call<BaymaSessionCreated>(client, "session.create", { runtime, title: "e2e", cwd: "/tmp" });
+        const done = await call<BaymaExecResult & { readonly done: boolean }>(client, "exec", { session_id: session.session_id, code, yield_time_ms: 240_000 });
+        if (!done.done) throw new Error("its cell ran for four minutes");
+        await call(client, "session.close", { session_id: session.session_id });
+        return done.error_text ? `failed: ${done.error_text}` : (done.stdout_text || done.result_text || "").trim();
+      })().catch((error: unknown) => `failed: ${String(error)}`);
+    }
+    console.log(JSON.stringify(printed));
   } else {
     const [python = "", bun = ""] = rest;
     for (const session of [python, bun]) await call(client, "session.acquire_controller", { session_id: session });
