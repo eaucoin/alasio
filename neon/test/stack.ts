@@ -909,6 +909,20 @@ export function neonStack(): void {
         assert.deepEqual(await query("select current_setting('checkpoint_timeout') as timeout, current_setting('max_wal_size') as wal"), [{ timeout: "1h", wal: "2GB" }]);
       });
 
+      test("logs what a write changed of a page, never the whole page, as no page of a compute's is torn, so what the bucket keeps of its WAL is about what was written", async () => {
+        assert.deepEqual(await query("select current_setting('full_page_writes') as pages"), [{ pages: "off" }]);
+        await query("create table pages (id int primary key, said text)");
+        await query("insert into pages select id, repeat('x', 200) from generate_series(1, 5000) as id");
+        // As the compute's own user, as alasio's may not.
+        await kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, neonName("compute")), ["psql", "-h", "127.0.0.1", "-p", String(COMPUTE_PORT), "-U", "cloud_admin", "-d", "postgres", "-Atc", "checkpoint"], { container: "compute" });
+        // The first change to each of a hundred pages after a checkpoint, which would log each whole; a page or two are, whatever the setting.
+        const [explained] = await query<{ "QUERY PLAN": readonly { readonly Plan: { readonly "WAL FPI"?: number; readonly "WAL Bytes"?: number } }[] }>("explain (analyze, wal, format json) update pages set said = repeat('y', 200) where id % 50 = 0");
+        const wal = explained?.["QUERY PLAN"][0]?.Plan ?? {};
+        assert.ok((wal["WAL FPI"] ?? 0) < 20, JSON.stringify(wal));
+        assert.ok((wal["WAL Bytes"] ?? 0) > 0 && (wal["WAL Bytes"] ?? 0) < 200_000, JSON.stringify(wal));
+        await query("drop table pages");
+      });
+
       test("keeps a day of history, as its tenant is configured", async () => {
         const zero = await shardZero();
         const config: TenantConfigAnswered = JSON.parse(await inside(zero.pod, "GET", `http://127.0.0.1:9898/v1/tenant/${zero.id}/config`, "pageserverapi"));

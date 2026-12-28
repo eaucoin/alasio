@@ -46,6 +46,7 @@ import type {
   V1WeightedPodAffinityTerm,
 } from "@kubernetes/client-node";
 
+import { HISTORY_SECONDS_VARIABLE, RECOVERABLE_SECONDS_VARIABLE } from "../../../neon/control/branches.ts";
 import { commonName, type StorePart } from "../../../neon/control/store-security.ts";
 import { memoryBytes } from "../capacity.ts";
 import { imageReference } from "../images.ts";
@@ -72,7 +73,7 @@ import {
   TRAP_TERM,
   unversioned,
 } from "./common.ts";
-import { filerStoreMaxmemoryBytes, type InstallConfig, type Scale } from "./config.ts";
+import { durationSeconds, filerStoreMaxmemoryBytes, type InstallConfig, type Scale } from "./config.ts";
 import { replicaBudget, spread } from "./disruption.ts";
 import { priority } from "./priorities.ts";
 import { cpuScaledObject } from "./scalers.ts";
@@ -810,7 +811,7 @@ function gatewayObjects(config: InstallConfig): KubernetesObject[] {
  * Beside it, the pass expires what of Neon's bucket Neon needs no more
  * (neon/control/expiry.ts), with alasio's image, as the bucket's admin, asking the storage
  * controller each timeline's remote consistent LSN, which it records in the bucket, and
- * below the one recorded RESTORABLE_DAYS before alone deletes the timeline's WAL, with a
+ * below the one recorded as long before as Neon's objects can be restored to alone deletes the timeline's WAL, with a
  * token of the scrubber's scope (neon/control/kube-setup.ts).
  */
 function lifecyclePass(config: InstallConfig): V1CronJob {
@@ -873,6 +874,8 @@ function lifecyclePass(config: InstallConfig): V1CronJob {
                   { name: "S3_REGION", value: config.objectStore.external.region },
                   { name: "S3_BUCKET_NEON", value: config.objectStore.buckets.neon },
                   { name: "STORAGE_CONTROLLER_URL", value: `http://${neonName("storage-controller")}:1234` },
+                  { name: HISTORY_SECONDS_VARIABLE, value: String(durationSeconds(config.neon.history) ?? 0) },
+                  { name: RECOVERABLE_SECONDS_VARIABLE, value: String(durationSeconds(config.neon.recoverable) ?? 0) },
                   // Its admin's keys, and its token of the scrubber's scope (neon/control/kube-setup.ts).
                   ...["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "STORAGE_CONTROLLER_TOKEN"].map((key) => ({ name: key, valueFrom: { secretKeyRef: { name: neonName("expiry"), key } } })),
                 ],

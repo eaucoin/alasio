@@ -20,7 +20,7 @@ import type {
   V1StatefulSet,
 } from "@kubernetes/client-node";
 
-import { COMPUTE_CTL_PORT, COMPUTE_PORT, computeId, MAIN, REPLICA_SUFFIX, replicaId } from "../../../neon/control/branches.ts";
+import { COMPUTE_CTL_PORT, COMPUTE_PORT, computeId, HISTORY_SECONDS_VARIABLE, MAIN, REPLICA_SUFFIX, replicaId } from "../../../neon/control/branches.ts";
 import { SERVING_LABEL, SUSPEND_AFTER } from "../../../neon/control/endpoints.ts";
 import { DATABASE, PAGESERVER_ZONE, ROLE } from "../../../neon/control/secrets.ts";
 import { SESSIONS_PROMOTE_VARIABLE } from "../../../src/gateway/names.ts";
@@ -577,6 +577,7 @@ function control(config: InstallConfig): KubernetesObject[] {
               { name: "NEON_CONTROLLER_DB_HOST", value: neonName("controller-db") },
               { name: "NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
               { name: "NEON_COMPUTE_NAME", value: neonName("compute") },
+              { name: HISTORY_SECONDS_VARIABLE, value: String(durationSeconds(config.neon.history) ?? 0) },
             ],
             ports: [{ name: "http", containerPort: 8080 }],
             readinessProbe: { httpGet: { path: "/healthz", port: "http" }, periodSeconds: 3 },

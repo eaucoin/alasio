@@ -7,23 +7,23 @@
  * timeline's full WAL segments while it lives. Each pass lists every version of the bucket
  * and deletes (expired):
  *
- * - the pageserver's noncurrent versions, under pageserver/, RESTORABLE_DAYS after they were
- *   replaced, and never a current one: its time-travel recovery puts the bucket back as it
- *   was at a moment of those days from the versions each key held then
+ * - the pageserver's noncurrent versions, under pageserver/, once they were replaced longer
+ *   ago than its history and RECOVERABLE_SECONDS_VARIABLE's time together (the restorable time), and never a current one: its time-travel recovery puts the bucket back as it
+ *   was at a moment of that time from the versions each key held then
  *   (time_travel_recover_tenant, pageserver/src/tenant/remote_timeline_client/upload.rs at
  *   release-9129), which one replaced since was;
- * - the safekeepers' noncurrent versions, under safekeeper/, a day after they were replaced:
- *   their partial segments, each deleted as the next is uploaded, which nothing reads after;
- * - the safekeepers' full WAL segments, every version of each, once written a day past
- *   RESTORABLE_DAYS ago and wholly a segment or more below the least of the remote consistent
- *   LSNs their timeline had over the last RESTORABLE_DAYS, as the passes recorded them
+ * - the safekeepers' noncurrent versions, under safekeeper/, that
+ *   last time after they were replaced: their partial segments, each deleted as the next is uploaded, which nothing reads after;
+ * - the safekeepers' full WAL segments, every version of each, once written that long past
+ *   the restorable time ago and wholly a segment or more below the least of the remote consistent
+ *   LSNs their timeline had over the restorable time, as the passes recorded them
  *   (walHorizons). A safekeeper reads WAL from the bucket
  *   only below where its own volume holds it (open_segment, safekeeper/src/wal_storage.rs),
  *   which it keeps down to the pageserver's remote consistent LSN (calc_horizon_lsn,
  *   safekeeper/src/remove_wal.rs): what the bucket's WAL serves lies below that LSN, to a
  *   safekeeper that was away, from where it stopped (one away for longer is rebuilt from its
  *   peers once its volume is deleted), and to a pageserver put back by time travel as it was
- *   at a moment of the last RESTORABLE_DAYS, which ingests again from the remote consistent
+ *   at a moment of the restorable time, which ingests again from the remote consistent
  *   LSN it had then. Its age alone would not keep that WAL where the pageserver lagged, as one
  *   stopped for days does; the least LSN the timeline had over the window, which a time-travel
  *   restore lowers, does, whatever the pageserver did. A full segment's other versions go with
@@ -47,23 +47,15 @@
  * AWS_SECRET_ACCESS_KEY; STORAGE_CONTROLLER_URL and STORAGE_CONTROLLER_TOKEN, a token of the
  * scrubber's scope, which the storage controller takes for describing a tenant or a timeline,
  * and for recording a scrub's findings, which the expiry never asks, and nothing else, and the
- * pageservers and safekeepers for nothing (./kube-setup.ts); and, for a test alone,
- * EXPIRY_TEST_AGES_VARIABLE.
+ * pageservers and safekeepers for nothing (./kube-setup.ts); HISTORY_SECONDS_VARIABLE
+ * (./branches.ts) and RECOVERABLE_SECONDS_VARIABLE, how long the installation keeps them; and,
+ * for a test alone, EXPIRY_TEST_AGES_VARIABLE.
  */
 import { Effect, Schema } from "effect";
 
 import { type ListedVersion, makeS3Bucket, type ObjectVersion, type RefusedVersion, type S3Bucket, type S3Error } from "../../src/node-agent/s3.ts";
 
-import { HISTORY_DAYS } from "./branches.ts";
-
-const DAY_MS = 24 * 60 * 60_000;
-
-/**
- * The days back to which Neon's time-travel recovery can put the pageserver's objects: the
- * history Neon keeps (HISTORY_DAYS), and a day more to notice a deletion that should not
- * have been.
- */
-export const RESTORABLE_DAYS = HISTORY_DAYS + 1;
+import { HISTORY_SECONDS, HISTORY_SECONDS_VARIABLE, RECOVERABLE_SECONDS, RECOVERABLE_SECONDS_VARIABLE, secondsGiven } from "./branches.ts";
 
 /**
  * How long after it was replaced each noncurrent version is kept, by its part of the bucket;
@@ -77,13 +69,15 @@ export interface ExpiryAges {
   readonly walHorizonMs: number;
 }
 
-/** The ages the module says. */
-export const EXPIRY_AGES: ExpiryAges = {
-  pageserverNoncurrentMs: RESTORABLE_DAYS * DAY_MS,
-  safekeeperNoncurrentMs: DAY_MS,
-  walSegmentMs: (RESTORABLE_DAYS + 1) * DAY_MS,
-  walHorizonMs: RESTORABLE_DAYS * DAY_MS,
+/** The ages the module says, of an installation whose Neon keeps `historySeconds` of history and whose objects are kept `recoverableSeconds` past it. */
+export const agesOf = (historySeconds: number, recoverableSeconds: number): ExpiryAges => {
+  const recoverableMs = recoverableSeconds * 1000;
+  const restorableMs = historySeconds * 1000 + recoverableMs;
+  return { pageserverNoncurrentMs: restorableMs, safekeeperNoncurrentMs: recoverableMs, walSegmentMs: restorableMs + recoverableMs, walHorizonMs: restorableMs };
 };
+
+/** The ages the module says, where neither variable is given. */
+export const EXPIRY_AGES: ExpiryAges = agesOf(HISTORY_SECONDS, RECOVERABLE_SECONDS);
 
 /**
  * The variable that gives the expiry, for a test alone, ages of its own, as JSON (ExpiryAges,
@@ -101,9 +95,9 @@ const ExpiryTestAges = Schema.fromJsonString(Schema.Struct({
   walHorizonMs: Schema.optionalKey(Age),
 }));
 
-/** The ages a pass keeps Neon's objects for: EXPIRY_AGES, but for what `testAges`, EXPIRY_TEST_AGES_VARIABLE's value where set, gives. */
-export const expiryAges = (testAges: string | undefined): Effect.Effect<ExpiryAges, Schema.SchemaError> =>
-  testAges === undefined ? Effect.succeed(EXPIRY_AGES) : Schema.decodeUnknownEffect(ExpiryTestAges)(testAges).pipe(Effect.map((ages) => ({ ...EXPIRY_AGES, ...ages })));
+/** The ages a pass keeps Neon's objects for: `installed`, but for what `testAges`, EXPIRY_TEST_AGES_VARIABLE's value where set, gives. */
+export const expiryAges = (testAges: string | undefined, installed: ExpiryAges = EXPIRY_AGES): Effect.Effect<ExpiryAges, Schema.SchemaError> =>
+  testAges === undefined ? Effect.succeed(installed) : Schema.decodeUnknownEffect(ExpiryTestAges)(testAges).pipe(Effect.map((ages) => ({ ...installed, ...ages })));
 
 /** The pageserver's part of the bucket, and the safekeepers'. */
 const PAGESERVER = "pageserver/";
@@ -512,7 +506,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     secretAccessKey: environment("AWS_SECRET_ACCESS_KEY"),
   });
   const controller = makeStorageController(environment("STORAGE_CONTROLLER_URL"), environment("STORAGE_CONTROLLER_TOKEN"));
-  const pass = expiryAges(process.env[EXPIRY_TEST_AGES_VARIABLE]).pipe(
+  const installed = agesOf(
+    secondsGiven(HISTORY_SECONDS_VARIABLE, process.env[HISTORY_SECONDS_VARIABLE], HISTORY_SECONDS),
+    secondsGiven(RECOVERABLE_SECONDS_VARIABLE, process.env[RECOVERABLE_SECONDS_VARIABLE], RECOVERABLE_SECONDS),
+  );
+  const pass = expiryAges(process.env[EXPIRY_TEST_AGES_VARIABLE], installed).pipe(
     Effect.flatMap((ages) => expire(bucket, controller, Date.now(), ages)),
     Effect.map((done) => said(name, done)),
   );

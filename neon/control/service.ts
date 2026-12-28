@@ -7,8 +7,8 @@
  * On start it bootstraps what the storage services need and cannot do
  * themselves, idempotently: registers the safekeepers with the storage
  * controller, creates alasio's tenant once a pageserver registers, and its timeline, the
- * branch `main`, once, and configures the tenant to keep a day of history
- * (HISTORY_DAYS), with a warm secondary location on another pageserver where there are
+ * branch `main`, once, and configures the tenant to keep the history the installation asks
+ * (HISTORY_SECONDS_VARIABLE), with a warm secondary location on another pageserver where there are
  * several; it is ready then, whichever pageservers serve. While every pageserver serves,
  * the replica that leads splits the tenant into as many shards as configured, once that
  * is more than it has, and spreads its shards over the pageservers where all are on one:
@@ -113,7 +113,8 @@ import {
   deleting,
   type DescribedShard,
   existingBranch,
-  HISTORY_DAYS,
+  HISTORY_SECONDS,
+  HISTORY_SECONDS_VARIABLE,
   layoutOf,
   MAIN,
   pageserversServing,
@@ -125,6 +126,7 @@ import {
   type Safekeeper,
   safekeepersNotified,
   sameLayout,
+  secondsGiven,
   type ShardLayout,
   shardMoves,
   type StorageNode,
@@ -217,6 +219,7 @@ const SAFEKEEPER_HOSTS = setting("NEON_SAFEKEEPER_HOSTS").split(",").map((host) 
 const SAFEKEEPERS: Safekeeper[] = SAFEKEEPER_HOSTS.map((host, index) => ({ id: index + 1, host, pgPort: 5454, httpPort: 7676 }));
 const PAGESERVERS = Number(setting("NEON_PAGESERVERS"));
 const SHARDS = Number(setting("NEON_SHARDS"));
+const HISTORY = secondsGiven(HISTORY_SECONDS_VARIABLE, process.env[HISTORY_SECONDS_VARIABLE], HISTORY_SECONDS);
 const CONTROLLER_DB_HOST = setting("NEON_CONTROLLER_DB_HOST");
 const NAMESPACE = setting("NAMESPACE");
 const COMPUTE_NAME = setting("NEON_COMPUTE_NAME");
@@ -357,7 +360,7 @@ async function ensureTenant(): Promise<void> {
     });
     log("tenant created", { tenantId: secrets.tenantId });
   }
-  await controller("PUT", "/v1/tenant/config", { body: { tenant_id: secrets.tenantId, pitr_interval: `${HISTORY_DAYS}d` } });
+  await controller("PUT", "/v1/tenant/config", { body: { tenant_id: secrets.tenantId, pitr_interval: `${HISTORY}s` } });
   // A warm secondary location of each shard on another pageserver, where there is one, so
   // losing a pageserver fails its shards over without downloading their layers anew.
   await controller("PUT", `/control/v1/tenant/${secrets.tenantId}/policy`, { body: { placement: { Attached: PAGESERVERS > 1 ? 1 : 0 } } });
@@ -483,10 +486,10 @@ async function createBranch(changing: Changing, request: BranchRequest): Promise
     body: { new_timeline_id: branch.timelineId, ancestor_timeline_id: parent.timelineId, ancestor_start_lsn: branch.lsn },
     allow: [406, 409],
   }).catch((error: unknown) => {
-    throw creationRefused(branch, null, errorText(error));
+    throw creationRefused(branch, null, errorText(error), HISTORY);
   });
   if (created.status === 406 || created.status === 409) {
-    const refusal = creationRefused(branch, created.status, JSON.stringify(created.body));
+    const refusal = creationRefused(branch, created.status, JSON.stringify(created.body), HISTORY);
     // Refused for its branch point, nothing was created, and asking again would be refused again.
     if (refusal.status === 406) await changing.save(withoutBranch(changing.branches, branch.name));
     throw refusal;

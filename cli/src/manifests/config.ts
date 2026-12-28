@@ -726,6 +726,15 @@ const Neon = Schema.Struct({
     Schema.Int.check(Schema.makeFilter((shards) => (shards >= 1 && shards <= 16 && (shards & (shards - 1)) === 0) || "must be a power of two from 1 to 16")),
     1,
   ),
+  /**
+   * How long the database's history is kept: how far back a branch can be made from, or the
+   * database read as it was; and how long past it what Neon deletes from the bucket stays there,
+   * to recover from a deletion that should not have been. Each is a duration of an hour or more,
+   * a day by default; the bucket holds that much of what the database wrote beside its data, so
+   * shorter ones suit a small disk.
+   */
+  history: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 3600 || "must be a duration of an hour or more, such as 24h")), "24h"),
+  recoverable: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 3600 || "must be a duration of an hour or more, such as 24h")), "24h"),
   /** Each branch's read replica, which its lake loads from, beside its primary: smaller, as it serves the loader alone. */
   readReplica: defaulted(
     Schema.Struct({ resources: Resources({ requests: { cpu: "100m", memory: "192Mi" }, limits: { memory: "1Gi" } }) }),

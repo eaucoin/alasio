@@ -19,6 +19,7 @@ import {
   expired,
   type ExpiryPlan,
   expiryAges,
+  agesOf,
   HorizonUnknown,
   horizonsOf,
   HORIZONS_KEY,
@@ -28,7 +29,6 @@ import {
   type ReadHorizon,
   readHorizons,
   recorded,
-  RESTORABLE_DAYS,
   said,
   segmentOf,
   type StorageController,
@@ -77,8 +77,10 @@ test("a full WAL segment's key names its timeline and the end of its WAL; a part
   assert.equal(lsnText(0xB21BD3CE8n), "B/21BD3CE8");
 });
 
-test("a pass deletes the pageserver's versions noncurrent for RESTORABLE_DAYS, the safekeepers' for a day, and its own record's at once, never a current version; delete markers left their key's only version last, in a request of their own", () => {
-  assert.equal(RESTORABLE_DAYS, 2);
+test("a pass deletes the pageserver's versions noncurrent for two days, the safekeepers' for a day, and its own record's at once, never a current version; delete markers left their key's only version last, in a request of their own", () => {
+  assert.deepEqual(EXPIRY_AGES, { pageserverNoncurrentMs: 2 * DAY, safekeeperNoncurrentMs: DAY, walSegmentMs: 3 * DAY, walHorizonMs: 2 * DAY });
+  // Of an installation that keeps six hours of history, and what is deleted for three past it.
+  assert.deepEqual(agesOf(6 * 3600, 3 * 3600), { pageserverNoncurrentMs: 9 * HOUR, safekeeperNoncurrentMs: 3 * HOUR, walSegmentMs: 12 * HOUR, walHorizonMs: 9 * HOUR });
   const layer = `pageserver/tenants/${TENANT}/timelines/${TIMELINE}/layer-1`;
   const index = `pageserver/tenants/${TENANT}/timelines/${TIMELINE}/index_part.json-00000001`;
   const deletedLayer = `pageserver/tenants/${TENANT}/timelines/${TIMELINE}/layer-2`;
@@ -182,7 +184,7 @@ test("a full WAL segment, every version of it, is deleted only once written thre
   ]);
 });
 
-test("a full segment goes only below the LSN its timeline had RESTORABLE_DAYS ago, as the pass recorded it then, or the one read now where lower: none before one is recorded so long ago, nor where the LSN is not read now; the record keeps the window and the newest before it alone", () => {
+test("a full segment goes only below the LSN its timeline had two days ago, as the pass recorded it then, or the one read now where lower: none before one is recorded so long ago, nor where the LSN is not read now; the record keeps the window and the newest before it alone", () => {
   const timeline = `${TENANT}/${TIMELINE}`;
   const window = EXPIRY_AGES.walHorizonMs;
   assert.equal(window, 2 * DAY);

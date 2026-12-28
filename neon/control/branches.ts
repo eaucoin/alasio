@@ -36,14 +36,38 @@ export const MAIN = "main";
 export const MAX_NAME_LENGTH = 30;
 
 /**
- * How many days of each timeline's history the pageserver keeps, alasio's tenant's
- * `pitr_interval`: so how far back a branch point, or a moment read as it was, can be.
- * The layers only older moments need are garbage collected.
+ * The variable that gives how much of each timeline's history the pageserver keeps, in seconds
+ * (the installation's neon.history), alasio's tenant's `pitr_interval`: so how far back a branch
+ * point, or a moment read as it was, can be. The layers only older moments need are garbage
+ * collected. And that history where it is not given.
  */
-export const HISTORY_DAYS = 1;
+export const HISTORY_SECONDS_VARIABLE = "ALASIO_NEON_HISTORY_SECONDS";
+export const HISTORY_SECONDS = 24 * 3600;
 
-/** HISTORY_DAYS, as alasio says it. */
-export const HISTORY = HISTORY_DAYS === 1 ? "a day" : `${HISTORY_DAYS} days`;
+/**
+ * The variable that gives how long past the history Neon keeps its objects are, in seconds (the
+ * installation's neon.recoverable), and that where it is not given: a day, to notice a deletion
+ * that should not have been. The two together, the restorable time, are how far back Neon's time-travel
+ * recovery can put the pageserver's objects: two days, unless an installation has either other.
+ */
+export const RECOVERABLE_SECONDS_VARIABLE = "ALASIO_NEON_RECOVERABLE_SECONDS";
+export const RECOVERABLE_SECONDS = 24 * 3600;
+
+/** The whole seconds, one or more, that `value`, the variable `name`'s, gives; `otherwise` where it is not set. */
+export function secondsGiven(name: string, value: string | undefined, otherwise: number): number {
+  if (value === undefined || value === "") return otherwise;
+  const seconds = Number(value);
+  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error(`${name} is ${value}, not whole seconds`);
+  return seconds;
+}
+
+/** A history of `seconds`, as alasio says it. */
+export function saidHistory(seconds: number): string {
+  for (const [unit, of] of [["day", 86_400], ["hour", 3600], ["minute", 60]] as const) {
+    if (seconds % of === 0) return seconds === of ? `${unit === "hour" ? "an" : "a"} ${unit}` : `${seconds / of} ${unit}s`;
+  }
+  return `${seconds} seconds`;
+}
 
 /** Where the storage controller placed a timeline: its safekeepers, by id, at a generation. */
 export interface Placement {
@@ -307,9 +331,9 @@ export function placementOf(branch: Pick<Branch, "name" | "timelineId" | "lsn">,
  * again, for the same timeline. The controller answers a pageserver's refusal, other than
  * a 404 or 503, as a 409 that names the pageserver's status.
  */
-export function creationRefused(branch: Pick<Branch, "name" | "parent" | "lsn">, status: number | null, message: string): BranchError {
+export function creationRefused(branch: Pick<Branch, "name" | "parent" | "lsn">, status: number | null, message: string, historySeconds = HISTORY_SECONDS): BranchError {
   if (status === 406 || (status === 409 && message.includes("406 Not Acceptable"))) {
-    return new BranchError(406, `${branch.parent} has no ${branch.lsn} to branch ${branch.name} from: it is before the history it keeps, which goes ${HISTORY} back, or past its end (${message})`);
+    return new BranchError(406, `${branch.parent} has no ${branch.lsn} to branch ${branch.name} from: it is before the history it keeps, which goes ${saidHistory(historySeconds)} back, or past its end (${message})`);
   }
   const answered = status === null ? message : `${status} ${message}`;
   return new BranchError(503, `the storage controller did not create ${branch.name}, which may be asked for again: ${answered}`);
@@ -578,11 +602,15 @@ export function computeConfig(branch: ReadyBranch, stack: ComputeStack, layout: 
           setting("wal_level", "replica", "enum"),
           setting("wal_log_hints", "off", "bool"),
           setting("wal_keep_size", 0, "integer"),
-          // After a checkpoint, the first change of each page writes it to the WAL whole,
-          // and transcript search's indexes change the same pages all day: so an hour
-          // between checkpoints, not five minutes. It lengthens no recovery, as the
-          // compute starts from the pageserver, never from its own WAL. Enough WAL for a
-          // checkpoint before the hour is about 1GB, three times the busiest hour's yet.
+          // No page written to the WAL whole by its first change after a checkpoint, which
+          // mends a page torn as a machine crashes on its way to its own disk: a compute has
+          // none to recover, as the pageserver makes each page of the WAL's records alone. Of
+          // transcript search's index of trigrams, each message changes hundreds of pages all
+          // over it, so those pages were 97 % of an installation's WAL, some 30 times what its
+          // records take, and the pageserver's layers and the WAL kept in the bucket with it.
+          setting("full_page_writes", "off", "bool"),
+          // An hour between checkpoints, not five minutes, as they serve no recovery: the
+          // compute starts from the pageserver, never from its own WAL.
           setting("checkpoint_timeout", "1h", "string"),
           setting("max_wal_size", "2GB", "string"),
           setting("wal_sender_timeout", "5s", "string"),

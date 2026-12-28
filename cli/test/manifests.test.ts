@@ -820,12 +820,23 @@ describe("neon", () => {
       ["S3_REGION", "us-east-1"],
       ["S3_BUCKET_NEON", "neon"],
       ["STORAGE_CONTROLLER_URL", "http://alasio-neon-storage-controller:1234"],
+      ["ALASIO_NEON_HISTORY_SECONDS", "86400"],
+      ["ALASIO_NEON_RECOVERABLE_SECONDS", "86400"],
       ["AWS_ACCESS_KEY_ID", "alasio-neon-expiry/AWS_ACCESS_KEY_ID"],
       ["AWS_SECRET_ACCESS_KEY", "alasio-neon-expiry/AWS_SECRET_ACCESS_KEY"],
       ["STORAGE_CONTROLLER_TOKEN", "alasio-neon-expiry/STORAGE_CONTROLLER_TOKEN"],
     ]);
     // No installation's ages but its own.
     assert.ok(!JSON.stringify(objects).includes(EXPIRY_TEST_AGES_VARIABLE));
+  });
+
+  test("keeps as much of the database's history, and what Neon deleted for as long, as neon.history and neon.recoverable say, an hour of each at the least", () => {
+    const objects = install({ neon: { history: "6h", recoverable: "1h" } });
+    const values = (env: readonly { readonly name: string; readonly value?: string }[] | undefined) => (env ?? []).filter(({ name }) => /^ALASIO_NEON_.*_SECONDS$/u.test(name)).map(({ name, value }) => [name, value]);
+    assert.deepEqual(values(container(one<V1Deployment>(objects, "Deployment", "alasio-neon-control")).env), [["ALASIO_NEON_HISTORY_SECONDS", "21600"]]);
+    const expiry = one<V1CronJob>(objects, "CronJob", "alasio-seaweedfs-lifecycle").spec?.jobTemplate.spec?.template.spec?.containers.find(({ name }) => name === "neon-expiry");
+    assert.deepEqual(values(expiry?.env), [["ALASIO_NEON_HISTORY_SECONDS", "21600"], ["ALASIO_NEON_RECOVERABLE_SECONDS", "3600"]]);
+    for (const setting of ["history", "recoverable"]) for (const wrong of ["59m", "soon", ""]) assert.throws(() => install({ neon: { [setting]: wrong } }), /must be a duration of an hour or more, such as 24h/u, `${setting}: ${wrong}`);
   });
 
   test("makes the snapshots bucket, its uploads left incomplete aborted after a day, and has the setup make its Secret, where sessions run under gVisor", () => {
