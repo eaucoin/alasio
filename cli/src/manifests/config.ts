@@ -604,8 +604,8 @@ const Harness = Schema.Struct({
 /** The bayma this release's sandboxes' image is made of (sandbox/agent/Dockerfile), as an installation names another for its folder instances. */
 export const HOST_BAYMA_IMAGE = {
   repository: "ghcr.io/eaucoin/bayma",
-  tag: "0.15.19",
-  digest: "sha256:f44581271abe3c560e6480c3277b0034601333fd6c261e008270aefdcfdacaa1",
+  tag: "0.15.21",
+  digest: "sha256:e81a3d345ace84feea89dac755dbf3311d1778917e085ef0092f9abe76ac3de9",
 } as const;
 
 const Host = Schema.Struct({

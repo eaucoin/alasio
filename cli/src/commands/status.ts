@@ -54,6 +54,7 @@ import {
 import { type ComputeTimes, computeTimes, type TenantView, tenantView } from "../branches.ts";
 import { describeTarget, dockerCluster, kubeApi, resolveTarget } from "../target.ts";
 import { branchNamespaces } from "../branches.ts";
+import { describeStorage, nodeStorage } from "../disk.ts";
 import { describeHarnesses, harnessesOf } from "../bound-harnesses.ts";
 import { describeAsleep, describeWakes, wakesOf } from "../wakes.ts";
 import { describeFolders, folderInstances } from "../folders.ts";
@@ -568,6 +569,8 @@ export const status = Command.make("status", {}, () =>
         if (alasio) yield* Console.log(yield* codexLogin);
         const cluster = yield* memory;
         yield* Console.log(cluster.memory ? describeMemory(cluster.memory) : "memory: not seen, as this kubeconfig may not list the cluster's nodes and pods");
+        // Each node's disk, and what fills it.
+        for (const line of Option.match(yield* seen(nodeStorage), { onNone: () => ["the nodes' disks: not seen, as this kubeconfig may not list their volumes"], onSome: (nodes) => nodes.flatMap(describeStorage) })) yield* Console.log(line);
         // A node short of memory, and what kubelet evicted for it; nothing where every node has room.
         for (const line of cluster.nodes ? yield* memoryPressure(cluster.nodes, cluster.usage, target._tag !== "Kubeconfig") : []) yield* Console.log(line);
         if (cluster.measures === null) yield* Console.log("whether the cluster has a metrics server: not seen, as this kubeconfig may not read its APIServices");
@@ -608,7 +611,8 @@ export const status = Command.make("status", {}, () =>
         "free (minFreeSpace), its volumes, and what they take, deleted and not yet compacted away. Whether Codex's login is kept, as " +
         "the Codex login relay reads it from alasio's Neon: while the relay runs no pod, in a short-lived pod of its own, below the " +
         "turns' priority so it takes no running pod's place, deleted once read. Then the memory the cluster's pods request and use, of what its nodes have " +
-        "for pods; a node short of memory, as its kubelet says or as what it has available is under what its kubelet evicts below, with the pods " +
+        "for pods; each node's disk, what it has free, below what its kubelet stops its pods, and what fills it, as its node agent counts it: images, " +
+        "the object store, by what it keeps, the database, logs, caches and swap; a node short of memory, as its kubelet says or as what it has available is under what its kubelet evicts below, with the pods " +
         "its kubelet evicted for memory in the last hour, by workload, and the evictions of other nodes; and whether a metrics server measures them, which VPA and what scales on CPU need; of these, what the kubeconfig's " +
         "rights do not reach, it says is not seen. Exits with 1 when something " +
         "is not ready, or the limits are too low, or this machine is not Linux on x86-64, which the cluster here needs.",

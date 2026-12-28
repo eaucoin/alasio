@@ -12,7 +12,7 @@ import { Effect, Result, Schema } from "effect";
 
 import { type ApiServer, readApiServer } from "./api-server.ts";
 import { gvisorReleases as gvisorReleasesOf, NODE_PINS } from "./cluster/node.ts";
-import { digestsIn, repositoryOf } from "./cluster/old-images.ts";
+import { digestsIn, FORMER_REPOSITORIES, repositoryOf } from "./cluster/old-images.ts";
 import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind } from "./config.ts";
 import { folderTemplateChanged, releaseFolders } from "./folders.ts";
 import { type BaselineDecision, decideCpuBaseline, recordedBaseline, sameBaseline, surveyCpu } from "./cpu-baseline.ts";
@@ -73,6 +73,9 @@ export const newImages = (config: OperatorConfig): Effect.Effect<readonly string
     return [...imagesIn(installationObjects(yield* installConfig(config)).filter((object) => object.kind !== "Job"))].filter((image) => !running.has(image)).sort();
   }).pipe(Effect.catch(() => Effect.succeed([])));
 
+/** The images `workloads` run, each once. */
+export const imagesRun = (workloads: readonly KubernetesObject[]): readonly string[] => [...imagesIn(workloads)];
+
 /** The release of alasio the installation's `workloads` are of, as alasio's own says; null where it is not among them. */
 export const releaseOf = (workloads: readonly KubernetesObject[]): string | null =>
   workloads.find((object) => object.kind === "Deployment" && object.metadata?.name === RELEASE)?.metadata?.labels?.["app.kubernetes.io/version"] ?? null;
@@ -82,7 +85,8 @@ export const installedWorkloads: Effect.Effect<KubernetesObject[], KubeApiError,
 
 /**
  * The repositories whose images an upgrade to the installation `config` describes deletes the old ones of, and the digests it
- * keeps (./cluster/old-images.ts), of the workloads `before` it replaces: its own images, those it replaces, and those any
+ * keeps (./cluster/old-images.ts), of the workloads `before` it replaces: the repositories of its own images, of those it
+ * replaces and of those releases before ran; and the digests of its own, of those it replaces, and of those any
  * workload or pod of the cluster names, whoever's.
  */
 export const imagesToKeep = (config: OperatorConfig, before: readonly KubernetesObject[]): Effect.Effect<{ readonly repositories: readonly string[]; readonly keep: readonly string[] }, KubeApiError | OperatorConfigError, KubeApi> =>
@@ -90,7 +94,7 @@ export const imagesToKeep = (config: OperatorConfig, before: readonly Kubernetes
     const kube = yield* KubeApi;
     const ours = [...installationObjects(yield* installConfig(config)), ...before];
     const named = yield* Effect.forEach([...WORKLOADS, "CronJob", "Job", "Pod"] as const, (name) => kube.list(kind(name)));
-    return { repositories: [...new Set([...imagesIn(ours)].map(repositoryOf))].sort(), keep: digestsIn([ours, named]).sort() };
+    return { repositories: [...new Set([...[...imagesIn(ours)].map(repositoryOf), ...FORMER_REPOSITORIES])].sort(), keep: digestsIn([ours, named]).sort() };
   });
 
 /** alasio's namespace, applied as the installation's, so its Secrets can be written before the rest of it is. */

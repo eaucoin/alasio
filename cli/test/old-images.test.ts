@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { digestsIn, type NodeImage, oldImages, repositoryOf } from "../src/cluster/old-images.ts";
+import { digestsIn, FORMER_REPOSITORIES, type NodeImage, oldImages, repositoryOf } from "../src/cluster/old-images.ts";
 
 const digest = (of: string) => `sha256:${of.repeat(64)}`;
 const ALASIO = "ghcr.io/example/alasio";
@@ -34,4 +34,11 @@ test("names a repository as containerd's CRI does, and finds the digests a workl
   assert.equal(repositoryOf(`localhost:5000/alasio@${digest("a")}`), "localhost:5000/alasio");
   assert.equal(repositoryOf("ghcr.io/example/alasio:10.0.1"), ALASIO);
   assert.deepEqual(digestsIn([{ image: `a@${digest("a")}` }, { env: [{ value: JSON.stringify({ image: `b@${digest("b")}` }) }] }, { image: `c@${digest("a")}` }]), [digest("a"), digest("b")]);
+});
+
+test("deletes what a release before left of a repository no release runs images of now, kept like any other where something still names it", () => {
+  // As containerd's CRI names them, by which a node's images are told.
+  for (const repository of FORMER_REPOSITORIES) assert.equal(repositoryOf(`${repository}@${digest("a")}`), repository);
+  const left = [image("left", "ghcr.io/eaucoin/bayma", "a"), image("named", "ghcr.io/eaucoin/bayma", "b")];
+  assert.deepEqual(oldImages(left, new Set(), { repositories: FORMER_REPOSITORIES, keep: [digest("b")] }).map(({ id }) => id), ["left"]);
 });

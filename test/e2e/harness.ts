@@ -917,12 +917,13 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       ...(of === "previous" ? { releaseAfter: "4h" } : {}),
     },
     // Conversations' harnesses' pools, of this checkout's configuration alone, as the release before has none:
-    // released within the run in the agents and wake shards alone, as the other suites' turns are not written to wait on a pool's
+    // released within the run in the agents, wake and upgrade shards alone, in the last as an installation's are by default, for what
+    // the release before's images still serve to end; as the other suites' turns are not written to wait on a pool's
     // pod: the wake shard's alasio sleeps only once nothing the command line's suite left keeps it awake.
     ...(of === "release"
       ? {
         harness: {
-          pools: { scaling: { min: 1, max: 2 }, releaseAfter: SHARD === "agents" || SHARD === "wake" ? `${HARNESS_RELEASE_AFTER_SECONDS}s` : "24h" },
+          pools: { scaling: { min: 1, max: 2 }, releaseAfter: SHARD === "agents" || SHARD === "wake" ? `${HARNESS_RELEASE_AFTER_SECONDS}s` : SHARD === "upgrade" ? "5m" : "24h" },
           session: { resources: { requests: { cpu: "20m", memory: "128Mi" } } },
           folder: { resources: { requests: { cpu: "20m", memory: "128Mi" } } },
         },

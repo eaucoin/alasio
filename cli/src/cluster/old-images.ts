@@ -6,7 +6,8 @@
  * the release it replaces, which runs on meanwhile, and which going back to then pulls none of.
  *
  * Only what is alasio's: an image of a repository this release's or the last one's images are of,
- * held by its digest alone, as alasio pins every image, and by no tag; that no container of the
+ * or those of releases before were (FORMER_REPOSITORIES), held by its digest alone, as alasio
+ * pins every image, and by no tag; that no container of the
  * node is of, ended or not, no workload or pod of the cluster names, whoever's, and containerd
  * does not pin. Each is deleted by its id, one at a time, never by a prune, which counts no pod's
  * sandbox. One that could not be is left, with the rest, to the next upgrade.
@@ -15,6 +16,20 @@ import { Effect, Schema } from "effect";
 
 import { normalizedReference } from "./k3s.ts";
 import { type RootCommandFailed, RootSystem } from "./machine.ts";
+
+/**
+ * The repositories releases of alasio ran images of that this one names no more, each by its name as containerd's CRI has it:
+ * one a release stops running is added here, as the upgrades after the next would leave its images for good.
+ */
+export const FORMER_REPOSITORIES = [
+  // The folder instances', until 10.0.43 ran them on the sandboxes' own image.
+  "ghcr.io/eaucoin/bayma",
+  "docker.io/juicedata/juicefs-csi-driver",
+  "docker.io/otel/opentelemetry-collector-contrib",
+  "registry.k8s.io/sig-storage/csi-node-driver-registrar",
+  "registry.k8s.io/sig-storage/csi-resizer",
+  "registry.k8s.io/sig-storage/livenessprobe",
+] as const;
 
 /** The step that has k3s, which runs, delete the images of `repositories` it holds by a digest none of `keep` is, as the module says. */
 export const RemoveImages = Schema.TaggedStruct("RemoveImages", { repositories: Schema.Array(Schema.String), keep: Schema.Array(Schema.String) });
