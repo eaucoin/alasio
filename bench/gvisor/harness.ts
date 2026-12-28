@@ -991,7 +991,9 @@ async function main([profile]: readonly string[]): Promise<void> {
   // upstream's release the fork is built on; `fork`, the fork alone.
   const asShipped = { defaults: DEFAULTS, base: BASE, fork: FORK }[process.env["BENCH_VARIANT"] ?? ""] ?? TUNED;
   // BENCH_BACKGROUND=off: every restore loads its memory whole before the sandbox runs, to tell what loading behind it does.
-  const setup = process.env["BENCH_BACKGROUND"] === "off" ? { ...asShipped, background: false } : asShipped;
+  const loading = process.env["BENCH_BACKGROUND"] === "off" ? { ...asShipped, background: false } : asShipped;
+  // BENCH_FLAGS: runsc flags given after the setup's own, commas between them, of which the last to set one holds.
+  const setup = { ...loading, flags: [...loading.flags, ...(process.env["BENCH_FLAGS"] ?? "").split(",").filter(Boolean)] };
   let checked = false;
   for (const { run: runNo, asked } of roundsOf(process.env, runs, cases)) {
     console.log(`run ${runNo}: ${asked.fixture} ${asked.size_mib}, ${setup.name}`);

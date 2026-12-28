@@ -171,7 +171,7 @@ jobs:
           SETTINGS: ${{ inputs.settings }}
         run: |
           for setting in $SETTINGS; do
-            [[ $setting =~ ^BENCH_[A-Z0-9_]+=[A-Za-z0-9_./:,-]*$ ]] || { echo "::error::$setting is no BENCH_NAME=value"; exit 1; }
+            [[ $setting =~ ^BENCH_[A-Z0-9_]+=[A-Za-z0-9_./:,=-]*$ ]] || { echo "::error::$setting is no BENCH_NAME=value"; exit 1; }
             echo "$setting" | tee --append "$GITHUB_ENV"
           done
       - name: The store, and how it answers through its profile
