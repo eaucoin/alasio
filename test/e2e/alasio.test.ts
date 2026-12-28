@@ -3788,7 +3788,8 @@ if (inShard("tiers")) {
       t.diagnostic(`its slice holds ${held} bytes in memory after`);
       assert.ok(held < RECLAIM_KEEP_BYTES + 32 * 1024 ** 2, `${held} bytes`);
       // The text is there through the mapping, which decrypts it, and nowhere in the file under it.
-      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M count=2048 iflag=direct status=none | LC_ALL=C grep -a -c ${MARKER} || true`)).trim());
+      // What was never written, zeros, as lines, as grep holds a line whole; its failure, unlike its finding nothing, failing the test.
+      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M count=2048 iflag=direct status=none | tr '\\000' '\\012' | LC_ALL=C grep -a -c ${MARKER} || [ $? -eq 1 ]`)).trim());
       assert.ok((await marks("/dev/mapper/alasio-swap")) > 0, "the session's text is not on the swap, so its absence from the file proves nothing");
       assert.equal(await marks("/var/lib/alasio/swap"), 0);
       // No other pod of alasio's holds a page on the swap, as its node's agent keeps each off it. Pods outside alasio's
