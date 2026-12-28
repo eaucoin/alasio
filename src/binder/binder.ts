@@ -531,7 +531,9 @@ export class Binder extends Context.Service<Binder, {
          * `before` fails, the binding is kept, no longer marked releasing, and the failure given;
          * where `after` fails, it is kept so too, marked released still, and the failure logged,
          * for the next release to end it, which runs its own steps and says it `ended`, the
-         * binding released once.
+         * binding released once. A release whose releaser stopped renewing its Lease, as a
+         * gateway ended part way through it, is taken on so, from where it was marked: else a
+         * binding no bind comes for would keep its pod for good.
          */
         const releaseBinding = <E, F extends { readonly message: string }>(pool: Pool, key: string, { before, after, unless }: ReleaseSteps<E, F>, only?: string): Effect.Effect<Released, KubeApiError | E> =>
           Effect.gen(function*() {
@@ -546,8 +548,10 @@ export class Binder extends Context.Service<Binder, {
             if (only !== undefined && pod && pod !== only) return "unbound";
             // Released already: what comes after under way, none to release again; or failed, ended now, released once.
             const already = lease.metadata?.annotations?.[RELEASED_ANNOTATION] !== undefined;
-            if (already && lease.metadata?.annotations?.[RELEASING_ANNOTATION]) return "unbound";
-            if (!pod || lease.metadata?.annotations?.[RELEASING_ANNOTATION]) return "busy";
+            // One whose releaser stopped renewing it, as its gateway ended part way, is no release under way: this one takes it on.
+            const underWay = lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined && !stale(lease, staleMs, yield* Clock.currentTimeMillis);
+            if (already && underWay) return "unbound";
+            if (!pod || underWay) return "busy";
             if (!already && unless?.(lease)) return "kept";
             const done = already ? "ended" : "released";
             const marked = yield* provide(markReleasing(lease, binder));

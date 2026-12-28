@@ -911,6 +911,29 @@ test("a bind asks no abort of a release whose save is through, its pod ending: i
   assert.notEqual(bound.pod, first.pod);
 });
 
+test("a release whose releaser stopped renewing it, as its gateway ended part way, is taken on by the next: run whole where its step before was not through, else its end alone, said ended; one renewed is its releaser's", async () => {
+  const of = await pool();
+  await freePods(of, 3);
+  const layer = binderOf();
+  const old = `${new Date(Date.now() - 61_000).toISOString().slice(0, -1)}000Z`;
+  const left = async (key: string, annotations: Record<string, string>, renewTime?: string) => {
+    const { pod } = await bindIn(layer, (each) => each.bind(of, key));
+    const lease = await run(binder(), readLease(of, key));
+    assert.ok(lease);
+    await run(binder(), markReleasing(lease, "ended-gateway"));
+    await run(binder(), withKube((client) => client.patch("coordination.k8s.io/v1", "Lease", of.namespace, leaseName(key), { metadata: { annotations }, ...(renewTime ? { spec: { renewTime } } : {}) })));
+    return pod;
+  };
+  const pods = [await left("sessionfs:saving", {}, old), await left("sessionfs:ending", { "alasio.dev/released": "true" }, old)];
+  const renewed = await left("sessionfs:renewed", {});
+  const ran: string[] = [];
+  const release = (key: string) => bindIn(binderOf(), (each) => each.release(of, key, { before: ({ pod }) => Effect.sync(() => void ran.push(pod)) }));
+  assert.deepEqual([await release("sessionfs:saving"), await release("sessionfs:ending"), await release("sessionfs:renewed")], ["released", "ended", "busy"]);
+  assert.deepEqual(ran, pods);
+  assert.deepEqual([await run(binder(), readLease(of, "sessionfs:saving")), await run(binder(), readLease(of, "sessionfs:ending"))], [null, null]);
+  assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [renewed]);
+});
+
 test("a release with a step after is through once its step before is: the step after runs on, its Lease held, marked releasing and renewed, so a bind meanwhile waits for it, and a release asked again finds none; then its pod and Lease go, and the key binds anew", async () => {
   const of = await pool();
   await freePods(of, 2);
