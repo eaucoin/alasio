@@ -12,15 +12,22 @@
  *   transcripts going with its pod (Harness.mirror): a session the store has
  *   never seen is imported whole; one it has is reconciled, adding any entry the
  *   best-effort mirror dropped or never saw, matched so nothing is duplicated.
+ *
+ * Claude Code only ever adds to a transcript, so how far each was known to be stored is kept
+ * beside it in the store (NeonSessionStore.reconciledOf), and a reconcile reads and matches
+ * what was written since alone: a long session's takes as long as its last turns, not as its
+ * whole history.
  */
 import { importSessionToStore, type SessionKey, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Effect, Schema } from "effect";
 
 import { withLogScope } from "../../shared/log.ts";
-import { entryDigest, type NeonSessionStore } from "./session-store.ts";
+import { entryDigest, type NeonSessionStore, type Reconciled } from "./session-store.ts";
 
 const LOG_SCOPE = "claude-transcripts";
 
@@ -67,6 +74,11 @@ interface LocalTranscript {
 const APPEND_ENTRIES = 500;
 const APPEND_LENGTH = 1 << 20;
 
+/** The bytes of a transcript, the last known to be stored, that tell it from another written in its place. */
+const TAIL_BYTES = 4096;
+
+const NEWLINE = 0x0a;
+
 /**
  * Claude Code's home, as the SDK resolves it: from this process's
  * environment, which the SDK's own session helpers read too.
@@ -89,15 +101,44 @@ function writeAtomically(path: string, content: string): void {
 
 const jsonl = (entries: readonly SessionStoreEntry[]): string => entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
 
+/** The digest of the last bytes of a transcript's first `bytes`, or none where it is shorter. */
+async function tailOf(path: string, bytes: number): Promise<string | null> {
+  const file = await open(path);
+  try {
+    const length = Math.min(bytes, TAIL_BYTES);
+    const { bytesRead, buffer } = await file.read(Buffer.alloc(length), 0, length, bytes - length);
+    return bytesRead < length ? null : createHash("sha256").update(buffer).digest("hex");
+  } finally {
+    await file.close();
+  }
+}
+
+/** Records that a transcript's first `bytes` bytes are stored, in its entries up to `seq`. */
+async function recordStored(store: Pick<NeonSessionStore, "recordReconciled">, key: SessionKey, path: string, bytes: number, seq: number): Promise<void> {
+  const tail = await tailOf(path, bytes);
+  if (tail !== null) await store.recordReconciled(key, { bytes, tail, seq });
+}
+
+/** What ensureLocalTranscript asks of the store. */
+export type StoredTranscripts = Pick<NeonSessionStore, "projectKeyOf" | "listSubkeys" | "load" | "lastSeqOf" | "recordReconciled">;
+
 /** A session's subagent transcripts and then its main one, as the store holds them, written here. */
-async function writeBack(store: Pick<NeonSessionStore, "listSubkeys" | "load">, home: string, projectKey: string, sessionId: string): Promise<void> {
-  const key = { projectKey, sessionId };
-  for (const subpath of await store.listSubkeys(key)) {
-    const entries = (await store.load({ ...key, subpath })) ?? [];
+async function writeBack(store: StoredTranscripts, home: string, projectKey: string, sessionId: string): Promise<void> {
+  /** Writes one, which is stored whole then: up to the entries there were before it was read. */
+  const write = async (key: SessionKey, path: string, entries: readonly SessionStoreEntry[], seq: number) => {
+    const content = jsonl(entries);
+    writeAtomically(path, content);
+    await recordStored(store, key, path, Buffer.byteLength(content), seq);
+  };
+  const session = { projectKey, sessionId };
+  for (const subpath of await store.listSubkeys(session)) {
+    const key = { ...session, subpath };
+    const seq = await store.lastSeqOf(key);
+    const entries = (await store.load(key)) ?? [];
     const metadata = entries.filter((entry) => entry.type === "agent_metadata");
     const transcript = entries.filter((entry) => entry.type !== "agent_metadata");
     const path = transcriptPath(home, projectKey, sessionId, subpath);
-    if (transcript.length > 0) writeAtomically(path, jsonl(transcript));
+    if (transcript.length > 0) await write(key, path, transcript, seq);
     const latest = metadata.at(-1);
     if (latest !== undefined) {
       const { type: _type, ...rest } = latest;
@@ -105,7 +146,8 @@ async function writeBack(store: Pick<NeonSessionStore, "listSubkeys" | "load">, 
     }
   }
   // The main transcript last: its presence is what marks the copy complete.
-  writeAtomically(transcriptPath(home, projectKey, sessionId), jsonl((await store.load(key)) ?? []));
+  const seq = await store.lastSeqOf(session);
+  await write(session, transcriptPath(home, projectKey, sessionId), (await store.load(session)) ?? [], seq);
 }
 
 /** What the store answers, or the work of writing a transcript back, failing as it failed. */
@@ -119,7 +161,7 @@ const restoring = <A>(work: () => Promise<A>): Effect.Effect<A, TranscriptRestor
  * Succeeds with whether the transcript is present locally afterwards.
  */
 export const ensureLocalTranscript = Effect.fnUntraced(function*(
-  store: Pick<NeonSessionStore, "projectKeyOf" | "listSubkeys" | "load">,
+  store: StoredTranscripts,
   sessionId: string,
 ): Effect.fn.Return<boolean, TranscriptRestoreError> {
   const projectKey = yield* restoring(() => store.projectKeyOf(sessionId));
@@ -131,38 +173,50 @@ export const ensureLocalTranscript = Effect.fnUntraced(function*(
   return true;
 }, withLogScope(LOG_SCOPE));
 
+/** A transcript's line: its entry, none where it is blank or torn, its length, and where it ends in the file, its newline with it. */
+interface TranscriptLine {
+  readonly entry: SessionStoreEntry | null;
+  readonly length: number;
+  readonly end: number;
+}
+
 /**
- * A local transcript's entries, each line as Claude Code wrote it, with its length: read a
+ * A local transcript's lines from its byte `start` on, each as Claude Code wrote it: read a
  * line at a time, as a long session's transcript runs to hundreds of MB, and a chunk of the
  * file read only once the lines of the one before have been taken. Not through readline,
  * whose lines read ahead of a consumer that waits, as one appending to the store does, until
  * a thousand of them are held: of a tool's output, tens of MB.
  */
-async function* readJsonl(path: string): AsyncGenerator<{ readonly entry: SessionStoreEntry; readonly length: number }> {
-  const parsed = (line: string): { readonly entry: SessionStoreEntry; readonly length: number } | null => {
-    if (!line.trim()) return null;
+async function* readJsonl(path: string, start: number): AsyncGenerator<TranscriptLine> {
+  const parsed = (line: Buffer): SessionStoreEntry | null => {
+    const text = line.toString("utf8");
+    if (!text.trim()) return null;
     try {
-      return { entry: JSON.parse(line), length: line.length };
+      return JSON.parse(text);
     } catch {
       // A torn last line from a crash: Claude Code ignores it too.
       return null;
     }
   };
-  // The line read so far, of the chunks it spans.
-  let pieces: string[] = [];
-  for await (const chunk of createReadStream(path, { encoding: "utf8" }) as AsyncIterable<string>) {
-    let start = 0;
-    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
-      pieces.push(chunk.slice(start, end));
-      const line = parsed(pieces.join(""));
+  // The line read so far, of the chunks it spans, and where the last whole one ended.
+  let pieces: Buffer[] = [];
+  let ended = start;
+  for await (const chunk of createReadStream(path, { start }) as AsyncIterable<Buffer>) {
+    let from = 0;
+    for (let newline = chunk.indexOf(NEWLINE); newline !== -1; newline = chunk.indexOf(NEWLINE, from)) {
+      pieces.push(chunk.subarray(from, newline));
+      const line = Buffer.concat(pieces);
       pieces = [];
-      start = end + 1;
-      if (line) yield line;
+      from = newline + 1;
+      ended += line.length + 1;
+      yield { entry: parsed(line), length: line.length, end: ended };
     }
-    if (start < chunk.length) pieces.push(chunk.slice(start));
+    if (from < chunk.length) pieces.push(chunk.subarray(from));
   }
-  const last = parsed(pieces.join(""));
-  if (last) yield last;
+  const last = Buffer.concat(pieces);
+  const entry = parsed(last);
+  // Not one a crash tore, which may yet be written past.
+  if (entry) yield { entry, length: last.length, end: ended + last.length };
 }
 
 /** Where a session's local transcript lives: its project directory, if any. */
@@ -189,46 +243,60 @@ function localTranscripts(home: string, projectKey: string, sessionId: string): 
   return transcripts;
 }
 
+/** How far a transcript is stored, as recorded, where it is still the one recorded and only added to; from its start otherwise. */
+async function storedUpTo(path: string, size: number, recorded: Reconciled | undefined): Promise<Pick<Reconciled, "bytes" | "seq">> {
+  if (recorded === undefined || size < recorded.bytes || (await tailOf(path, recorded.bytes)) !== recorded.tail) return { bytes: 0, seq: 0 };
+  return recorded;
+}
+
 /**
- * Adds whatever local entries the store lacks. Returns how many. Entries with
+ * Adds whatever local entries the store lacks. Returns how many. Of each transcript only what
+ * was written since it was last known to be stored is read. Entries with
  * a uuid are matched by it; those without, such as the metadata Claude Code
  * writes as it exits, outside the mirror, by their JSON's digest, counted, so
  * an entry written twice is kept twice and one already stored is not added
- * again. One transcript at a time, read a line at a time, and what is missing
- * appended in batches as the SDK's own import makes them: what it holds is the
- * keys it matches by and a batch, however long the transcripts.
+ * again. One transcript at a time, read a line at a time, matched and what is missing
+ * appended in batches as the SDK's own import makes them: what it holds is a batch and
+ * the digests it matches by, however long the transcripts. How far each is stored is
+ * recorded as it is through, so a reconcile cut short leaves the next one the rest alone.
  */
 async function reconcile(store: NeonSessionStore, home: string, projectKey: string, sessionId: string): Promise<number> {
   let added = 0;
+  const recorded = await store.reconciledOf({ projectKey, sessionId });
   for (const { subpath, path } of localTranscripts(home, projectKey, sessionId)) {
     const key: SessionKey = { projectKey, sessionId, ...(subpath ? { subpath } : {}) };
-    const storedUuids = await store.uuidsOf(key);
+    const { size } = await stat(path);
+    const from = await storedUpTo(path, size, recorded.get(subpath ?? ""));
+    if (from.bytes === size) continue;
     const storedUuidless = new Map<string, number>();
-    for (const digest of await store.uuidlessDigestsOf(key)) storedUuidless.set(digest, (storedUuidless.get(digest) ?? 0) + 1);
-    let missing: SessionStoreEntry[] = [];
-    let missingLength = 0;
-    const appendMissing = async () => {
-      await store.append(key, missing);
-      added += missing.length;
-      missing = [];
-      missingLength = 0;
+    for (const digest of await store.uuidlessDigestsOf(key, from.seq)) storedUuidless.set(digest, (storedUuidless.get(digest) ?? 0) + 1);
+    let batch: SessionStoreEntry[] = [];
+    let batchLength = 0;
+    let end = from.bytes;
+    const isStored = (entry: SessionStoreEntry, uuids: ReadonlySet<string>): boolean => {
+      if (typeof entry.uuid === "string") return uuids.has(entry.uuid);
+      const digest = entryDigest(entry);
+      const stored = storedUuidless.get(digest) ?? 0;
+      if (stored > 0) storedUuidless.set(digest, stored - 1);
+      return stored > 0;
     };
-    for await (const { entry, length } of readJsonl(path)) {
-      if (typeof entry.uuid === "string") {
-        if (storedUuids.has(entry.uuid)) continue;
-      } else {
-        const digest = entryDigest(entry);
-        const stored = storedUuidless.get(digest) ?? 0;
-        if (stored > 0) {
-          storedUuidless.set(digest, stored - 1);
-          continue;
-        }
-      }
-      missing.push(entry);
-      missingLength += length;
-      if (missing.length >= APPEND_ENTRIES || missingLength >= APPEND_LENGTH) await appendMissing();
+    const appendMissing = async () => {
+      const uuids = await store.storedOf(key, batch.flatMap(({ uuid }) => (typeof uuid === "string" ? [uuid] : [])));
+      const missing = batch.filter((entry) => !isStored(entry, uuids));
+      batch = [];
+      batchLength = 0;
+      if (missing.length > 0) await store.append(key, missing);
+      added += missing.length;
+    };
+    for await (const line of readJsonl(path, from.bytes)) {
+      end = line.end;
+      if (line.entry === null) continue;
+      batch.push(line.entry);
+      batchLength += line.length;
+      if (batch.length >= APPEND_ENTRIES || batchLength >= APPEND_LENGTH) await appendMissing();
     }
-    if (missing.length > 0) await appendMissing();
+    if (batch.length > 0) await appendMissing();
+    await recordStored(store, key, path, end, await store.lastSeqOf(key));
   }
   return added;
 }

@@ -16,8 +16,7 @@ import { SESSIONS_PER_PAGE } from "../../shared/runtime-constants.ts";
 import { dateLabel, sessionLabel } from "../../shared/session-labels.ts";
 import type { HarnessSessions } from "../index.ts";
 import { ClaudeCodeError } from "./runtime.ts";
-import type { NeonSessionStore } from "./session-store.ts";
-import { ensureLocalTranscript } from "./transcripts.ts";
+import { ensureLocalTranscript, type StoredTranscripts } from "./transcripts.ts";
 
 const LOG_SCOPE = "claude-sessions";
 
@@ -48,7 +47,7 @@ export interface ClaudeSessionSdk {
  * The transcript store the session api reads through: the SDK's store, which can also
  * say which project holds a session and which subagent transcripts it has.
  */
-export type ClaudeTranscriptStore = SessionStore & Pick<NeonSessionStore, "projectKeyOf" | "listSubkeys">;
+export type ClaudeTranscriptStore = SessionStore & StoredTranscripts;
 
 export interface ClaudeSessionApiOptions {
   readonly workingDirectory: string;
