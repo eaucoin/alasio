@@ -267,6 +267,8 @@ test("as the gateway starts again, a folder chat's instance released and its bin
     const promoted = promoting(after.promotes, env, "8201", logged);
     await leaseOnce(after.pool, key, (holder) => Boolean(holder), "the instance was not promoted from its recorded hint");
     assert.equal((await podsOf(env.folders, key)).length, 1);
+    // Said once its instance serves, which its binding's Lease, held before, does not wait for.
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline && !logged.some((line) => line.startsWith(`promoted ${key}`)); await new Promise((resolve) => setTimeout(resolve, 20)));
     await Effect.runPromise(Fiber.interrupt(promoted));
   });
   assert.deepEqual(counted, {});
