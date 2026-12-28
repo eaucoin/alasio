@@ -36,7 +36,7 @@ const DOWNLOAD = ["--at-once", "16", "--range-bytes", String(16 << 20)];
 const RUNSC = "/usr/local/bin/runsc";
 const RCLONE = "/usr/local/bin/rclone";
 /** The release this job runs, as install.sh installs the variant's. */
-const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.16", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
+const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.17", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
 export const RCLONE_VERSION = "v1.76.1";
 const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.37@sha256:82c90bf72b5d2dfa656afada5392d376696dfed64f764a578bea08443f1937af";
 
@@ -214,7 +214,7 @@ const FORK: Setup = {
   variant: "fork",
   layered: true,
   flags: [
-    "--dirty-tracking=wp", "--app-huge-pages=false", "--restore-validate-files=all", "--working-set-window=3s", "--working-set-after-save=if-none",
+    "--dirty-tracking=wp", "--app-huge-pages=false", "--restore-validate-files=all", "--working-set-window=3s", "--working-set-after-save=off",
     "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false",
   ],
   hostSettings: "adjust",
