@@ -997,6 +997,8 @@ if (inShard("upgrade")) {
         // A Job keeps the template it was made with, the pods it tries again with included: one made before the upgrade applied its
         // CronJob anew mounts nothing over the volume, whenever its pod ran.
         const of = await kube.get<V1Pod>(ref("Pod", pod.split("/")[1] ?? "", NAMESPACE));
+        // Its pod gone from its CronJob's history, kubelet deletes the ended container shortly.
+        if (of === null && status.state === "CONTAINER_EXITED") continue;
         const container = [...(of?.spec?.initContainers ?? []), ...(of?.spec?.containers ?? [])].find(({ name }) => name === status.labels["io.kubernetes.container.name"]);
         const templateBefore = container !== undefined && !(container.volumeMounts ?? []).some(({ mountPath }) => mountPath === "/data");
         const ofJob = (of?.metadata?.ownerReferences ?? []).some(({ kind }) => kind === "Job");
