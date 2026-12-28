@@ -46,8 +46,8 @@ mount --make-rshared /
 # (ALASIO_STARGZ_CONFIG), which containerd pulls images through once its socket is there:
 # started again whenever it exits, as the host target's systemd does, its FUSE manager
 # keeping the mounts meanwhile, for as long as the container lives, which k3s does too.
-# Its pid is in daemon.pid, which alasio status reads. Go's soft limit on its heap, and its
-# FUSE manager's, is the node's (ALASIO_STARGZ_MEMORY_LIMIT), for the daemon alone.
+# Its pid is in daemon.pid, which alasio status reads. How much garbage Go lets
+# its heap, and its FUSE manager's, gather is the node's (ALASIO_STARGZ_GOGC), for the daemon alone.
 mkdir -p /etc/containerd-stargz-grpc /run/containerd-stargz-grpc
 printf '%s\n' "$ALASIO_STARGZ_CONFIG" >/etc/containerd-stargz-grpc/config.toml
 # Sockets left from the container's last start are no daemon and no FUSE manager listening:
@@ -61,7 +61,7 @@ rm -f /run/containerd-stargz-grpc/containerd-stargz-grpc.sock /run/containerd-st
   /var/lib/containerd-stargz-grpc/fusestore.db
 (
   while :; do
-    GOMEMLIMIT="$ALASIO_STARGZ_MEMORY_LIMIT" /usr/local/bin/containerd-stargz-grpc --address=/run/containerd-stargz-grpc/containerd-stargz-grpc.sock \
+    GOGC="$ALASIO_STARGZ_GOGC" /usr/local/bin/containerd-stargz-grpc --address=/run/containerd-stargz-grpc/containerd-stargz-grpc.sock \
       --config=/etc/containerd-stargz-grpc/config.toml --root=/var/lib/containerd-stargz-grpc &
     echo $! >/run/containerd-stargz-grpc/daemon.pid
     wait $! && exited=0 || exited=$?

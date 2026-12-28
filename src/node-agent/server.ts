@@ -221,6 +221,7 @@ import { deletionBeganAt, evicting, FreezeRequest, type Freezes, makeFreezes, ob
 import { guardNodeMemory, GuardRecords, Restores } from "./guard.ts";
 import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
+import { keepLanguages } from "./languages.ts";
 import { FILE_TIMEOUT_MS, makeWorkspaces, QUOTA_HELD_WITHIN_MS, Released, STOP_TIMEOUT_MS, SYNC_TIMEOUT_MS, type Workspaces, WorkspaceRefused } from "./workspaces.ts";
 import {
   ATTACH_ROOT,
@@ -256,6 +257,10 @@ import {
   SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
   SNAPSHOT_CACHE_BYTES_VARIABLE,
   SWAPLESS_NAMESPACES_VARIABLE,
+  LANGUAGES_KEPT_VARIABLE,
+  LANGUAGES_UNUSED_SECONDS_VARIABLE,
+  languagesFile,
+  languagesKeptOf,
   SNAPSHOT_CACHE_DIR,
   STORE_PROXY_PORT,
   NODE_AGENT_RUN_DIR,
@@ -942,6 +947,10 @@ export const nodeAgent: Effect.Effect<void, Config.ConfigError | HttpServerError
   yield* makeSwapless({ nodeRoot: NODE_ROOT, host, namespaces: swaplessNamespaces, opened: () => openedUnits(frozenDir(runDir)) });
   // Those bound to sessions aged as they work, so that a reclaim leaves in memory what their sessions used last.
   if (reclaiming) yield* keepAged({ nodeRoot: NODE_ROOT, attachRoot: ATTACH_ROOT });
+  // Of the sandboxes' image, what every session reads kept on the node, and a language while sessions use it (./languages.ts).
+  const languagesKept = yield* Config.String(LANGUAGES_KEPT_VARIABLE).pipe(Config.withDefault("all"));
+  const languagesUnusedSeconds = yield* Config.Int(LANGUAGES_UNUSED_SECONDS_VARIABLE).pipe(Config.withDefault(7 * 24 * 3600));
+  yield* keepLanguages({ nodeRoot: NODE_ROOT, file: languagesFile(runDir), keep: languagesKeptOf(languagesKept), unusedForMs: languagesUnusedSeconds * 1000 });
   const guard = new GuardRecords();
   yield* guardNodeMemory({ ...memory, records: guard, restores });
   const served = yield* serveNodeAgent({ port: NODE_AGENT_PORT, token: Redacted.value(token), agent, workspaces, standbys: makeStandbyRestores({ restores }), memory: nodeMemory(memory), guard, ...(freezes ? { freezes } : {}) });

@@ -466,6 +466,32 @@ export const SAVES_SYNC_SINCE_VARIABLE = "ALASIO_GVISOR_SAVES_SYNC_SINCE";
 export const SWAPLESS_NAMESPACES_VARIABLE = "ALASIO_SWAPLESS_NAMESPACES";
 
 /**
+ * The variable that gives the node agent the languages of the sandboxes' image its node keeps whole whether sessions use them or
+ * not (./languages.ts), comma-separated, `all`, or `none`, as an empty variable reads as one not given; and the one that gives
+ * it how long, in seconds, another is kept unused.
+ */
+export const LANGUAGES_KEPT_VARIABLE = "ALASIO_LANGUAGES_KEPT";
+/** The value of LANGUAGES_KEPT_VARIABLE that says `keep`, and what a value of it says. */
+export const languagesKeptValue = (keep: "all" | readonly string[]): string => (keep === "all" ? "all" : keep.join(",") || "none");
+export const languagesKeptOf = (value: string): "all" | readonly string[] => (value === "all" ? "all" : value === "none" ? [] : value.split(","));
+export const LANGUAGES_UNUSED_SECONDS_VARIABLE = "ALASIO_LANGUAGES_UNUSED_SECONDS";
+/** The file a node agent keeps what it knows of the sandboxes' image's layers in (./languages.ts), on its node, in `runDir` (NODE_AGENT_RUN_DIR). */
+export const languagesFile = (runDir: string): string => `${runDir}/languages.json`;
+
+/**
+ * The languages of the sandboxes' image a node may do without until a session uses one (./languages.ts), each with the names of
+ * its directories in bayma's payload and in its cache: C and C++ are one, of the same toolchain.
+ */
+export const LANGUAGES = {
+  c: ["clang"],
+  csharp: ["dotnet-script"],
+  go: ["go"],
+  lean: ["lean"],
+  rust: ["rust"],
+} as const satisfies Record<string, readonly string[]>;
+export type Language = keyof typeof LANGUAGES;
+
+/**
  * The socket bayma's server serves its hook on, for the hook `hook` (bayma's `sandbox-hook`,
  * told `--state-dir`): sandbox-hook.sock in that state directory, as bayma's sandbox-hook finds it;
  * null for a hook told none. Pure, for tests.

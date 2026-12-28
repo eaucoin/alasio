@@ -30,7 +30,7 @@ import { CONTAINERD, GVISOR_RELEASES, gvisorDirectory, gvisorHandler, NODE_DIREC
 import { Registries } from "../config.ts";
 import { clusterKubeconfig, containerdFiles, K3S_SERVER_ENV, KUBELET_ARGS, KUBELET_CONFIG, KUBELET_CONFIG_PATH, NotYet, registriesYaml, SANDBOX_IMAGE } from "./k3s.ts";
 import { Machine, type RootCommandFailed, RootSystem, under } from "./machine.ts";
-import { FUSE_MANAGER_SOCKET, FUSE_MANAGER_STORE, STARGZ_CONFIG, STARGZ_EXECUTABLES, STARGZ_MEMORY_LIMIT, STARGZ_ROOT, STARGZ_SOCKET, stargzConfig } from "./stargz.ts";
+import { FUSE_MANAGER_SOCKET, FUSE_MANAGER_STORE, STARGZ_CONFIG, STARGZ_EXECUTABLES, STARGZ_GOGC, STARGZ_ROOT, STARGZ_SOCKET, stargzConfig } from "./stargz.ts";
 import { describeRemoveImages, RemoveImages, removeImages } from "./old-images.ts";
 import { tarEntries } from "./tar.ts";
 import { ConfigureSwap, configureSwap, describeSwapStep, RemoveSwap, removeSwap, SwapStamp, type SwapStepError } from "./swap.ts";
@@ -196,8 +196,8 @@ export function nodeFiles(config: NodeConfig): ReadonlyMap<string, string> {
       `PartOf=${SERVICE}.service`,
       "",
       "[Service]",
-      "# Go's soft limit on its heap and its FUSE manager's (./stargz.ts's STARGZ_MEMORY_LIMIT).",
-      `Environment=GOMEMLIMIT=${STARGZ_MEMORY_LIMIT}`,
+      "# How much garbage Go lets its heap and its FUSE manager's gather (./stargz.ts's STARGZ_GOGC).",
+      `Environment=GOGC=${STARGZ_GOGC}`,
       "# Its FUSE manager gone, as one killed is or a machine's crash ends, its socket held by no process, as the",
       "# kernel's table of sockets says: its socket removed, so the daemon starts a manager anew rather than none for the",
       "# socket; its record of what it mounted removed, so the new manager mounts nothing the daemon then finds mounted",
@@ -205,33 +205,45 @@ export function nodeFiles(config: NodeConfig): ReadonlyMap<string, string> {
       "# lazily, deepest first, as the daemon unmounts each before it mounts it again, and cannot where the pods'",
       "# containers that ran on it hold it. And those containers, each on an overlay of a layer it served, whose reads",
       "# fail now and whose probes may not say so, listed, the id of each the directory of its root's mount, to be",
-      "# stopped once the daemon serves. Only then: a manager there serves its mounts on, and is left be with them and",
-      "# its pods, so what is unmounted serves nothing already.",
+      "# stopped once the daemon serves. A manager there serves its mounts on, and is left be with them and its pods; but",
+      "# one of another environment than this unit's, as a release before's, which none can be given as it runs, has the",
+      "# daemon start another in its place, for the mounts made anew and all to come: its own, unmounted lazily, it serves",
+      "# to the containers on them until each has ended, and it is ended at a start of the daemon's after that.",
       `ExecStartPre=/bin/sh -c '${[
+        // The socket the daemon made last, which it makes again once it has mounted its snapshots' layers, and the step after waits for.
+        `rm -f ${STARGZ_SOCKET}`,
         // systemd's $$ a $, the end of the line the socket is on.
-        `grep -q " ${FUSE_MANAGER_SOCKET}$$" /proc/net/unix && exit 0`,
+        // A manager with nothing mounted any more, left by one started in its place, ended: killed, as ended otherwise it removes the other's record.
+        `for each in /proc/[0-9]*; do [ "$$(cat $$each/comm 2>/dev/null)" = stargz-fuse-man ] || continue; if grep -qzx GOGC=${STARGZ_GOGC} $$each/environ; then current=1; elif ! ls -l $$each/fd | grep -q /dev/fuse; then kill -9 $$(basename $$each); fi; done`,
+        `served=; grep -q " ${FUSE_MANAGER_SOCKET}$$" /proc/net/unix && served=1`,
+        `[ -n "$$served" ] && [ -n "$$current" ] && exit 0`,
         `mkdir -p ${dirname(STARGZ_SOCKET)}`,
         // Its mounts, the layers it served; the overlays on any of them, the containers that ran on it.
         `grep " - fuse" /proc/self/mountinfo | cut -d " " -f 5 | grep "^${STARGZ_ROOT}/snapshotter/snapshots/" > ${SERVED}`,
         `grep " - overlay " /proc/self/mountinfo | grep -F -f ${SERVED} | cut -d " " -f 5 | sed -n "s|/rootfs$$||p" | xargs -r -n 1 basename > ${ON_GONE_MANAGER}`,
-        // The daemon's socket too, which it makes once it has mounted its snapshots' layers again, and the step after waits for.
-        `rm -f ${FUSE_MANAGER_SOCKET} ${FUSE_MANAGER_STORE} ${STARGZ_SOCKET}`,
+        // Those on a manager that serves still run on it.
+        `[ -z "$$served" ] || rm -f ${ON_GONE_MANAGER}`,
+        `rm -f ${FUSE_MANAGER_SOCKET} ${FUSE_MANAGER_STORE}`,
         `sort -r ${SERVED} | xargs -r -n 1 umount -l`,
         `rm -f ${SERVED}`,
       ].join("; ")}'`,
       `ExecStart=${BIN}/containerd-stargz-grpc --address=${STARGZ_SOCKET} --config=${STARGZ_CONFIG} --root=${STARGZ_ROOT}`,
-      "# The containers listed before it started stopped at once, once it serves, as no hook of theirs can run on what",
+      "# Started only once it serves, or in two minutes, as k3s's start waits for it (After=): its containerd asks it of each",
+      "# image's layers once, as it starts, and forgets every image it does not hear of, and a new FUSE manager mounts",
+      "# every layer anew first, seconds of it. And",
+      "# the containers listed before it started stopped at once, once it serves, as no hook of theirs can run on what",
       "# serves nothing, so kubelet starts each again on the layers it mounted anew; what it costs, the containers on",
       "# those mounts started again, they could read nothing anyway. Each step bounded, and the unit started however",
       "# they end, a stop that fails said in its journal. Where the manager went as k3s restarts, k3s's start waits for",
-      "# this one's (After=), about 65 s at most, and crictl reaches no containerd: the stop fails so, and those",
+      "# this one's (After=), about 140 s at most, and crictl reaches no containerd: the stop fails so, and those",
       "# containers run on, their reads failing, until each ends or is ended by hand.",
       `ExecStartPost=-/bin/sh -c '${[
+        `waited=0; until [ -S ${STARGZ_SOCKET} ] || [ "$$waited" -ge 1200 ]; do sleep 0.1; waited=$$((waited + 1)); done`,
         `[ -s ${ON_GONE_MANAGER} ] || { rm -f ${ON_GONE_MANAGER}; exit 0; }`,
-        `waited=0; until [ -S ${STARGZ_SOCKET} ] || [ "$$waited" -ge 450 ]; do sleep 0.1; waited=$$((waited + 1)); done`,
         `timeout 20 xargs -n 1 ${BIN}/k3s crictl stop --timeout 0 < ${ON_GONE_MANAGER} || echo "stopping the containers on the FUSE manager gone failed: $$(xargs < ${ON_GONE_MANAGER})" >&2`,
         `rm -f ${ON_GONE_MANAGER}`,
       ].join("; ")}'`,
+      "TimeoutStartSec=180",
       "Restart=always",
       "# Its FUSE manager keeps the mounts of the images running pods read, through the daemon's restarts.",
       "KillMode=process",

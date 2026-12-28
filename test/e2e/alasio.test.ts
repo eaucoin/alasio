@@ -30,7 +30,6 @@ import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE, selectorLabels } from "../../cli/src/manifests/common.ts";
 import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, WORKSPACE_MOUNT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { pageserverName } from "../../cli/src/manifests/neon.ts";
-import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import type { ScaledObject } from "../../cli/src/manifests/scalers.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
@@ -316,7 +315,7 @@ if (inShard("upgrade")) {
     const recorded = async () => (await inCutOverRecord("ls -1")).split("\n").filter(Boolean);
 
     /** The folder chat's folder instance, on the release before: its pod's name, its binding's key, its state directory, and the bayma it ran. */
-    let folderInstance: { readonly name: string; readonly key: string; readonly state: string; readonly image: string };
+    let folderInstance: { readonly name: string; readonly key: string; readonly state: string; readonly bayma: string };
     /** The folder chat's REPL sessions in its folder instance. */
     let folderRepls: FolderReplsSet;
     /** Main's session workspace, made on the release before, which holds a file. */
@@ -395,6 +394,8 @@ if (inShard("upgrade")) {
     const folderInstances = async () =>
       (await kube.list<V1Pod>("Pod", { namespace: HOST_NAMESPACE, labelSelector: "alasio.dev/pool=folder" }))
         .filter((pod) => pod.metadata?.annotations?.["alasio.dev/binding-key"]?.endsWith(`:telegram:${FOLDER_CHAT}`));
+    /** The version of the bayma the folder instance `pod` runs, of whichever image. */
+    const baymaOf = async (pod: V1Pod) => (await kube.execOk(HOST_NAMESPACE, pod.metadata?.name ?? "", ["node", "/opt/bayma/bayma.js", "--version"], { container: "bayma" })).trim();
     /** A session of main's released into its snapshot on the release before, its record of it that release's, and its REPL there. */
     const RELEASED_SESSION = "fs-e2eupgradereleased";
     let releasedRepl: string;
@@ -598,7 +599,7 @@ if (inShard("upgrade")) {
             name: instance.metadata?.name ?? "",
             key: instance.metadata?.annotations?.["alasio.dev/binding-key"] ?? "",
             state: args[args.indexOf("--state-dir") + 1] ?? "",
-            image: bayma?.image ?? "",
+            bayma: await baymaOf(instance),
           };
           assert.match(folderInstance.key, new RegExp(`^folder:[a-z]+:telegram:${FOLDER_CHAT}$`, "u"));
           folderRepls = await inAlasio<FolderReplsSet>("./folder-repl.ts", "set", GATEWAY_MCP, await mainKeyToken(folderInstance.key), `kept by ${folderInstance.name}`);
@@ -612,7 +613,7 @@ if (inShard("upgrade")) {
           const bayma = instance.spec?.containers.find(({ name }) => name === "bayma");
           assert.equal(bayma?.args?.[bayma.args.indexOf("--state-dir") + 1], folderInstance.state);
           const kept = `kept by ${folderInstance.name}`;
-          if (bayma?.image === folderInstance.image) {
+          if ((await baymaOf(instance)) === folderInstance.bayma) {
             // Live, or saved whole as its instance stopped and restored so.
             assert.deepEqual([seen.python.live, seen.python.checkpointed, seen.python.counting, seen.bun.live, seen.bun.checkpointed], [kept, kept, true, kept, kept], JSON.stringify(seen));
             for (const notice of [seen.python.notice, seen.bun.notice]) assert.doesNotMatch(notice ?? "", CAME_BACK_FROM_CHECKPOINT);
@@ -1037,6 +1038,13 @@ if (inShard("upgrade")) {
 
     for (const { keeps, check } of scenarios) test(`upgraded: ${keeps}`, check);
 
+    // The release before's FUSE manager runs with its own settings, which it cannot be given anew: this release's daemon has another
+    // started in its place, the one before serving what still runs on it, as the scenarios' sessions did.
+    test("upgraded: the agent image's layers are served by a FUSE manager of this release's settings", { skip: TARGET !== "host" && "a node's container is made anew, its manager with it" }, async () => {
+      const said = await onNode(`${CLUSTER}-server-0`, `for p in $(pgrep -x stargz-fuse-man); do echo "$(tr '\\0' '\\n' <"/proc/$p/environ" | grep '^GO' | xargs) $(ls -l "/proc/$p/fd" | grep -c /dev/fuse)"; done; true`);
+      assert.match(said, /^GOGC=50 [1-9]\d*$/mu, said);
+    });
+
     // On this release's bayma, the folder conversation's REPL sessions, its instance let go, as
     // an idle one is, come back whole: the box's path once its folders run what this release pins.
     // Its instance made on the release before keeps its pod, and that pod's bayma, across the
@@ -1054,10 +1062,10 @@ if (inShard("upgrade")) {
       const set = await inAlasio<FolderReplsSet>("./folder-repl.ts", "set", GATEWAY_MCP, await mainKeyToken(folderInstance.key), value);
       const setOn = await folderImages();
       t.diagnostic(`the sessions set as ${setOn}`);
-      // The one instance the sessions are set in, made anew, runs the bayma this release pins.
+      // The one instance the sessions are set in, made anew, runs the sandboxes' own image, of the bayma this release pins.
       const running = (await folderInstances()).filter((pod) => !pod.metadata?.deletionTimestamp);
       assert.equal(running.length, 1, setOn);
-      assert.match(running[0]?.spec?.containers.find(({ name }) => name === "bayma")?.image ?? "", new RegExp(`@${HOST_BAYMA_IMAGE.digest}$`, "u"), setOn);
+      assert.match(running[0]?.spec?.containers.find(({ name }) => name === "bayma")?.image ?? "", /\/alasio-agent[:@]/u, setOn);
       assert.match(await alasioOk("folder", "restart", conversation), restarted);
       const seen = await inAlasio<FolderReplsRead>("./folder-repl.ts", "read", GATEWAY_MCP, await mainKeyToken(folderInstance.key), set.python, set.bun);
       const readOn = await folderImages();
@@ -1313,10 +1321,10 @@ if (inShard("sessions")) {
       const ended = await until("the lake's holder to end on its SIGTERM", async () =>
         (await kube.get<V1Pod>(ref("Pod", holderName, NAMESPACE)))?.status?.containerStatuses?.[0]?.lastState?.terminated, 60_000);
       assert.deepEqual([ended.exitCode, ended.signal ?? null], [0, null]);
-      // Its FUSE manager under Go's soft memory limit, inherited from the daemon.
+      // Its FUSE manager's garbage bounded by what lives, as inherited from the daemon, and by no limit in bytes, past which Go collects without pause.
       const node = session.spec?.nodeName ?? "";
-      const limits = await onNode(node, `for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = stargz-fuse-man ] && tr '\\0' '\\n' <"$p/environ" | grep '^GOMEMLIMIT='; done; true`);
-      assert.match(limits, /^GOMEMLIMIT=128MiB$/mu);
+      const collected = await onNode(node, `for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = stargz-fuse-man ] && tr '\\0' '\\n' <"$p/environ" | grep '^GO'; done; true`);
+      assert.equal(collected.trim(), "GOGC=50");
       // The release before's agent image, on no node yet, pulled alone, once alasio is up: its
       // pools' pods pulled this release's as alasio came up, beside every other image of
       // alasio's, which some pulls waited behind, 12 to 36 s. kubelet says how long it took,
@@ -1348,6 +1356,38 @@ if (inShard("sessions")) {
       } finally {
         await kube.remove(ref("Namespace", PULLING)).catch(() => {});
       }
+    });
+
+    test("lets go of a language once no session used it for sessions.languages.unusedFor, under a session that read it, which reads it again as it was, and keeps what every session reads whole", { skip: !ESTARGZ && "the run's own images are built whole" }, async () => {
+      const node = (await sessionPod(none)).spec?.nodeName ?? "";
+      interface Layer { readonly kind: string; readonly whole: boolean; readonly cache: string | null }
+      const layers = async (kind: string) => Object.values((JSON.parse(await onNode(node, "cat /run/alasio/node-agent/languages.json")) as { readonly layers: Record<string, Layer> }).layers).filter((layer) => layer.kind === kind);
+      const holding = async (caches: readonly string[]) => Number(await onNode(node, `cd /var/lib/containerd-stargz-grpc/stargz/fscache && find ${caches.join(" ")} -type f ! -path '*/wip/*' | wc -l`));
+      await until("what every session reads whole on the node", async () => {
+        const every = await layers("every");
+        return every.length > 0 && every.every(({ whole }) => whole) ? true : undefined;
+      }, 600_000);
+      // Lean run, and a hundred files of its library, from the `from`th on.
+      const read = (from: number) => inSession(none, `
+        const { readdirSync, readFileSync } = require("node:fs");
+        const lean = "/opt/bayma/payload/lean";
+        const files = readdirSync(lean, { recursive: true, withFileTypes: true }).filter((each) => each.isFile()).map((each) => each.parentPath + "/" + each.name).sort();
+        const hash = require("node:crypto").createHash("sha256");
+        for (const file of files.slice(${from}, ${from + 100})) hash.update(readFileSync(file));
+        const binary = files.find((file) => file.endsWith("/bin/lean"));
+        console.log(files.length, hash.digest("hex"), require("node:child_process").execFileSync(binary, ["--version"], { encoding: "utf8" }).trim());`);
+      const first = await read(0);
+      assert.match(first, /^\d{3,} [0-9a-f]{64} Lean \(version /u);
+      const caches = await until("Lean's files on the node found", async () => {
+        const found = (await layers("lean")).flatMap(({ cache }) => cache ?? []);
+        return found.length > 0 ? found : undefined;
+      }, 240_000);
+      await until("Lean's files let go, unused", async () => ((await holding(caches)) === 0 ? true : undefined), 480_000);
+      // Those its sandbox holds open since, and others, fetched again.
+      assert.equal(await read(0), first);
+      assert.match(await read(100), /^\d{3,} [0-9a-f]{64} Lean \(version /u);
+      assert.ok((await holding(caches)) > 0, "what was read again is kept again");
+      assert.ok((await layers("every")).every(({ whole }) => whole));
     });
 
     test("pins the pods' sandbox image, k3s's own, by the name containerd's CRI pulls it by, so neither a prune of the node's images nor kubelet's collection deletes it", async () => {

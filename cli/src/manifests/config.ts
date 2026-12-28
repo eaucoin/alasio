@@ -16,7 +16,7 @@ import { memoryBytes, memoryText } from "../capacity.ts";
 import { EVICTION_MAX_POD_GRACE_SECONDS } from "../cluster/k3s.ts";
 import { POOLS, restorePodName } from "../../../src/gateway/names.ts";
 import { BAYMA_CONTAINER, BAYMA_STOP_SECONDS, SOCKET_PATH_MAX, standbyContainerSocket } from "../../../src/kube/sandbox-shape.ts";
-import { LOADING_STALL_LEAST_SECONDS, LOADING_STALL_MOST_SECONDS, LOADING_STALL_SECONDS, NODE_AGENT_MEMORY_FLOOR } from "../../../src/node-agent/names.ts";
+import { type Language, LANGUAGES, LOADING_STALL_LEAST_SECONDS, LOADING_STALL_MOST_SECONDS, LOADING_STALL_SECONDS, NODE_AGENT_MEMORY_FLOOR } from "../../../src/node-agent/names.ts";
 import { IMAGES } from "../release.ts";
 
 /** The install configuration is not what alasio installs from; the message says which key and why. */
@@ -519,6 +519,20 @@ const Sessions = Schema.Struct({
   tolerations: Tolerations,
   snapshots: defaulted(Snapshots, {}),
   /**
+   * The languages of the sandboxes' image besides Python and Bun, which every node keeps on its disk: `keep`, those it keeps
+   * too, of `c` (C and C++), `csharp`, `go`, `lean` and `rust`, or `all`. Any other is fetched from the registry as a session
+   * first uses it, what it reads alone, and deleted once none has for `unusedFor`, or sooner, an hour from its last use at the
+   * soonest, where the disk is short (src/node-agent/languages.ts). None by default, as they are most of the image. On the nodes
+   * alasio makes: a cluster's own pull the image whole.
+   */
+  languages: defaulted(
+    Schema.Struct({
+      keep: defaulted(Schema.Union([Schema.Literal("all"), Schema.Array(Schema.Literals(Object.keys(LANGUAGES) as Language[]))]), []),
+      unusedFor: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 60 || "must be a duration of a minute or more, such as 168h")), "168h"),
+    }),
+    {},
+  ),
+  /**
    * The sandbox pools' free pods, of each of a session's internets (cli/src/manifests/
    * sandbox-gateway.ts): `min` kept running before any is bound, more made, to `max`, for
    * the binds that wait for one.
@@ -587,7 +601,7 @@ const Harness = Schema.Struct({
   bindSessionAhead: defaulted(Schema.Boolean, true),
 });
 
-/** The bayma the host profile's folder instances run, as this release pins it. */
+/** The bayma this release's sandboxes' image is made of (sandbox/agent/Dockerfile), as an installation names another for its folder instances. */
 export const HOST_BAYMA_IMAGE = {
   repository: "ghcr.io/eaucoin/bayma",
   tag: "0.15.19",
@@ -599,7 +613,11 @@ const Host = Schema.Struct({
   enabled: defaulted(Schema.Boolean, false),
   namespace: defaulted(Namespace, "alasio-host"),
   createNamespace: defaulted(Schema.Boolean, true),
-  baymaImage: Image(HOST_BAYMA_IMAGE),
+  /**
+   * The bayma of the folder instances: the sandboxes' own image unless the installation names another, so the machine holds one
+   * copy of its languages, kept as `sessions.languages` says.
+   */
+  baymaImage: defaulted(Schema.NullOr(Image(HOST_BAYMA_IMAGE)), null),
   /** The operator's user and home, which alasio and each folder's bayma run as and in. */
   uid: defaulted(Id, 1000),
   gid: defaulted(Id, 1000),

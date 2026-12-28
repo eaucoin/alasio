@@ -955,6 +955,8 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
       // Frozen as they idle, held so FROZEN_HOLD_MAX_SECONDS at most, and promoted as their chat's messages come, in the tiers shard.
       ...(SHARD === "tiers" ? { freeze: true, promote: true, frozenHoldMax: `${FROZEN_HOLD_MAX_SECONDS}s` } : {}),
+      // A language unused let go within the run in the sessions shard, whose test of it waits on that.
+      ...(of === "release" && SHARD === "sessions" ? { languages: { unusedFor: "2m" } } : {}),
       // Frozen in the hold shard; frozen and promoted, frozenHoldMax its default, in the soak shard.
       ...(SHARD === "hold" ? { freeze: true } : {}),
       ...(SHARD === "soak" ? { freeze: true, promote: true } : {}),
