@@ -438,6 +438,8 @@ export class Store extends Context.Service<Store, {
   readonly claimWorker: (conversationId: string, holder: string, lifeMs: number) => Stored<WorkerFence | null>;
   /** Keeps the claim for `lifeMs` more: whether it is still the conversation's, no other alasio having taken it since. */
   readonly renewWorker: (fence: WorkerFence, lifeMs: number) => Stored<boolean>;
+  /** Until when the conversation's worker's claim holds unless renewed, in milliseconds since the epoch; null where none holds it now. */
+  readonly workerHeldUntil: (conversationId: string) => Stored<number | null>;
   /** Lets go of the claim, for another alasio to take at once; none where another took it since. */
   readonly releaseWorker: (fence: WorkerFence) => Stored<void>;
   /** Lets go of the claims held by the processes of the pod `pod` (holders `pod/uuid`), gone as one starts in it: how many. */
@@ -777,6 +779,7 @@ const makeStore = Effect.fnUntraced(function*({
     claimWorker: (conversationId, holder, lifeMs) =>
       Effect.map(workers.take(conversationId, holder, lifeMs), (generation) => (generation === null ? null : { conversationId, generation })),
     renewWorker: (fence, lifeMs) => workers.renew(fence, lifeMs),
+    workerHeldUntil: (conversationId) => workers.heldUntil(conversationId),
     releaseWorker: (fence) => workers.release(fence),
     lapseWorkersOf: (pod) => workers.lapseOf(pod),
     unheldConversations: workers.unheld(),

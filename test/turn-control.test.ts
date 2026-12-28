@@ -429,6 +429,31 @@ test("a held prompt sent to steer is done only once the turn took it, and queued
   });
 });
 
+test("a held prompt sent to steer, its conversation's claim another alasio's, waits for that claim where it lapses, its alasio gone, and steers the turn then; and is queued where it is renewed", { timeout: 30_000 }, async () => {
+  const { store, conversationId } = await conversation();
+  await withTurns(store, scriptedHarness((params) => answered(params, "Done.")), async (alasio) => {
+    const scope = await alasio.runPromise(Scope.make());
+    await alasio.runPromise(bindHarness(conversationId));
+    await alasio.runPromise(Effect.flatMap(ActiveTurns, (turns) =>
+      turns.register(conversationId, { stop: () => Effect.void, steer: () => Effect.succeed(true), cliInitiated: false })
+    ).pipe(Scope.provide(scope)));
+    const steer = async (prompt: string) => {
+      const { job } = await heldPrompt(store, conversationId, prompt);
+      let waits = 0;
+      const steered = await alasio.runPromise(steerWithHeld(conversationId, job.id, Effect.sync(() => void (waits += 1))));
+      return { steered, waits, state: (await run(store.getPromptJob(job.id)))?.state };
+    };
+    assert.ok(await run(store.claimWorker(conversationId, "crashed", 1_500)));
+    assert.deepEqual(await steer("once it lapsed"), { steered: { outcome: "steered" }, waits: 1, state: "completed" });
+    const other = await run(store.claimWorker(conversationId, "other", 60_000));
+    assert.ok(other);
+    setTimeout(() => void run(store.renewWorker(other, 60_000)), 1_000);
+    assert.deepEqual(await steer("renewed"), { steered: { outcome: "queued", reason: "failed", failure: "Another alasio drives this conversation." }, waits: 1, state: "pending" });
+    await run(store.releaseWorker(other));
+    await alasio.runPromise(Scope.close(scope, Exit.void));
+  });
+});
+
 test("a job made pending again keeps its place in line unless told another", async () => {
   const { store, conversationId } = await conversation();
   const job = await run(store.enqueuePromptJob({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "first", prompt: "first", priority: 1 }));

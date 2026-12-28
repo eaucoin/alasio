@@ -9,7 +9,7 @@
  * A held prompt is settled once: the first of its buttons pressed settles it, only while
  * it is held, and forgets the others; a press after that finds it gone.
  */
-import { Effect, Option, Result } from "effect";
+import { Duration, Effect, Option, Result } from "effect";
 
 import { Turns } from "../codex/turns.ts";
 import type { WorkerClaimLost } from "../codex/worker-claims.ts";
@@ -58,20 +58,37 @@ export const stopTurnSaying = (conversationId: string, reason: StopReason): Effe
  * queues it, as Steered says. The job is taken from being held first, as steering, so no
  * other press of its buttons acts on it and no worker runs it; it is done once the turn
  * took it, and pending again otherwise, or where its files could not be written. Steered
- * under the conversation's worker's claim, so no alasio takes the conversation up meanwhile;
- * queued, for the alasio that drives it, where another does. One whose alasio stopped or
+ * under the conversation's worker's claim, so no alasio takes the conversation up meanwhile:
+ * where another alasio's is held, waited for as long as it is not renewed, told of by `waiting`
+ * first, as that of one that crashed or was replaced lapses, the turn running on on its
+ * harness's pod; and queued, for the alasio that drives it, where it is renewed. One whose alasio stopped or
  * crashed as it steered, the turn may or may not have taken: the operator is asked what to do
  * with it as the conversation is taken up again (Turns recoverLeft), rather than it run again
  * or lost unsaid.
  */
-export const steerWithHeld = (conversationId: string, jobId: string): Effect.Effect<Steered, StoreError | WorkerClaimLost, HarnessHost | Turns | Store> =>
-  Effect.flatMap(Turns, (turns) => turns.holding(conversationId, steerHeld(conversationId, jobId))).pipe(
-    Effect.flatMap(Option.match({
-      onSome: Effect.succeed,
-      onNone: () =>
-        Effect.map(queueHeld(jobId), (held): Steered => (held ? { outcome: "queued", reason: "failed", failure: "Another alasio drives this conversation." } : { outcome: "gone" })),
-    })),
-  );
+export const steerWithHeld = <R = never>(conversationId: string, jobId: string, waiting: Effect.Effect<void, never, R> = Effect.void as Effect.Effect<void, never, R>): Effect.Effect<Steered, StoreError | WorkerClaimLost, HarnessHost | Turns | Store | R> =>
+  Effect.gen(function*() {
+    const store = yield* Store;
+    const turns = yield* Turns;
+    const steer = turns.holding(conversationId, steerHeld(conversationId, jobId));
+    let steered = yield* steer;
+    for (let lapses: number | null = null; Option.isNone(steered); steered = yield* steer) {
+      const until = yield* store.workerHeldUntil(conversationId);
+      // Renewed since, its alasio runs. One let go of as it is asked, or that this alasio, stopping, takes no more, is asked for once more alone.
+      if (lapses !== null && until !== lapses) {
+        const last = yield* steer;
+        if (Option.isSome(last)) return last.value;
+        return (yield* queueHeld(jobId)) ? { outcome: "queued", reason: "failed", failure: "Another alasio drives this conversation." } as const : { outcome: "gone" } as const;
+      }
+      if (lapses === null) yield* waiting;
+      lapses = until ?? 0;
+      yield* Effect.sleep(CLAIM_ASKED_EVERY);
+    }
+    return steered.value;
+  });
+
+/** How often a steer asks again for the claim of a conversation another alasio holds. */
+const CLAIM_ASKED_EVERY = Duration.millis(500);
 
 /** The steer of steerWithHeld, under the conversation's worker's claim. */
 const steerHeld = (conversationId: string, jobId: string): Effect.Effect<Steered, StoreError, HarnessHost | Turns | Store> =>
