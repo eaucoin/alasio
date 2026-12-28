@@ -28,7 +28,9 @@ import {
   type ReadyBranch,
   replicaId,
   safekeepersNotified,
+  runsOn,
   sameLayout,
+  settingsDigest,
   type ShardLayout,
   shardMoves,
   type StorageNode,
@@ -536,6 +538,16 @@ test("a compute's pod runs it while its container runs, and not once it is being
   assert.equal(containerRuns([pod({ waiting: { reason: "ImagePullBackOff" } })], "compute"), false);
   assert.equal(containerRuns([pod({ waiting: { reason: "CrashLoopBackOff" } }), pod({ running: {} }, true)], "compute"), false);
   assert.equal(containerRuns([], "compute"), false);
+});
+
+test("a compute runs on its spec while it was last given the layout and this release's settings, a primary's or a replica's; not one an earlier release gave its own, recorded without", () => {
+  const primary = settingsDigest(false);
+  assert.notEqual(settingsDigest(true), primary);
+  assert.ok(runsOn({ ...ONE_SHARD, settings: primary }, ONE_SHARD, primary));
+  assert.ok(!runsOn({ ...ONE_SHARD, settings: primary }, ONE_SHARD, settingsDigest(true)));
+  assert.ok(!runsOn({ ...ONE_SHARD, pageservers: ["ps-1:6400"], settings: primary }, ONE_SHARD, primary));
+  assert.ok(!runsOn(ONE_SHARD, ONE_SHARD, primary));
+  assert.ok(!runsOn(undefined, ONE_SHARD, primary));
 });
 
 test("every compute checkpoints hourly, unless an hour's WAL comes to a gigabyte first", () => {

@@ -21,7 +21,8 @@
  * recorded: on a notification (/notify-attach), after a split, a migration or a
  * pageserver lost, one replica at a time gives every running compute its spec anew
  * (./reconfigure.ts), through compute_ctl's /configure, which reloads it live, and answers
- * 423 while any did not take it, which the storage controller notifies again. It is the
+ * 423 while any did not take it, which the storage controller notifies again. The replica
+ * that leads gives it likewise to one that runs on another release's settings. It is the
  * control plane of Neon's proxy (./endpoints.ts), which every client connects through: it
  * answers the proxy for roles' secrets, main's from the stack's secrets alone and a
  * branch's from the record, or as last read while the record cannot be, and wakes a
@@ -123,10 +124,11 @@ import {
   type ReadyBranch,
   REPLICA_SUFFIX,
   replicaId,
+  runsOn,
   type Safekeeper,
   safekeepersNotified,
-  sameLayout,
   secondsGiven,
+  settingsDigest,
   type ShardLayout,
   shardMoves,
   type StorageNode,
@@ -433,7 +435,7 @@ async function reconcileLayout(): Promise<void> {
   if (!reconciled) return;
   const { layout, recorded, pending } = reconciled;
   if (recorded) log("layout recorded as the storage controller locates the shards", { pageservers: layout.pageservers, stripeSize: layout.stripeSize });
-  if (pending > 0) log("computes not given the layout yet", { pending });
+  if (pending > 0) log("computes not given their spec anew yet", { pending });
 }
 
 /** Creates main's timeline once, bootstrapped, recording the safekeepers it was placed on. */
@@ -951,15 +953,13 @@ async function bootstrap(): Promise<void> {
 }
 
 /**
- * Gives every compute last given another layout than `layout` its spec anew, with it, all
- * at once, each as ./reconfigure.ts decides: how many have not taken it yet.
+ * Gives every compute last given another layout than `layout`, or other settings than this
+ * release's, as one that ran through an upgrade was, its spec anew, all at once, each as
+ * ./reconfigure.ts decides: how many have not taken it yet.
  */
 async function configureRunning(branches: readonly Branch[], layout: ShardLayout): Promise<number> {
-  const given = await record.givenLayouts();
-  const stale = computesOf(branches).filter((compute) => {
-    const had = given.get(idOf(compute));
-    return !(had && sameLayout(had, layout));
-  });
+  const given = await record.givenSpecs();
+  const stale = computesOf(branches).filter((compute) => !runsOn(given.get(idOf(compute)), layout, settingsDigest(compute.replica)));
   // Ready, as computesOf gave only those.
   const outcomes = await Promise.all(stale.map((compute) => giveSpec(compute, branchNamed(branches, compute.name) as ReadyBranch, layout)));
   return outcomes.filter((reconfigured) => !tookLayout(reconfigured)).length;
@@ -979,7 +979,7 @@ async function giveSpec(compute: Compute, branch: ReadyBranch, layout: ShardLayo
     configure: (to) => configureCompute(hostOf(compute), token, computeConfig(branch, stack, to, { replica: compute.replica })),
     status: () => computeCtlStatus(hostOf(compute), token),
     restart: () => restartCompute(ref),
-    gave: (to) => record.gaveLayout(id, to),
+    gave: (to) => record.gaveSpec(id, { ...to, settings: settingsDigest(compute.replica) }),
   });
   if (!tookLayout(reconfigured)) log("compute not given its spec anew yet", { compute: id, ...reconfigured });
   return reconfigured;
@@ -1119,7 +1119,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     // Where its spec says the shards are, recorded for a new layout's (configureRunning) before
     // it is answered, and read again after, so one notified meanwhile is in this spec or in
     // the record of it; if the record can be written.
-    const layout = await settledLayout(currentLayout, (given) => record.gaveLayout(id, given)).catch(async (error: unknown) => {
+    const layout = await settledLayout(currentLayout, (given) => record.gaveSpec(id, { ...given, settings: settingsDigest(named.replica) })).catch(async (error: unknown) => {
       log("layout given not recorded", { compute: id, error: errorText(error) });
       return currentLayout();
     });

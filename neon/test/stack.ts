@@ -923,6 +923,20 @@ export function neonStack(): void {
         await query("drop table pages");
       });
 
+      test("gives a compute that runs through an upgrade the new release's settings live, its sessions kept", async () => {
+        const pod = await kube.runningPod(NAMESPACE, neonName("compute"));
+        const said = async (sql: string) => (await kube.execOk(NAMESPACE, pod, ["psql", "-h", "127.0.0.1", "-p", String(COMPUTE_PORT), "-U", "cloud_admin", "-d", "postgres", "-Atc", sql], { container: "compute" })).trim();
+        const started = await said("select pg_postmaster_start_time()");
+        // As an earlier release left it: on that release's settings, none recorded of it.
+        const conf = await said("show config_file");
+        await kube.execOk(NAMESPACE, pod, ["sed", "-i", "s/^full_page_writes *=.*/full_page_writes = on/", conf], { container: "compute" });
+        await said("select pg_reload_conf()");
+        for (const deadline = Date.now() + 10_000; await said("show full_page_writes") !== "on"; await sleep(500)) assert.ok(Date.now() < deadline, "the compute did not take the earlier settings");
+        await onRecord(`update neon_control.compute_layouts set layout = layout - 'settings' where id = '${computeId(MAIN)}'`);
+        for (const deadline = Date.now() + 120_000; await said("show full_page_writes") !== "off"; await sleep(2000)) assert.ok(Date.now() < deadline, "the compute was not given its settings anew");
+        assert.equal(await said("select pg_postmaster_start_time()"), started, "it was restarted");
+      });
+
       test("keeps a day of history, as its tenant is configured", async () => {
         const zero = await shardZero();
         const config: TenantConfigAnswered = JSON.parse(await inside(zero.pod, "GET", `http://127.0.0.1:9898/v1/tenant/${zero.id}/config`, "pageserverapi"));

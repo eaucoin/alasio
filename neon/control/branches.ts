@@ -407,6 +407,9 @@ export function layoutOf({ nodeIds, stripeSize }: AttachNotified, addresses: Rea
 export const sameLayout = (a: ShardLayout, b: ShardLayout): boolean =>
   a.stripeSize === b.stripeSize && a.pageservers.length === b.pageservers.length && a.pageservers.every((pageserver, index) => pageserver === b.pageservers[index]);
 
+/** Whether a compute last given `given`, or nothing recorded, runs on `layout` and the settings of `digest`. */
+export const runsOn = (given: GivenSpec | undefined, layout: ShardLayout, digest: string): boolean => given !== undefined && sameLayout(given, layout) && given.settings === digest;
+
 /** A shard to move: its id, the pageserver it is attached to, and the one it belongs on. */
 export interface ShardMove {
   shardId: string;
@@ -537,12 +540,55 @@ export interface ShardLayout {
   stripeSize: number | null;
 }
 
+/** What a compute's spec last gave it: the layout, and its settings' digest (settingsDigest), which a release before 10.0.45 recorded none of. */
+export interface GivenSpec extends ShardLayout {
+  settings?: string;
+}
+
 function setting(name: string, value: string | number, vartype: SettingType): ComputeSetting {
   return { name, value: String(value), vartype };
 }
 
 /** `value` as a postgresql.conf string, quoted. */
 const confString = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+
+/** The Postgres settings a compute's spec gives it, or with `replica` its read replica's: every branch's alike. */
+const computeSettings = (replica: boolean): ComputeSetting[] => [
+  setting("listen_addresses", "0.0.0.0", "string"),
+  setting("port", COMPUTE_PORT, "integer"),
+  setting("max_connections", 100, "integer"),
+  // A replica serves the lake's loader alone.
+  setting("shared_buffers", replica ? "64MB" : "128MB", "string"),
+  setting("password_encryption", "scram-sha-256", "enum"),
+  // Durability is the safekeepers': a commit waits for their quorum,
+  // and the compute's own disk is rebuilt on every start.
+  setting("fsync", "off", "bool"),
+  setting("synchronous_standby_names", "walproposer", "string"),
+  setting("shared_preload_libraries", "neon", "string"),
+  setting("wal_level", "replica", "enum"),
+  setting("wal_log_hints", "off", "bool"),
+  setting("wal_keep_size", 0, "integer"),
+  // No page written to the WAL whole by its first change after a checkpoint, which
+  // mends a page torn as a machine crashes on its way to its own disk: a compute has
+  // none to recover, as the pageserver makes each page of the WAL's records alone. Of
+  // transcript search's index of trigrams, each message changes hundreds of pages all
+  // over it, so those pages were 97 % of an installation's WAL, some 30 times what its
+  // records take, and the pageserver's layers and the WAL kept in the bucket with it.
+  setting("full_page_writes", "off", "bool"),
+  // An hour between checkpoints, not five minutes, as they serve no recovery: the
+  // compute starts from the pageserver, never from its own WAL.
+  setting("checkpoint_timeout", "1h", "string"),
+  setting("max_wal_size", "2GB", "string"),
+  setting("wal_sender_timeout", "5s", "string"),
+  setting("max_wal_senders", 10, "integer"),
+  setting("max_replication_slots", 10, "integer"),
+  setting("max_replication_write_lag", "15MB", "string"),
+  setting("max_replication_flush_lag", "10GB", "string"),
+  setting("restart_after_crash", "off", "bool"),
+];
+
+/** A digest of the settings a compute's spec gives it now (computeSettings), which tells one given others, by an earlier release. */
+export const settingsDigest = (replica: boolean): string => createHash("sha256").update(JSON.stringify(computeSettings(replica))).digest("hex");
 
 /**
  * The spec of `branch`'s compute: a primary on its timeline, at its safekeepers, reading
@@ -587,39 +633,7 @@ export function computeConfig(branch: ReadyBranch, stack: ComputeStack, layout: 
             { name: stack.monitor.role, encrypted_password: stack.monitor.verifier(computeId(branch.name)), options: null },
           ],
         databases: replica ? [] : [{ name: DATABASE, owner: ROLE, options: null }],
-        settings: [
-          setting("listen_addresses", "0.0.0.0", "string"),
-          setting("port", COMPUTE_PORT, "integer"),
-          setting("max_connections", 100, "integer"),
-          // A replica serves the lake's loader alone.
-          setting("shared_buffers", replica ? "64MB" : "128MB", "string"),
-          setting("password_encryption", "scram-sha-256", "enum"),
-          // Durability is the safekeepers': a commit waits for their quorum,
-          // and the compute's own disk is rebuilt on every start.
-          setting("fsync", "off", "bool"),
-          setting("synchronous_standby_names", "walproposer", "string"),
-          setting("shared_preload_libraries", "neon", "string"),
-          setting("wal_level", "replica", "enum"),
-          setting("wal_log_hints", "off", "bool"),
-          setting("wal_keep_size", 0, "integer"),
-          // No page written to the WAL whole by its first change after a checkpoint, which
-          // mends a page torn as a machine crashes on its way to its own disk: a compute has
-          // none to recover, as the pageserver makes each page of the WAL's records alone. Of
-          // transcript search's index of trigrams, each message changes hundreds of pages all
-          // over it, so those pages were 97 % of an installation's WAL, some 30 times what its
-          // records take, and the pageserver's layers and the WAL kept in the bucket with it.
-          setting("full_page_writes", "off", "bool"),
-          // An hour between checkpoints, not five minutes, as they serve no recovery: the
-          // compute starts from the pageserver, never from its own WAL.
-          setting("checkpoint_timeout", "1h", "string"),
-          setting("max_wal_size", "2GB", "string"),
-          setting("wal_sender_timeout", "5s", "string"),
-          setting("max_wal_senders", 10, "integer"),
-          setting("max_replication_slots", 10, "integer"),
-          setting("max_replication_write_lag", "15MB", "string"),
-          setting("max_replication_flush_lag", "10GB", "string"),
-          setting("restart_after_crash", "off", "bool"),
-        ],
+        settings: computeSettings(replica),
         ...(replica
           ? {
             postgresql_conf: [

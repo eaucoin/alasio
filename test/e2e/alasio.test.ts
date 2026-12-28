@@ -960,6 +960,15 @@ if (inShard("upgrade")) {
 
     // The release before's class of the StatefulSets their claims hold to a node pruned with the rest of what this release no
     // longer has, the platform's pods made again under the platform's class.
+    test(`upgraded from ${PREVIOUS}, main's compute, which the upgrade leaves running, is given this release's settings`, { timeout: 5 * 60_000 }, async () => {
+      const compute = ref("Deployment", neonName("compute"), NAMESPACE);
+      await until("main's compute on this release's settings", async () => {
+        // Asleep, it fetches them as it is woken.
+        if ((await kube.get<V1Deployment>(compute))?.spec?.replicas === 0) return true;
+        return (await onDatabase(NAMESPACE, "show full_page_writes").catch(() => "")) === "off" ? true : undefined;
+      }, 180_000);
+    });
+
     test(`upgraded from ${PREVIOUS}, the installation's PriorityClasses are this release's alone, every platform pod running under the platform's`, async () => {
       const classes = await kube.list<KubernetesObject>("PriorityClass", { labelSelector: "alasio.dev/installation=alasio" });
       assert.deepEqual(classes.map(({ metadata }) => metadata?.name).sort(), ["alasio-component", "alasio-floor", "alasio-headroom", "alasio-platform", "alasio-turn"]);
