@@ -33,6 +33,8 @@ before(() => {
   if (!LIVE) return;
   docker(["build", "-t", IMAGE, "-"], DOCKERFILE);
   docker(["run", "-d", "--name", NAME, "--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE]);
+  // Its systemd makes its own cgroup some moments after the container started.
+  docker(["exec", NAME, "sh", "-c", "for i in $(seq 600); do [ -e /sys/fs/cgroup/init.scope/cgroup.procs ] && exit 0; sleep 0.1; done; exit 1"]);
   inside("for i in $(seq 60); do s=$(systemctl is-system-running 2>/dev/null); case $s in running|degraded) exit 0;; esac; sleep 1; done; exit 1");
 }, { timeout: 600_000 });
 
