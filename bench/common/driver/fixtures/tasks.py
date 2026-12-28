@@ -53,6 +53,8 @@ class Task:
         self.marker = hashlib.sha256(f"{PARAMS['runId']}/{PARAMS['fixture']}".encode()).hexdigest()
         self.measuring = threading.Event()
         self.max_gap_ms = 0.0
+        # Each gap over 10 ms, by the clock's time at its end.
+        self.long_gaps = []
         self.ticks = 0
         self.steady = None
         self.failures = []
@@ -66,7 +68,10 @@ class Task:
             while self.measuring.is_set():
                 time.sleep(0.001)
                 now = time.monotonic()
-                self.max_gap_ms = max(self.max_gap_ms, (now - last) * 1000)
+                gap = (now - last) * 1000
+                self.max_gap_ms = max(self.max_gap_ms, gap)
+                if gap > 10 and len(self.long_gaps) < 100:
+                    self.long_gaps.append([time.time(), gap])
                 self.ticks += 1
                 last = now
 
@@ -82,6 +87,7 @@ class Task:
 
     def mark(self):
         self.max_gap_ms = 0.0
+        self.long_gaps = []
         self.ticks = 0
         self.marked_at = time.monotonic()
         self.marked_work = self.work() if self.work is not None else None
@@ -92,7 +98,7 @@ class Task:
         self.measuring.clear()
         window = time.monotonic() - self.marked_at
         rate = (self.work() - self.marked_work) / window if self.work is not None else None
-        return {"max_gap_ms": self.max_gap_ms, "ticks": self.ticks, "window_ms": window * 1000, "rate": rate, "slowdown": rate / self.steady if rate is not None and self.steady else None}
+        return {"max_gap_ms": self.max_gap_ms, "long_gaps": self.long_gaps, "ticks": self.ticks, "window_ms": window * 1000, "rate": rate, "slowdown": rate / self.steady if rate is not None and self.steady else None}
 
     def check(self, what, ok):
         if not ok:
