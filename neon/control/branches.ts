@@ -585,6 +585,12 @@ const computeSettings = (replica: boolean): ComputeSetting[] => [
   setting("max_replication_write_lag", "15MB", "string"),
   setting("max_replication_flush_lag", "10GB", "string"),
   setting("restart_after_crash", "off", "bool"),
+  // The statistics Postgres keeps of its tables, kept through a compute's stops with its data.
+  // Autovacuum goes by what they count since a table's last vacuum: a compute that sleeps and is
+  // made anew with each upgrade counted from nothing each time, and never vacuumed a table that
+  // grows by less than a fifth between two of them, whose every read by an index alone then
+  // reads the table's own pages too, each from the pageserver. A replica writes none.
+  ...(replica ? [] : [setting("neon.pgstat_file_size_limit", "8MB", "string")]),
 ];
 
 /** A digest of the settings a compute's spec gives it now (computeSettings), which tells one given others, by an earlier release. */

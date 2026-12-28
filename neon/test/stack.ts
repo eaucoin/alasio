@@ -2365,6 +2365,16 @@ export function neonStack(): void {
         // Main's clients stopped, which would wake it again at once, a terminating one's last reconnection too.
         for (const workload of CLIENTS) await stopped(workload);
         for (const pass of PASSES) await suspend(pass, true);
+        // What Postgres counts of a table, which autovacuum goes by, is kept through a sleep: of
+        // fewer rows than have it vacuum the table, which counts from nothing again.
+        await query("create table counted as select id from generate_series(1, 321) as id");
+        await query("select pg_stat_force_next_flush()");
+        const counted = () => query("select n_tup_ins::int as inserted, n_ins_since_vacuum::int as since from pg_stat_user_tables where relname = 'counted'");
+        assert.deepEqual(await counted(), [{ inserted: 321, since: 321 }]);
+        await asleep();
+        await connected();
+        assert.deepEqual(await counted(), [{ inserted: 321, since: 321 }]);
+        await query("drop table counted");
         const warm: number[] = [];
         for (let wake = 0; wake < 3; wake++) {
           await asleep();

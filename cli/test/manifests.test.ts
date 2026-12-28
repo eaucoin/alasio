@@ -701,6 +701,17 @@ describe("neon", () => {
     assert.equal(args[args.indexOf("--compute-id") + 1], "alasio");
   });
 
+  test("stops each compute's Postgres cleanly before its container, within the pod's grace", () => {
+    for (const name of ["alasio-neon-compute", "alasio-neon-compute-ro"]) {
+      const compute = one<V1Deployment>(install(), "Deployment", name);
+      const command = container(compute).lifecycle?.preStop?.exec?.command ?? [];
+      assert.deepEqual(command.slice(0, 2), ["pg_ctl", "stop"]);
+      assert.ok(command.includes("--mode=fast"));
+      const timeout = Number(command.find((argument) => argument.startsWith("--timeout="))?.split("=")[1]);
+      assert.ok(timeout < (compute.spec?.template.spec?.terminationGracePeriodSeconds ?? 0) / 2);
+    }
+  });
+
   test("leaves the compute's count to neon-control, which wakes it and puts it to sleep once idle as long as configured", () => {
     const compute = one<V1Deployment>(install(), "Deployment", "alasio-neon-compute");
     assert.equal(compute.spec?.replicas, undefined);

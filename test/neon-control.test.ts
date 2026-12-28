@@ -559,6 +559,11 @@ test("every compute checkpoints hourly, unless an hour's WAL comes to a gigabyte
   }
 });
 
+test("every compute keeps its tables' statistics through its stops, which autovacuum goes by, and its replica, which writes nothing, none", () => {
+  const kept = (replica: boolean) => computeConfig(main, stack, ONE_SHARD, { replica }).spec.cluster.settings.find(({ name }) => name === "neon.pgstat_file_size_limit")?.value;
+  assert.deepEqual([kept(false), kept(true)], ["8MB", undefined]);
+});
+
 test("neon-control takes a token of the admin scope only, not the tenant's every compute holds", () => {
   const { privateKeyPem, publicKeyPem } = generateKeyPair();
   const bearer = (token: string) => `Bearer ${token}`;
