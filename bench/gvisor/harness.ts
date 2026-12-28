@@ -644,7 +644,7 @@ async function save(setup: Setup, logDir: string, p: Paths, chain: Chain, n: num
   const t0 = now();
   await runsc(setup, logDir, [
     "checkpoint", `--image-path=${image}`, ...(live ? ["--leave-running"] : []), ...setup.checkpoint, `--save-restore-exec-argv=${HOOK.join(" ")}${setup.layered && live ? " --leave-running" : ""}`,
-    ...(setup.layered ? [`--summary-file=${summaryFile}`, ...(live ? ["--precopy=auto", "--precopy-throttle=on", "--direct"] : []), ...(parent === undefined ? [] : [`--parent-image-path=${parent.path}`])] : []),
+    ...(setup.layered ? [`--summary-file=${summaryFile}`, ...(live ? ["--precopy=auto", `--precopy-throttle=${process.env["BENCH_THROTTLE"] ?? "on"}`, "--direct"] : []), ...(parent === undefined ? [] : [`--parent-image-path=${parent.path}`])] : []),
     p.id,
   ]);
   const saved = now();
