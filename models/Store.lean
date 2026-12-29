@@ -8,7 +8,8 @@ is current; and its record in its workspace names the one it was released into, 
 a release's, whose agent goes on with it whatever becomes of the gateway that asked; the spend of what a pod was restored
 from; the compaction of a released one; and, by the agent of any node, the collection of what none needs and the forgetting of
 all of them. An agent does one at a time of a workspace, a compaction's upload aside; those of two nodes know nothing of each other.
-Each step here is one that another agent's may come between.
+Each step here is one that another agent's may come between. A write or a delete as of an ETag is one step, as
+`test/store-promises.test.ts` proves of the store alasio runs.
 
 A snapshot's id is when it was begun, so of two pods', the later pod's is the greater. What was written within the last hour a
 collection leaves, and a save or a compaction whose upload began longer ago commits nothing: here an hour passes at once, or not.

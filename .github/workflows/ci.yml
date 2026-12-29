@@ -111,6 +111,11 @@ jobs:
           node-version: 24.14.0
           cache: npm
       - run: npm ci
+      # The store's own program, of its image, whose writes as of an ETag two gateways take at once (test/store-promises.test.ts).
+      - run: |
+          image=$(node --input-type=module -e 'import { decodeInstallConfig } from "./cli/src/manifests/index.ts"; import { imageReference } from "./cli/src/images.ts"; import { Result } from "effect"; console.log(imageReference(Result.getOrThrow(decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } } })).objectStore.bundled.image))')
+          store=$(docker create "$image") && docker cp "$store:/usr/bin/weed" "$RUNNER_TEMP/weed" && docker rm "$store"
+          ALASIO_WEED="$RUNNER_TEMP/weed" node --test --test-reporter=spec test/store-promises.test.ts
       - run: npm run test:gateway-memory
         env:
           ALASIO_GATEWAY_LOAD: "1"
