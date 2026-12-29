@@ -381,7 +381,7 @@ export const counts = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<
  * Sets `pool`'s bindings right where a binder ended between their steps: a bound pod no Lease
  * of its key names is deleted, as one claimed by a bind that then gave up; and a Lease naming
  * a pod gone is let go, as it was read, `before` run while it holds still, as what binds may
- * record of it, then told of (`letGo`), as a binding whose pod went while it was bound, which
+ * record of it, and the Lease kept where it says it could not, then told of (`letGo`), as a binding whose pod went while it was bound, which
  * what binds may say lost. A pod being deleted is not gone while it is there, as its binder may
  * be saving it as it ends. A binding under way, its pod not yet named, is left to its binder,
  * or to the next to take it over; and so is one being released, whose releaser deletes its pod
@@ -394,7 +394,7 @@ export const counts = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<
 export const reconcile = Effect.fnUntraced(function*(
   pool: Pool,
   letGo: (lease: BindingLease) => Effect.Effect<void> = () => Effect.void,
-  before: (lease: BindingLease) => Effect.Effect<void> = () => Effect.void,
+  before: (lease: BindingLease) => Effect.Effect<boolean> = () => Effect.succeed(true),
 ): Effect.fn.Return<{ readonly pods: string[]; readonly leases: string[]; readonly broken: string[] }, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
   const leases = (yield* kube.list("coordination.k8s.io/v1", "Lease", pool.namespace, `${POOL_LABEL}=${pool.name},${BINDING_LABEL}`)) as BindingLease[];
@@ -411,7 +411,8 @@ export const reconcile = Effect.fnUntraced(function*(
   const gone = leases.filter((lease) => lease.spec?.holderIdentity && !running.has(lease.spec.holderIdentity) && !released(lease));
   yield* Effect.forEach(orphans, ({ metadata }) => kube.remove("v1", "Pod", pool.namespace, metadata?.name ?? ""), { discard: true });
   // One changed since it was read, as by its binder, is no more this one's to let go, nor to tell of.
-  const letGone = yield* Effect.forEach(gone, (lease) => before(lease).pipe(Effect.andThen(releaseLease(lease)), Effect.as(true), Effect.catchIf(hasStatus(409), () => Effect.succeed(false))));
+  const letGone = yield* Effect.forEach(gone, (lease) =>
+    Effect.flatMap(before(lease), (recorded) => (recorded ? releaseLease(lease).pipe(Effect.as(true), Effect.catchIf(hasStatus(409), () => Effect.succeed(false))) : Effect.succeed(false))));
   yield* Effect.forEach(gone.filter((lease, n) => letGone[n] && lease.metadata?.annotations?.[RELEASED_ANNOTATION] === undefined), letGo, { discard: true });
   const free = (yield* kube.list("v1", "Pod", pool.namespace, selector(freeLabels(pool)))) as V1Pod[];
   const broken = free.filter((pod) => !pod.metadata?.deletionTimestamp && restarted(pod) && pod.metadata?.labels?.[BINDING_LABEL] === undefined && pod.metadata?.annotations?.[KEY_ANNOTATION] === undefined);

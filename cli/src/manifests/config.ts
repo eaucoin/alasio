@@ -326,7 +326,7 @@ const Snapshots = Schema.Struct({
    * drain empties of alasio too, the gateway releases as broken, and the next turn binds
    * another, whose bayma starts from its checkpoints, moving on from its live snapshot, which
    * no restore takes after. A duration
-   * such as 60s.
+   * such as 90s.
    */
   stopWait: defaulted(
     Schema.String.check(Schema.makeFilter((duration) => {
@@ -334,7 +334,9 @@ const Snapshots = Schema.Struct({
       const most = EVICTION_MAX_POD_GRACE_SECONDS - BAYMA_STOP_SECONDS;
       return (seconds > 15 && seconds <= most) || `must be a duration of more than 15s and at most ${most}s, as its pod stops within what kubelet gives one it evicts, such as 60s`;
     })),
-    "60s",
+    // The most: longer than a gateway's Lease goes unrenewed before another takes on what it was at (src/binder/bindings.ts
+    // BINDING_TIMEOUT_MS), so a pod that ends as the gateway that was releasing it did is saved by the other.
+    "90s",
   ),
   /**
    * How long a session's release may wait on a restore of its sandbox from the bucket that

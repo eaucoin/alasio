@@ -247,7 +247,7 @@ describe("configuration", () => {
     assert.deepEqual(config.sessions.snapshots, {
       releaseAfter: "5m",
       liveEvery: "10m",
-      stopWait: "60s",
+      stopWait: "90s",
       loadingStallWait: "90s",
       nodeCache: "5Gi",
       onePassSaves: true,
@@ -4092,8 +4092,8 @@ describe("the sandbox service", () => {
       assert.deepEqual(bayma?.args?.slice(-8, -2), ["--token-file", "/attach/token", "--telemetry-token-file", "/attach/token", "--checkpoint-reuse", "on"]);
       // Its sessions snapshotted, as main's are by the gateway: held to the nodes' CPU baseline, its bayma holding a stop it is
       // not given for the gateway's save, and its template named by its own hash, which a snapshot taken on it records.
-      assert.deepEqual(bayma?.args?.slice(-2), ["--stop-wait-ms", "60000"]);
-      assert.equal(spec?.terminationGracePeriodSeconds, 60 + 30);
+      assert.deepEqual(bayma?.args?.slice(-2), ["--stop-wait-ms", "90000"]);
+      assert.equal(spec?.terminationGracePeriodSeconds, 90 + 30);
       // Within what kubelet gives a pod it evicts as memory has been short a while, so its save is whole.
       assert.ok((spec?.terminationGracePeriodSeconds ?? 0) <= EVICTION_MAX_POD_GRACE_SECONDS);
       const { ["alasio.dev/session-template"]: hash, ...annotations } = template?.metadata?.annotations ?? {};

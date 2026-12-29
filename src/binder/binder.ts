@@ -12,8 +12,8 @@
  * release is finished as its caller's `release` does it, its pod saved, never deleted unsaved; and a pod it had restored,
  * and let run, is taken as the binding's where the caller's `adopt` says it is whole. And one cut off from the API server for
  * as long as makes its Lease another's to take makes sure it is its own still (Holding) just before it deletes a pod, as its
- * steps do before they write what a next bind reads. A Lease naming a pod gone, as one deleted by hand or
- * evicted, is released, and the key bound anew.
+ * steps do before they write what a next bind reads. A Lease naming a pod gone, or going, as one deleted by hand or
+ * evicted, is released as its caller's `release` does it, so that what the pod held is kept, and the key bound anew.
  *
  * How long each binding this binder made took, from the bind asked to its pod serving, is
  * BIND_DURATION's, by its pool and how its pod came: `warm`, a free pod claimed at once;
@@ -71,7 +71,7 @@ import {
   touchLease,
   unmarkReleasing,
 } from "./bindings.ts";
-import { boundAnnotations, boundLabels, KEY_ANNOTATION, type Pool, SERVING_CONDITION } from "./names.ts";
+import { boundAnnotations, boundLabels, KEY_ANNOTATION, type Pool, POOL_LABEL, SERVING_CONDITION } from "./names.ts";
 
 /** How often a bind looks again, for a free pod, a binding another has under way, or its pod serving. */
 export const BIND_POLL_MS = 250;
@@ -198,7 +198,10 @@ export interface BindOptions {
   readonly make?: MakePod | undefined;
   readonly prepare?: PreparePod | undefined;
   readonly thaw?: ThawPod | undefined;
-  /** How a release of the key's binding that its releaser left part way is finished: as given nothing, its pod is deleted as it is. */
+  /**
+   * How a release of the key's binding that its releaser left part way is finished, and one whose pod is gone, or going, released:
+   * as given nothing, its pod is deleted as it is, and its Lease let go.
+   */
   readonly release?: ReleaseSteps<{ readonly message: string }, { readonly message: string }> | undefined;
   /**
    * Whether `pod`, which a binder that ended before it named it the Lease's holder left bound to the key, holds what the binding
@@ -249,11 +252,13 @@ const ofPool = (pod: V1Pod, pool: Pool, key: string): boolean => Object.entries(
 
 /**
  * A step of a bind its caller gives, making or readying its pod, failed: why; and whether this
- * binder is `superseded`, another taking its place whose own bind of the key would not fail so.
+ * binder is `superseded`, another taking its place whose own bind of the key would not fail so; and whether its pod is `left`
+ * for the next bind to take on as it is (BindOptions adopt): neither deleted then, nor its Lease let go, which goes stale for it.
  */
 export class BindStepFailed extends Schema.TaggedError<BindStepFailed>()("BindStepFailed", {
   reason: Schema.String,
   superseded: Schema.optional(Schema.Boolean),
+  left: Schema.optional(Schema.Boolean),
 }) {
   override get message(): string {
     return this.reason;
@@ -542,6 +547,7 @@ export class Binder extends Context.Service<Binder, {
           Effect.gen(function*() {
             let start: PodStart = "warm";
             const { prepare } = options;
+            let left = false;
             const readied = (lost: () => boolean, holding: Holding) =>
               Effect.gen(function*() {
                 const got = yield* podFor(pool, key, taken.metadata?.uid ?? "", options, deadline, { over, lost, holding }).pipe(
@@ -554,8 +560,8 @@ export class Binder extends Context.Service<Binder, {
                   yield* prepare(pod, taken.metadata?.uid ?? "", holding).pipe(
                     step("alasio.binder.readied", pool, key),
                     // Taken over meanwhile, its pod is the other binder's to take, or to delete.
-                    Effect.tapError(() =>
-                      holding.pipe(
+                    Effect.tapError((error) =>
+                      (error.left === true ? Effect.sync(() => ((left = true), false)) : holding).pipe(
                         Effect.orElseSucceed(() => true),
                         Effect.flatMap((held) => (held ? kube.remove("v1", "Pod", pool.namespace, pod.metadata?.name ?? "") : Effect.void)),
                         Effect.ignore,
@@ -565,7 +571,7 @@ export class Binder extends Context.Service<Binder, {
                 return pod;
               });
             // A bind that gets no pod readied lets the Lease go, as last renewed, for the next to take.
-            const { value: pod, lease } = yield* renewing(taken, readied, (held) => letGo(held).pipe(Effect.ignore));
+            const { value: pod, lease } = yield* renewing(taken, readied, (held) => (left ? Effect.void : letGo(held).pipe(Effect.ignore)));
             const name = pod.metadata?.name ?? "";
             const holding = lease ? yield* asHeld(lease, (now) => holdLease(now, name)) : null;
             return holding ? { lease: holding, name, start } : null;
@@ -769,7 +775,18 @@ export class Binder extends Context.Service<Binder, {
                   if (said && !frozen(taken.lease) && serving(pod) && pod.status?.podIP) return { binding: taken.lease.metadata?.uid ?? "", pod: holder, address: pod.status.podIP, watched: true as const };
                   return yield* servingBy(pool, key, taken.lease.metadata?.uid ?? "", holder, deadline).pipe(step("alasio.binder.serving", pool, key));
                 }
-                // Its pod gone, or going: its Lease let go, as it was read, and the key bound anew.
+                // Its pod gone, or going, as its node's drain deletes it: released as its caller says how, so that what it holds is
+                // saved as it ends, or what was saved of it recorded, before the key is bound anew. A release that failed is tried
+                // again, never its Lease let go with nothing said of what it held.
+                if (options.release && taken.lease.metadata?.labels?.[POOL_LABEL] === pool.name) {
+                  yield* releaseBinding(pool, key, options.release, holder).pipe(
+                    Effect.catch((error) => Effect.logWarning(`${key}'s pod ${holder} is gone, or going, and its binding could not be released yet: ${error.message}`)),
+                  );
+                  if ((yield* Clock.currentTimeMillis) >= deadline) return yield* new BindTimeout({ key, pool: pool.name, waited: "binding" });
+                  yield* Effect.sleep(BIND_POLL_MS);
+                  continue;
+                }
+                // Of a caller that keeps nothing of its pods, or bound in another pool: its Lease let go, as it was read.
                 yield* provide(releaseLease(taken.lease)).pipe(Effect.catchIf(hasStatus(409), () => Effect.void));
                 continue;
               }

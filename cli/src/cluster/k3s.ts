@@ -130,7 +130,7 @@ export const KUBELET_CONFIG = [
  * The longest a pod kubelet evicts while memory has been short for a while (eviction-soft)
  * is given to stop in, of its own grace, which kubelet otherwise cuts to none: a session's
  * sandbox's, its bayma holding its stop for its snapshot as long as its snapshot stop wait
- * says (sessions.snapshots.stopWait, 60 s by default) and then stopping (30 s), among them,
+ * says (sessions.snapshots.stopWait, 90 s by default) and then stopping (30 s), among them,
  * so its save is whole.
  */
 export const EVICTION_MAX_POD_GRACE_SECONDS = 120;

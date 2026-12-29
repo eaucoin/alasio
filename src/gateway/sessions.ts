@@ -322,8 +322,8 @@ export interface Sessions {
   readonly live: Effect.Effect<void, KubeApiError>;
   /** Tells it a request of the binding `binding`, its Lease's uid, was relayed to its pod: its bayma asked how it stands as its pods are next looked at. */
   readonly relayed: (binding: string) => Effect.Effect<void>;
-  /** Records what the binding `lease` of `pool`, whose pod went while it was bound, is released into, while its Lease holds still. */
-  readonly recordLost: (pool: Pool, lease: BindingLease) => Effect.Effect<void>;
+  /** Records what the binding `lease` of `pool`, whose pod went while it was bound, is released into, while its Lease holds still: whether it is recorded. */
+  readonly recordLost: (pool: Pool, lease: BindingLease) => Effect.Effect<boolean>;
   /** Collects what of main's snapshots no workspace has a use for (./snapshots.ts collect). */
   readonly collect: Effect.Effect<void>;
   /** Counts a binding of `pool` let go as its pod went while it was bound, as lost. */
@@ -518,11 +518,17 @@ export const makeSessions = Effect.fnUntraced(function*(
           // them, room made first for its pages coming back as a bind's thaw makes it (thawed, roomToThaw).
           yield* thawed(pool, sessionKey(volumeId), name);
           saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
+          // Ending already, as its node's drain deletes it: saved while its bayma holds its stop, as a drain of it is.
+          if (saved?.metadata?.deletionTimestamp !== undefined) {
+            yield* drained(pool, volumeId, saved, holding).pipe(Effect.catchTag("NodeAgentError", (error) => Effect.fail(new BindStepFailed({ reason: error.message }))));
+            saved = null;
+            return yield* through;
+          }
           if (saved && (yield* snapshots.save(pool, volumeId, name, holding)) === "keep") return yield* new BindStepFailed({ reason: `its sandbox was not saved, and runs on` });
           // Gone already, as of a release its gateway left part way: released into what that one saved of it, if anything.
           if (!saved) {
             yield* snapshots.releasedUnsaved(pool, volumeId, name, null, holding).pipe(
-              Effect.catch((error) => Effect.logWarning(`could not record what ${pool.namespace}/${volumeId}, whose pod ${name} is gone, is released into: ${error.message}`)),
+              Effect.mapError((error) => new BindStepFailed({ reason: `what it is released into, its pod gone, could not be recorded: ${error.message}` })),
             );
           }
           yield* through;
@@ -999,8 +1005,8 @@ export const makeSessions = Effect.fnUntraced(function*(
 
   /**
    * The bound pods ending though the gateway did not end them whose release runs, or has run, by
-   * their uid: one is released once, its release one of none where its binding is another's to
-   * release, as a broken one's is, however long its pod takes to go.
+   * their uid: one is released once, however long its pod takes to go; one another release of is under way, as a broken one's
+   * is, is looked at again, for this one to take on where that release's gateway ended part way.
    */
   const draining = new Set<string>();
   /** Saves `pod`, bound to `workspace` of `pool` and ending, where its bayma holds its stop, then detaches its workspace once its containers stopped. */
@@ -1037,7 +1043,8 @@ export const makeSessions = Effect.fnUntraced(function*(
           Effect.tap((done) =>
             done === "released"
               ? released(pool, "deleted")
-              : Effect.void
+              // Another release of it is under way, whose gateway may have ended part way: looked at again, for this one to take on then.
+              : Effect.sync(() => void (done === "busy" ? draining.delete(uid) : undefined))
           ),
           // One whose release failed is tried again as it is next looked at.
           Effect.catch((error) => Effect.andThen(Effect.sync(() => void draining.delete(uid)), Effect.logWarning(`releasing ${key}, as its pod ends, failed: ${error.message}`))),
@@ -1241,11 +1248,12 @@ export const makeSessions = Effect.fnUntraced(function*(
    * save took of its pod, where one did before the pod went, else the snapshot taken of it live, if any. Run while its Lease
    * holds still.
    */
-  const recordLost = (pool: Pool, lease: BindingLease): Effect.Effect<void> => {
+  const recordLost = (pool: Pool, lease: BindingLease): Effect.Effect<boolean> => {
     const workspace = volumeIdOfKey(lease.metadata?.annotations?.[KEY_ANNOTATION] ?? "");
-    if (!workspace) return Effect.void;
+    if (!workspace) return Effect.succeed(true);
     return snapshots.releasedUnsaved(pool, workspace, lease.spec?.holderIdentity ?? "").pipe(
-      Effect.catch((error) => Effect.logWarning(`could not record what ${pool.namespace}/${workspace}, whose pod went, is released into: ${error.message}`)),
+      Effect.as(true),
+      Effect.catch((error) => Effect.logWarning(`could not record what ${pool.namespace}/${workspace}, whose pod went, is released into, so its binding is kept: ${error.message}`).pipe(Effect.as(false))),
     );
   };
 

@@ -748,7 +748,7 @@ test("reconciling a pool deletes a bound pod no Lease names and lets go a Lease 
   const set = await run(binder(), reconcile(
     of,
     (lease) => Effect.sync(() => void told.push(`${lease.metadata?.annotations?.[KEY_ANNOTATION]} ${lease.metadata?.uid === gone.binding} ${lease.spec?.holderIdentity === gone.pod}`)),
-    (lease) => Effect.map(readLease(of, lease.metadata?.annotations?.[KEY_ANNOTATION] ?? ""), (still) => void held.push(still !== null)).pipe(Effect.provide(binder()), Effect.orDie),
+    (lease) => Effect.map(readLease(of, lease.metadata?.annotations?.[KEY_ANNOTATION] ?? ""), (still) => held.push(still !== null) > 0).pipe(Effect.provide(binder()), Effect.orDie),
   ));
   assert.deepEqual(set, { pods: [orphan?.metadata?.name], leases: [leaseName("sessionfs:gone")], broken: [] });
   // The binding whose pod went, as what binds may say lost: its key, binding and pod; what comes before run while its Lease held.
