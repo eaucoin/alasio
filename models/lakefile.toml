@@ -1,0 +1,13 @@
+name = "models"
+defaultTargets = ["ownership", "freezing"]
+
+[[lean_lib]]
+name = "Search"
+
+[[lean_exe]]
+name = "ownership"
+root = "Ownership"
+
+[[lean_exe]]
+name = "freezing"
+root = "Freezing"

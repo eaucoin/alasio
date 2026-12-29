@@ -118,8 +118,8 @@ const leaseUnderWay = (pool: Pool, key: string, binder: string, now: number, sta
 /** Whether `lease` has gone unrenewed for `staleMs` by `now`. */
 export const stale = (lease: BindingLease, staleMs: number, now: number): boolean => now - (Date.parse(lease.spec?.renewTime ?? "") || 0) >= staleMs;
 
-/** What taking a key's Lease came to: taken, by this binder; or held by another binding, bound to a pod or under way. */
-export type Taken = { readonly taken: true; readonly lease: BindingLease } | { readonly taken: false; readonly lease: BindingLease };
+/** What taking a key's Lease came to: taken, by this binder, `over` where from another that stopped renewing it; or held by another binding, bound to a pod or under way. */
+export type Taken = { readonly taken: true; readonly lease: BindingLease; readonly over: boolean } | { readonly taken: false; readonly lease: BindingLease };
 
 /**
  * Takes the Lease of `key`'s binding for `binder`: made, where there is none; or taken over,
@@ -134,7 +134,7 @@ export const takeLease = Effect.fnUntraced(function*(pool: Pool, key: string, bi
     const held = yield* readLease(pool, key);
     if (!held) {
       const made = yield* kube.create(leaseUnderWay(pool, key, binder, now, staleMs)).pipe(
-        Effect.map((lease): Taken => ({ taken: true, lease })),
+        Effect.map((lease): Taken => ({ taken: true, lease, over: false })),
         Effect.catchIf(hasStatus(409), () => Effect.succeed(null)),
       );
       // Made by another between the two: read again.
@@ -144,7 +144,7 @@ export const takeLease = Effect.fnUntraced(function*(pool: Pool, key: string, bi
     if (held.spec?.holderIdentity || !stale(held, staleMs, now)) return { taken: false, lease: held };
     const fresh = leaseUnderWay(pool, key, binder, now, staleMs);
     const over = yield* kube.replace({ ...held, metadata: { ...held.metadata, annotations: fresh.metadata?.annotations ?? {} }, spec: fresh.spec ?? {} }).pipe(
-      Effect.map((lease): Taken => ({ taken: true, lease })),
+      Effect.map((lease): Taken => ({ taken: true, lease, over: true })),
       Effect.catchIf((error) => hasStatus(409)(error) || hasStatus(404)(error), () => Effect.succeed(null)),
     );
     if (over) return over;
@@ -182,12 +182,12 @@ export const markReleasing = Effect.fnUntraced(function*(lease: BindingLease, bi
 /** The annotation of a binding's Lease saying when it was last active, in ms: stamped as it names its pod (holdLease), and by its binders as requests of its key come, now and then. */
 export const ACTIVE_ANNOTATION = "alasio.dev/active-at";
 
-/** Stamps the Lease of `key`'s binding with a request of it at `now`; one gone, or changed meanwhile, is left. */
-export const touchLease = Effect.fnUntraced(function*(pool: Pool, key: string, now: number): Effect.fn.Return<void, KubeApiError, KubeClient> {
+/** Stamps the Lease of `key`'s binding with a request of it at `now`, whatever its version: the Lease as it is then, or null where it is gone. */
+export const touchLease = Effect.fnUntraced(function*(pool: Pool, key: string, now: number): Effect.fn.Return<BindingLease | null, KubeApiError, KubeClient> {
   const kube = yield* KubeClient;
-  yield* kube.patch("coordination.k8s.io/v1", "Lease", pool.namespace, leaseName(key), { metadata: { annotations: { [ACTIVE_ANNOTATION]: String(now) } } }).pipe(
-    Effect.catchIf(hasStatus(404), () => Effect.void),
-    Effect.asVoid,
+  return yield* kube.patch("coordination.k8s.io/v1", "Lease", pool.namespace, leaseName(key), { metadata: { annotations: { [ACTIVE_ANNOTATION]: String(now) } } }).pipe(
+    Effect.map((lease) => lease as BindingLease),
+    Effect.catchIf(hasStatus(404), () => Effect.succeed(null)),
   );
 });
 

@@ -173,6 +173,9 @@ const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(
 /** An ID of bayma's, a session's or an exec's, as bayma makes them. */
 const BaymaId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u));
 
+/** A pod's name: a DNS subdomain. */
+const PodName = Schema.String.check(Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u), Schema.isMaxLength(253));
+
 /** An absolute path, of names, none of them `.` or `..`. */
 const AbsolutePath = Schema.String.check(
   Schema.isPattern(/^(\/[^/\0]+)+$/u),
@@ -241,6 +244,11 @@ export const Manifest = Schema.Struct({
   /** The bytes of its images together. */
   bytes: Count,
   takenAt: Schema.String,
+  /**
+   * For a snapshot a release took, the pod it took it of, whose sandbox it ended: so one whose asker ended before it heard of
+   * it is found by the next to end that pod. Absent of one taken live, whose sandbox ran on, or before the pod was recorded.
+   */
+  pod: Schema.optional(PodName),
   /** How long runsc took to checkpoint the sandbox: its hook run in it, then its state saved, the sandbox paused. */
   pauseMs: Count,
   /** How long its image took to upload. */
@@ -325,9 +333,6 @@ export type CopyRequest = typeof CopyRequest.Type;
 
 /** A container, by containerd's id. */
 const ContainerId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
-
-/** A pod's name: a DNS subdomain. */
-const PodName = Schema.String.check(Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u), Schema.isMaxLength(253));
 
 /** A pod's uid, as Kubernetes gives one: a UUID. */
 const PodUid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u));
@@ -2128,6 +2133,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         layers,
         bytes: bytesOf(layers),
         takenAt: new Date(takenAt).toISOString(),
+        ...(live !== undefined || aborted ? {} : { pod: request.pod }),
         pauseMs,
         uploadMs,
         durability: "store",
@@ -2502,53 +2508,62 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     const committed = (askedAt: number | null) => request.live === undefined
       // Of a container not there, or another pod's, nothing is saved, nor ended, by this checkpoint, so what was saved of
       // the workspace before is kept: as a release asked again once its sandbox has ended, its last checkpoint the one that
-      // ended it, finds.
+      // ended it, finds; that one's snapshot, of this pod as it says, is this one's too, as its asker may have ended before it
+      // heard of it.
       ? ofPod(request.containerId, request.namespace, request.pod).pipe(
         // The sandbox its saves were deferred of, if any, is gone, or another's.
-        Effect.tapError((error) => Effect.sync(() => {
-          checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": error._tag });
-          deferredSince.delete(prefixOf(request));
-        })),
-        Effect.mapError((error) => failed(error, `${error.message}; its snapshot is kept, as no sandbox of the container was reached`)),
-        Effect.andThen(taken(askedAt).pipe(
-          // Aborted as it saved, its image written: committed as a live save's, the base its sandbox's next save builds on, as
-          // its sandbox runs on. Its restore's reads are left as they are: a delta saves only the pages it wrote, so the rest may
-          // be loading still, which its sandbox runs on with (as a live save's are, and as a deferred one leaves them).
-          Effect.flatMap(({ manifest, aborted }) =>
-            aborted
-              ? Effect.sync(() => {
-                checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": "ReleaseAborted" });
-                bases.set(request.containerId, manifest);
-              }).pipe(Effect.andThen(Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: manifest.snapshot, reason: "its image was written" }))))
-              : Effect.succeed(manifest)
-          ),
-          Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred | ReleaseAborted> =>
-            error._tag === "ReleaseAborted" ? Effect.fail(error)
-            // Aborted, then failed, what it wrote unstaged, its sandbox running on: its snapshot is kept as it was.
-            : abortedThenFailed(error) ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: error.message }))
-            // Deferred, what it wrote unstaged, its sandbox running on, its restore reading on: its snapshot is the one it builds on still.
-            : deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : forgetNow(request).pipe(
-              Effect.matchEffect({
-                onSuccess: () => Effect.fail(failed(error, `${error.message}; its snapshot is forgotten, ${moved}`)),
-                onFailure: (forgetting) => Effect.fail(failed(error, `${error.message}; forgetting its snapshot, ${moved}, failed too: ${forgetting.message}`)),
+        Effect.tapError(() => Effect.sync(() => deferredSince.delete(prefixOf(request)))),
+        Effect.matchEffect({
+          onFailure: (error) =>
+            (error._tag === "ContainerElsewhere" ? Effect.succeed(null) : current(request).pipe(Effect.orElseSucceed(() => null))).pipe(
+              Effect.flatMap((last) => {
+                const already = last !== null && last.live === undefined && last.pod === request.pod;
+                checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": already ? "already" : error._tag });
+                return already
+                  ? Effect.logInfo(`${prefixOf(request)} was saved already as ${last.snapshot}, by a checkpoint of its pod ${request.pod} before, which ended its sandbox: it is this one's`).pipe(Effect.as({ manifest: last, took: false }))
+                  : Effect.fail(failed(error, `${error.message}; its snapshot is kept, as no sandbox of the container was reached`));
               }),
-            )
+            ),
+          onSuccess: () => taken(askedAt).pipe(
+            // Aborted as it saved, its image written: committed as a live save's, the base its sandbox's next save builds on, as
+            // its sandbox runs on. Its restore's reads are left as they are: a delta saves only the pages it wrote, so the rest may
+            // be loading still, which its sandbox runs on with (as a live save's are, and as a deferred one leaves them).
+            Effect.flatMap(({ manifest, aborted }) =>
+              aborted
+                ? Effect.sync(() => {
+                  checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": "ReleaseAborted" });
+                  bases.set(request.containerId, manifest);
+                }).pipe(Effect.andThen(Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: manifest.snapshot, reason: "its image was written" }))))
+                : Effect.succeed({ manifest, took: true })
+            ),
+            Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred | ReleaseAborted> =>
+              error._tag === "ReleaseAborted" ? Effect.fail(error)
+              // Aborted, then failed, what it wrote unstaged, its sandbox running on: its snapshot is kept as it was.
+              : abortedThenFailed(error) ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: error.message }))
+              // Deferred, what it wrote unstaged, its sandbox running on, its restore reading on: its snapshot is the one it builds on still.
+              : deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : forgetNow(request).pipe(
+                Effect.matchEffect({
+                  onSuccess: () => Effect.fail(failed(error, `${error.message}; its snapshot is forgotten, ${moved}`)),
+                  onFailure: (forgetting) => Effect.fail(failed(error, `${error.message}; forgetting its snapshot, ${moved}, failed too: ${forgetting.message}`)),
+                }),
+              )
+            ),
+            Effect.onInterrupt(() => forgetNow(request).pipe(Effect.ignore)),
+            // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, nor one whose release was
+            // aborted, which runs on: one whose image then failed builds its next save on none, as what runsc tracked of its
+            // writes went with the save.
+            Effect.onExit((exit) => {
+              const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+              if (error?._tag === "SaveDeferred") return Effect.void;
+              if (error?._tag === "ReleaseAborted") return error.snapshot === undefined ? Effect.sync(() => void bases.delete(request.containerId)) : Effect.void;
+              return Effect.sync(() => {
+                bases.delete(request.containerId);
+                reads.revoke(prefixOf(request));
+                deferredSince.delete(prefixOf(request));
+              });
+            }),
           ),
-          Effect.onInterrupt(() => forgetNow(request).pipe(Effect.ignore)),
-          // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, nor one whose release was
-          // aborted, which runs on: one whose image then failed builds its next save on none, as what runsc tracked of its
-          // writes went with the save.
-          Effect.onExit((exit) => {
-            const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
-            if (error?._tag === "SaveDeferred") return Effect.void;
-            if (error?._tag === "ReleaseAborted") return error.snapshot === undefined ? Effect.sync(() => void bases.delete(request.containerId)) : Effect.void;
-            return Effect.sync(() => {
-              bases.delete(request.containerId);
-              reads.revoke(prefixOf(request));
-              deferredSince.delete(prefixOf(request));
-            });
-          }),
-        )),
+        }),
       )
       : taken(null).pipe(
         Effect.map(({ manifest }) => manifest),
@@ -2562,6 +2577,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         // deferred, before it saved them, its writes since its base still tracked.
         Effect.tapError((error) => (deferredBy(error) ? Effect.void : Effect.sync(() => bases.delete(request.containerId)))),
         Effect.mapError((error) => (deferredBy(error) ? deferredSave(error) : failed(error, `${error.message}; its snapshot is kept, as a live checkpoint that fails changes nothing`))),
+        Effect.map((manifest) => ({ manifest, took: true })),
       );
     // A release's save is bounded while its sandbox loads, as one asked now, its wait for the workspace counted.
     const asked: Effect.Effect<number | null> = request.live === undefined ? Clock.currentTimeMillis : Effect.succeed(null);
@@ -2583,8 +2599,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         return request.live === undefined ? releaseWaiting(prefixOf(request), held) : held;
       }),
       // A release's: compacted once it no longer holds the workspace, where its chain is due.
-      Effect.tap((manifest) => (request.live === undefined ? compactLater(manifest) : Effect.void)),
-      Effect.tap((manifest) =>
+      Effect.tap(({ manifest }) => (request.live === undefined ? compactLater(manifest) : Effect.void)),
+      // Not of one a checkpoint before took, which counted it.
+      Effect.tap(({ manifest, took }) => took ?
         Effect.sync(() => {
           pauses.record(manifest.pauseMs / 1000);
           uploads.record(manifest.uploadMs / 1000);
@@ -2593,8 +2610,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         }).pipe(
           Effect.andThen(Effect.annotateCurrentSpan({ "alasio.snapshot.bytes": manifest.bytes, "alasio.snapshot.pause_ms": manifest.pauseMs, "alasio.snapshot.upload_ms": manifest.uploadMs })),
           Effect.andThen(Effect.logInfo(`took the snapshot ${manifest.snapshot} of ${prefixOf(manifest)}${manifest.live === undefined ? "" : ` live, at bayma's generation ${manifest.live.generation}`}: ${manifest.bytes} bytes, paused ${manifest.pauseMs} ms, uploaded in ${manifest.uploadMs} ms`)),
-        )
+        ) : Effect.void
       ),
+      Effect.map(({ manifest }) => manifest),
       Effect.tapError((error) => (error._tag === "LiveSaveDeferred" ? Effect.void : Effect.logWarning(error.message))),
       withAlasioSpan("alasio.node_agent.checkpoint", { attributes: { ...spanAttributes(request), "alasio.snapshot.live": request.live !== undefined } }),
     );

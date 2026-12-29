@@ -49,6 +49,27 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  # The models of what alasio's gateways do of one session between them (models/), each searched whole: right as the code is,
+  # and wrong without each part that makes it so. Lean's release as models/lean-toolchain names it, checked by its digest.
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Lean
+        run: |
+          version=$(sed 's/.*:v//' models/lean-toolchain)
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/lean.tar.zst" "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst"
+          echo "caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/lean.tar.zst"
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - run: lake build
+        working-directory: models
+      - run: lake exe ownership
+        working-directory: models
+      - run: lake exe freezing
+        working-directory: models
+
   # What alasio's swap and its pods off swap ask of systemd, on a systemd that knows
   # MemoryZSwapWriteback= (256 on), as the runners' 255 does not: Debian 13's, booted in a
   # privileged container of its own (cli/test/systemd-live.test.ts).

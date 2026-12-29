@@ -1043,7 +1043,7 @@ test("a release of a key a bind is under way of releases none and says so, and o
   assert.equal(await bindIn(binderOf({ staleMs: 1_000 }), (each) => each.release(of, "sessionfs:ended")), "unbound");
 });
 
-test("a bind of a key whose release was left unrenewed, its releaser ended, finishes the release and binds the key anew", async () => {
+test("a bind of a key whose release was left unrenewed, its releaser ended, given nothing to release it by, ends its pod and binds the key anew", async () => {
   const of = await pool();
   await freePods(of, 2);
   const layer = binderOf({ staleMs: 1_500 });
@@ -1055,6 +1055,128 @@ test("a bind of a key whose release was left unrenewed, its releaser ended, fini
   const again = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
   assert.notEqual(again.pod, first.pod);
   assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [again.pod]);
+});
+
+test("a request's stamp of a binding's Lease as it is bound or released, which moves its version, takes it from nobody: its bind and its release go on, and leave no Lease behind", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const layer = binderOf({ renewMs: 60_000 });
+  const stamp = touchLease(of, "sessionfs:workspace", Date.now()).pipe(Effect.provide(binder()), Effect.orDie);
+  const held: boolean[] = [];
+  const stamped = ({ holding }: { readonly holding: Effect.Effect<boolean, unknown> }) =>
+    Effect.gen(function*() {
+      yield* stamp;
+      held.push(yield* Effect.orDie(holding));
+      // And again, just before what the binder writes next.
+      yield* stamp;
+    });
+  const bound = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace", { prepare: (_pod, _binding, holding) => stamped({ holding }) }));
+  assert.equal((await run(binder(), readLease(of, "sessionfs:workspace")))?.spec?.holderIdentity, bound.pod);
+  assert.equal(await bindIn(layer, (each) => Effect.andThen(each.release(of, "sessionfs:workspace", { before: stamped, after: stamped }), (done) => eventuallyGone(of, "sessionfs:workspace").pipe(Effect.as(done)))), "released");
+  assert.deepEqual(held, [true, true, true]);
+  assert.deepEqual(await boundPods(of), []);
+});
+
+/** Waits until `key` has no Lease in `of`, for 5 s: well within the minute an unrenewed one is another's to take. */
+const eventuallyGone = (of: Pool, key: string): Effect.Effect<void> =>
+  Effect.gen(function*() {
+    for (let tries = 0; tries < 50; tries += 1) {
+      if ((yield* readLease(of, key).pipe(Effect.provide(binder()), Effect.orDie)) === null) return;
+      yield* Effect.sleep(100);
+    }
+    assert.fail(`${key}'s Lease was left`);
+  });
+
+/** The binding of `key` left as a gateway that ended part way through its release leaves it: marked releasing, and unrenewed. */
+const releaseLeft = async (of: Pool, key: string): Promise<void> => {
+  const lease = await run(binder(), readLease(of, key));
+  assert.ok(lease);
+  await run(binder(), markReleasing(lease, "ended"));
+  await new Promise((resolve) => setTimeout(resolve, 1_600));
+};
+
+test("a bind of a key whose release was left unrenewed, given how its release goes, runs it whole, its pod saved before it is deleted, then binds the key anew", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ staleMs: 1_500 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  await releaseLeft(of, "sessionfs:workspace");
+  const happened: string[] = [];
+  const there = (pod: string) => withKube((client) => client.read("v1", "Pod", of.namespace, pod)).pipe(Effect.provide(binder()), Effect.orDie, Effect.map((read) => read !== null));
+  const again = await bindIn(layer, (each) =>
+    each.bind(of, "sessionfs:workspace", {
+      release: {
+        before: ({ pod }) => Effect.map(there(pod), (is) => void happened.push(`saved ${pod} ${is}`)),
+        after: ({ pod }) => Effect.sync(() => void happened.push(`ended ${pod}`)),
+      },
+    }));
+  assert.deepEqual(happened, [`saved ${first.pod} true`, `ended ${first.pod}`]);
+  assert.notEqual(again.pod, first.pod);
+  assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [again.pod]);
+});
+
+test("a bind that cannot finish a release left unrenewed, as its pod's save fails and it runs on, is served by that pod, its binding kept", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  const layer = binderOf({ staleMs: 1_500 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  await releaseLeft(of, "sessionfs:workspace");
+  const again = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace", { release: { before: () => Effect.fail({ message: "its sandbox was not saved, and runs on" }) } }));
+  assert.deepEqual([again.pod, again.binding], [first.pod, first.binding]);
+  assert.equal((await run(binder(), readLease(of, "sessionfs:workspace")))?.metadata?.annotations?.["alasio.dev/releasing"], undefined);
+});
+
+test("a bind that takes over one whose binder ended takes the pod that one left bound where its caller says it is whole, readying it no more, and gets another where it does not; a bind that made its Lease itself takes none", async () => {
+  const of = await pool();
+  await freePods(of, 6);
+  const kube = binder();
+  const layer = binderOf({ staleMs: 1_000 });
+  const bindWith = async (key: string, whole: boolean, left: boolean) => {
+    if (left) await run(kube, takeLease(of, key, "ended", 1_000));
+    const pod = (await run(kube, claim(of, key)))?.metadata?.name;
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const readied: (string | undefined)[] = [];
+    const asked: (string | undefined)[] = [];
+    const bound = await bindIn(layer, (each) =>
+      each.bind(of, key, {
+        adopt: ({ metadata }) => Effect.sync(() => (asked.push(metadata?.name), whole)),
+        prepare: ({ metadata }) => Effect.sync(() => void readied.push(metadata?.name)),
+      }));
+    return { pod, bound: bound.pod, asked, readied };
+  };
+  const whole = await bindWith("sessionfs:whole", true, true);
+  assert.deepEqual([whole.bound, whole.asked, whole.readied], [whole.pod, [whole.pod], []]);
+  const part = await bindWith("sessionfs:part", false, true);
+  assert.notEqual(part.bound, part.pod);
+  assert.deepEqual([part.asked, part.readied], [[part.pod], [part.bound]]);
+  const orphan = await bindWith("sessionfs:orphan", true, false);
+  assert.notEqual(orphan.bound, orphan.pod);
+  assert.deepEqual(orphan.asked, []);
+});
+
+test("a release and a bind say whether their Lease is their binder's still: one taken over meanwhile, as its binder was cut off for as long, ends nothing of the binding that is another's", async () => {
+  const of = await pool();
+  await freePods(of, 2);
+  // Renewed so seldom that only what asks finds the Lease taken over.
+  const layer = binderOf({ renewMs: 60_000, staleMs: 1_000 });
+  const first = await bindIn(layer, (each) => each.bind(of, "sessionfs:workspace"));
+  const said: boolean[] = [];
+  const released = await bindIn(layer, (each) =>
+    each.release(of, "sessionfs:workspace", {
+      before: ({ holding }) =>
+        Effect.gen(function*() {
+          said.push(yield* holding);
+          yield* Effect.sleep(1_100);
+          const lease = yield* readLease(of, "sessionfs:workspace").pipe(Effect.provide(binder()));
+          assert.ok(lease);
+          yield* markReleasing(lease, "another").pipe(Effect.provide(binder()));
+          said.push(yield* holding);
+        }),
+    }));
+  assert.deepEqual([released, said], ["released", [true, false]]);
+  // The other's release under way still: its pod, and its Lease, are as they were.
+  assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [first.pod]);
+  assert.equal((await run(binder(), readLease(of, "sessionfs:workspace")))?.metadata?.annotations?.["alasio.dev/releasing"], "another");
 });
 
 test("a pod once bound is never claimed again, even labelled free again", async () => {

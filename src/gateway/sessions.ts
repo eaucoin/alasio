@@ -105,7 +105,7 @@ import { lookup } from "node:dns/promises";
 import type { V1Node, V1Pod, V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Clock, Effect, Schema, type Scope } from "effect";
 
-import { type Binder, BindStepFailed, containersStopped, type Released, type ReleaseSteps } from "../binder/binder.ts";
+import { type Binder, BindStepFailed, containersStopped, type Holding, type Released, type ReleaseSteps } from "../binder/binder.ts";
 import { activeAt, type BindingLease, frozen, FROZEN_BY_ANNOTATION, heldLeases, markReclaimed, markTier, readLease, reclaimedOf, RELEASING_ANNOTATION } from "../binder/bindings.ts";
 import type { Freezes } from "../binder/freezes.ts";
 import { BINDING_LABEL, KEY_ANNOTATION, keyHash, type Pool, POOL_LABEL } from "../binder/names.ts";
@@ -455,8 +455,12 @@ export const makeSessions = Effect.fnUntraced(function*(
         abortRelease: (pod) => snapshots.abortRelease(pool, volumeId, pod),
         // A free pod's workspace attached; what was attached into one whose readying failed,
         // which the binder deletes, detached once its containers stopped, its directory with it.
-        prepare: (got, binding) =>
-          restoring.ready(got, (pod) => attachInto(pod.spec?.nodeName ?? "", pod.metadata?.name ?? "", binding, false)).pipe(Effect.tapError(() => unready(pool, got))),
+        prepare: (got, binding, holding) =>
+          restoring.ready(got, (pod) => attachInto(pod.spec?.nodeName ?? "", pod.metadata?.name ?? "", binding, false), holding).pipe(
+            Effect.tapError((error) => (error.superseded === true ? Effect.void : unready(pool, got))),
+          ),
+        // One a gateway that ended had restored, and let run, before its bind was through, taken as it is.
+        adopt: (left) => snapshots.adopt(pool, volumeId, left),
       };
     });
 
@@ -499,11 +503,11 @@ export const makeSessions = Effect.fnUntraced(function*(
   const savedThenEnded = (pool: Pool, volumeId: string, through: Effect.Effect<void> = Effect.void): ReleaseSteps<KubeApiError | BindStepFailed, KubeApiError | NodeAgentError | BindStepFailed> => {
     let saved: V1Pod | null = null;
     return {
-      before: ({ pod: name }) =>
+      before: ({ pod: name, holding }) =>
         Effect.gen(function*() {
           // A reclaimed one, its idle save its state as it froze, released into that save, never thawed, as a thaw would fault
           // its pages back as its save reads them: its pod ended, paused, by its node's agent once it is deleting.
-          const unthawed = releasedReclaimed(pool, volumeId, name).pipe(
+          const unthawed = releasedReclaimed(pool, volumeId, name, holding).pipe(
             Effect.catchTag("NodeAgentError", (error) => Effect.fail(new BindStepFailed({ reason: `its release into its idle save could not be recorded: ${error.message}` }))),
           );
           if (yield* unthawed) {
@@ -514,7 +518,13 @@ export const makeSessions = Effect.fnUntraced(function*(
           // them, room made first for its pages coming back as a bind's thaw makes it (thawed, roomToThaw).
           yield* thawed(pool, sessionKey(volumeId), name);
           saved = (yield* kube.read("v1", "Pod", pool.namespace, name)) as V1Pod | null;
-          if (saved && (yield* snapshots.save(pool, volumeId, name)) === "keep") return yield* new BindStepFailed({ reason: `its sandbox was not saved, and runs on` });
+          if (saved && (yield* snapshots.save(pool, volumeId, name, holding)) === "keep") return yield* new BindStepFailed({ reason: `its sandbox was not saved, and runs on` });
+          // Gone already, as of a release its gateway left part way: released into what that one saved of it, if anything.
+          if (!saved) {
+            yield* snapshots.releasedUnsaved(pool, volumeId, name, null, holding).pipe(
+              Effect.catch((error) => Effect.logWarning(`could not record what ${pool.namespace}/${volumeId}, whose pod ${name} is gone, is released into: ${error.message}`)),
+            );
+          }
           yield* through;
         }),
       after: () => (saved ? endAndDetach(pool, saved) : Effect.void),
@@ -527,13 +537,13 @@ export const makeSessions = Effect.fnUntraced(function*(
    * Where the gateway reclaims none, false at once, its Lease not read: a session reclaimed before reclaims were turned off is
    * thawed and saved as any frozen one, its pages faulted back as its save reads them, as the swap's removal would.
    */
-  const releasedReclaimed = (pool: Pool, volumeId: string, name: string): Effect.Effect<boolean, KubeApiError | NodeAgentError> =>
+  const releasedReclaimed = (pool: Pool, volumeId: string, name: string, holding: Holding): Effect.Effect<boolean, KubeApiError | NodeAgentError> =>
     Effect.gen(function*() {
       if (!freeze?.reclaim) return false;
       const lease = yield* Effect.provideService(readLease(pool, sessionKey(volumeId)), KubeClient, kube);
       if (!lease || !frozen(lease) || reclaimedOf(lease) === null || lease.spec?.holderIdentity !== name) return false;
       if ((yield* snapshots.liveSnapshotOf(pool, volumeId)) === null) return false;
-      yield* snapshots.releasedUnsaved(pool, volumeId, name);
+      yield* snapshots.releasedUnsaved(pool, volumeId, name, null, holding);
       yield* Effect.logInfo(`released ${pool.namespace}/${volumeId}, reclaimed, into its idle save, unthawed`);
       return true;
     });
@@ -994,17 +1004,17 @@ export const makeSessions = Effect.fnUntraced(function*(
    */
   const draining = new Set<string>();
   /** Saves `pod`, bound to `workspace` of `pool` and ending, where its bayma holds its stop, then detaches its workspace once its containers stopped. */
-  const drained = (pool: Pool, workspace: string, pod: V1Pod): Effect.Effect<void, KubeApiError | NodeAgentError | BindStepFailed> =>
+  const drained = (pool: Pool, workspace: string, pod: V1Pod, holding: Holding): Effect.Effect<void, KubeApiError | NodeAgentError | BindStepFailed> =>
     Effect.gen(function*() {
       const name = pod.metadata?.name ?? "";
       // A reclaimed one released into its idle save, unthawed, as a release of it is; its node's agent ends it as it is deleting.
-      if (yield* releasedReclaimed(pool, workspace, name)) {
+      if (yield* releasedReclaimed(pool, workspace, name, holding)) {
         yield* stopped(pool, name);
         return yield* timed(detachDuration, pool, agents.detach(pod.spec?.nodeName ?? "", pool.namespace, name, containerIdsOf(pod)));
       }
       // A frozen one thawed first, as its bayma's stop runs in it.
       yield* thawed(pool, sessionKey(workspace), name);
-      yield* snapshots.saveStopping(pool, workspace, pod);
+      yield* snapshots.saveStopping(pool, workspace, pod, holding);
       yield* stopped(pool, name);
       yield* timed(detachDuration, pool, agents.detach(pod.spec?.nodeName ?? "", pool.namespace, name, containerIdsOf(pod)));
     });
@@ -1023,7 +1033,7 @@ export const makeSessions = Effect.fnUntraced(function*(
         started.push(key);
         // Released as the binder releases one, its Lease marked releasing first: a release of the gateway's own under way is one of none,
         // and one of the key bound anew since, to another pod, is none of this pod's.
-        yield* Effect.forkDetach(binder.release(pool, key, { before: () => drained(pool, workspace, pod) }, pod.metadata?.name ?? "").pipe(
+        yield* Effect.forkDetach(binder.release(pool, key, { before: ({ holding }) => drained(pool, workspace, pod, holding) }, pod.metadata?.name ?? "").pipe(
           Effect.tap((done) =>
             done === "released"
               ? released(pool, "deleted")

@@ -108,7 +108,7 @@ import { type KubeApiError, KubeClient } from "../kube/client.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken } from "../shared/tokens.ts";
 import { type Attributes, requestTrace, spanEvent, type TraceCarrier, withAlasioSpan } from "../telemetry/index.ts";
-import { type BindOptions, Binder, BindStepFailed, type BindTimeout, type ReleaseSteps } from "./binder.ts";
+import { type BindOptions, Binder, BindStepFailed, type BindTimeout } from "./binder.ts";
 import { type BindingLease, boundIn, counts, frozen, touchLease } from "./bindings.ts";
 import { makeEarly, MCP_PATH, type McpRequest } from "./early.ts";
 import type { Freezes } from "./freezes.ts";
@@ -258,7 +258,6 @@ export interface Placement extends BindOptions {
   readonly pool: Pool;
   /** The port its pod serves on, where its pool's pods serve on another than the front's `podPort`. */
   readonly port?: number | undefined;
-  readonly release?: ReleaseSteps<{ readonly message: string }, { readonly message: string }> | undefined;
   readonly held?: Effect.Effect<string | null> | undefined;
   readonly settled?: ((failure: string | null) => Effect.Effect<void>) | undefined;
   readonly reset?: Effect.Effect<void, { readonly message: string }> | undefined;
@@ -409,8 +408,10 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
    * from when its bind was through at the earliest, written in the background as the bind's
    * request is passed on. Its Lease was stamped as it named its pod
    * already (./bindings.ts holdLease), as a sweep may find it held before this stamp is.
+   * A Lease the stamp finds frozen, as the watch has yet to say, is bound by `thaw`, which thaws its pod: before a request is
+   * passed on, or after, for the one its bind passed on, which waits in the pod paused; else nothing would until the next.
    */
-  const active = (key: string, pool: Pool, binding: string, { bound = false, stamping = false }: { readonly bound?: boolean; readonly stamping?: boolean } = {}): Effect.Effect<void> =>
+  const active = (key: string, pool: Pool, binding: string, thaw: Effect.Effect<unknown, { readonly message: string }>, { bound = false, stamping = false }: { readonly bound?: boolean; readonly stamping?: boolean } = {}): Effect.Effect<void> =>
     Effect.gen(function*() {
       const now = yield* Clock.currentTimeMillis;
       const last = stamped.get(slot(pool, key));
@@ -418,7 +419,18 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       stamped.set(slot(pool, key), { binding, at: now });
       // Stamped by its bind itself, in the background, as it marks its Lease running (../binder/binder.ts runningAgain).
       if (stamping) return;
-      const touch = Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`)));
+      const touch = Effect.provideService(touchLease(pool, key, now), KubeClient, kube).pipe(
+        Effect.catch((error) => Effect.logDebug(`stamping ${key}'s binding active failed: ${error.message}`).pipe(Effect.as(null))),
+        Effect.flatMap((lease) =>
+          lease !== null && lease.metadata?.uid === binding && frozen(lease)
+            ? Effect.logInfo(`${key} was frozen as a request of it came, which its watch had yet to say: it is bound again, which thaws it`).pipe(
+              Effect.andThen(thaw),
+              Effect.catch((error) => Effect.logWarning(`${key}, frozen as a request of it came, could not be bound again: ${error.message}`)),
+              Effect.asVoid,
+            )
+            : Effect.void
+        ),
+      );
       // A bind's stamp written in the background, as a frozen pod's mark is, its request passed on meanwhile; a request's, as it goes.
       if (bound) {
         const at = slot(pool, key);
@@ -464,7 +476,7 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
         const route = { address: bound.address, port: port ?? podPort, token: bindingToken(bindingKey, { key, binding: bound.binding, namespace: pool.namespace }), pool, binding: bound.binding, pod: bound.pod };
         routes.set(slot(pool, key), route);
         // Bound now, as a bind of it is through: idle from now at the earliest, and running, as a bind serves no binding frozen.
-        if (!unbound) yield* Effect.andThen(active(key, pool, bound.binding, { bound: true, stamping: bound.marking === true }), freezes?.ran(pool, key) ?? Effect.void);
+        if (!unbound) yield* Effect.andThen(active(key, pool, bound.binding, binder.bind(pool, key, placed), { bound: true, stamping: bound.marking === true }), freezes?.ran(pool, key) ?? Effect.void);
         // As one it knew of, where it was served as the watches said, nothing read: its request is read whole first where it may
         // be, to pass again, as one to a pod being deleted or a binding being released they had yet to say never reaches it.
         return { route, known: bound.watched === true };
@@ -742,7 +754,10 @@ export const serveBinder = Effect.fnUntraced(function*({ port, host = "0.0.0.0",
       const passed = (to: Routed) =>
         Effect.gen(function*() {
           // One that binds nothing only reads what the binding has, as whether it is idle, and so keeps it no longer.
-          if (!unbound) yield* Effect.andThen(active(key, to.pool, to.binding), relayed(to.binding));
+          if (!unbound) {
+            const thaw = Effect.flatMap(poolOf(key, options), ({ pool, ...placed }) => binder.bind(pool, key, placed));
+            yield* Effect.andThen(active(key, to.pool, to.binding, thaw), relayed(to.binding));
+          }
           yield* spanEvent("alasio.front.forwarded", { "alasio.binder.binding": to.binding, "k8s.namespace.name": to.pool.namespace });
           // A call holds its binding against its caller's release while it is under way; a GET does not, as the
           // stream an MCP client listens on for what its server sends of its own, open for as long as the client is,

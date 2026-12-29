@@ -5,3 +5,4 @@ node_modules
 sandbox/session-host/gvisor/
 sandbox/session-host/juicefs
 cli/dist/
+models/.lake/

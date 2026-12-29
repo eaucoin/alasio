@@ -730,6 +730,7 @@ test("a checkpoint saves the sandbox with its release's runsc, uploads its image
         podTemplate: POD_TEMPLATE,
         layers: [{ digest: image.digest, files }],
         bytes: files.reduce((sum, { bytes }) => sum + bytes, 0),
+        pod: POD,
         durability: "store",
       });
       const prefix = `main/fs-abc/layers/${image.digest}`;
@@ -2329,7 +2330,7 @@ test("a snapshot whose first upload began the collection's grace ago, less the c
     }).pipe(Effect.provide(TestClock.layer()))
   ));
 
-test("a checkpoint of a container no sandbox runs, as one whose release is asked again once the checkpoint before it ended its sandbox, keeps the workspace's snapshot, restorable, and says so", () =>
+test("a checkpoint of a container no sandbox runs is the snapshot a release took of its pod before, which ended its sandbox, as its asker may have ended before it heard of it; where that was another pod's, it fails, the snapshot kept, restorable, and says so", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
       const here = yield* node("node-1");
@@ -2337,8 +2338,9 @@ test("a checkpoint of a container no sandbox runs, as one whose release is asked
       const kept = keysOf(s3, "main/fs-abc/");
       // Its container gone with its sandbox, which runsc finds no state of.
       const gone = "d".repeat(64);
+      assert.deepEqual(yield* here.agent.checkpoint(request("fs-abc", gone)), taken);
       assert.match(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", gone)))),
+        failure(yield* Effect.exit(here.agent.checkpoint({ ...request("fs-abc", gone), pod: "fs-abc124" }))),
         /^checkpointing main\/fs-abc failed: .*container does not exist.*; its snapshot is kept, as no sandbox of the container was reached$/u,
       );
       assert.deepEqual(keysOf(s3, "main/fs-abc/"), kept);
@@ -4210,9 +4212,9 @@ test("the time a workspace's release saves have been deferred is counted anew on
       // Resumed again, as a sandbox restored anew is.
       yield* there.agent.resume(resumeRequest(manifest.snapshot));
       assert.match(failure(yield* released()), /is deferred/u);
-      // Its container found nowhere.
+      // Its container found nowhere: its pod's snapshot before is this save's.
       gone = true;
-      assert.match(failure(yield* released()), /no sandbox of the container was reached/u);
+      assert.ok(Exit.isSuccess(yield* released()));
       gone = false;
       assert.match(failure(yield* released()), /is deferred/u);
       assert.deepEqual(waits, [1, 1, 1]);
@@ -7246,7 +7248,7 @@ test("a checkpoint is taken under the release that runs the container, whatever 
       here.releases.runs(OTHER_CONTAINER, RELEASE, SESSIONS, "fs-other");
       assert.match(failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", OTHER_CONTAINER)))), /is not of the pod alasio-sessions\/fs-abc123, but of alasio-sessions\/fs-other/u);
       assert.match(failure(yield* Effect.exit(here.agent.resume(resumeRequest(RELEASED)))), /is not of the pod alasio-sessions\/fs-abc123/u);
-      assert.match(failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", "c".repeat(64))))), /container does not exist/u);
+      assert.match(failure(yield* Effect.exit(here.agent.checkpoint({ ...request("fs-abc", "c".repeat(64)), pod: "fs-abc124" }))), /container does not exist/u);
     })
   ));
 
