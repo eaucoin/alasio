@@ -119,6 +119,8 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // No workspace of theirs has a snapshot to restore, nor a record of a release, unless a test gives it one.
       current: () => Effect.succeed(null),
       released: () => Effect.succeed(null),
+      // No save of theirs runs, unless a test says otherwise.
+      saved: () => Effect.void,
       // What is attached on its node is reachable, unless a test says otherwise.
       attachments: () => Effect.succeed([]),
       // What of a workspace's snapshots is forgotten, in the bucket and in a node's cache.
@@ -1457,6 +1459,48 @@ test("a bound pod a release saved, whose bayma ended with the save, its pod's en
   assert.ok(!recorded.asked.some((asked) => asked.startsWith("record")), recorded.asked.join(", "));
 });
 
+test("a pod whose bayma ended with a save another gateway asked, whose image uploads still, is released into that snapshot once it is committed; one whose save failed, ending it, into the one taken live before", async () => {
+  const env = await environment(1, { gvisor: true });
+  const recorded = agents();
+  const records = new Map<string, Released | null>();
+  // Of a gateway that ended meanwhile: its save commits only as the wait for it ends.
+  let committed: Manifest | null = null;
+  const waited: (string | null)[] = [];
+  const { binder, sessions } = await sessionsOf(options(env, 7290), {
+    ...recording(recorded, records),
+    current: () => Effect.sync(() => committed),
+    saved: (node) =>
+      Effect.sleep("300 millis").pipe(Effect.andThen(Effect.sync(() => {
+        waited.push(node);
+        committed = { snapshot: "s-late", release: "r1", pod: bound.pod } as unknown as Manifest;
+      }))),
+  });
+  const key = sessionKey("fs-uploading");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  await run(withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 0 } } }] } })));
+  await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
+  await eventually("its release recorded", () => (records.get(`${env.namespace}/fs-uploading`) ? true : undefined), { seen: () => recorded.asked });
+  assert.deepEqual([records.get(`${env.namespace}/fs-uploading`)?.snapshot, waited], ["s-late", ["node-a"]]);
+
+  const other = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  try {
+    const failing = agents("fails, ending it");
+    const live = { snapshot: "s-live", release: "r1", live: { stateDir: "/attach/ws/home/.bayma", generation: 1, running: [] } } as unknown as Manifest;
+    const later = await sessionsOf({ ...options(other, stand.port), releaseAfterMs: 0 }, { ...failing.agents, current: () => Effect.succeed(live) });
+    const place = await Effect.runPromise(later.sessions.place(key, { environment: other.name, mode: "none" }));
+    await Effect.runPromise(later.binder.bind(place.pool, key, place));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    assert.deepEqual(await Effect.runPromise(later.sessions.sweep), [key]);
+    await letGo(other.none, key);
+    assert.ok(failing.asked.includes(`record ${other.namespace}/fs-uploading released into s-live`), failing.asked.join(", "));
+    assert.ok(!failing.asked.some((asked) => asked.startsWith("forget")), failing.asked.join(", "));
+  } finally {
+    stand.close();
+  }
+});
+
 test("a record of a workspace's release that cannot be read is written over by a save alone: its pod's end recorded where it saved, not where it saved nothing, and its binding let go as lost, or its pod released as broken, leaving it as it is", async () => {
   // Unreadable once each workspace is bound, as a bind reads it first.
   const unread = { now: false };
@@ -1635,7 +1679,7 @@ function workspaceAgents(): {
       forget: (ref) => Effect.sync(() => (calls.push(`forget ${name(ref)}`), void snapshots.delete(name(ref)))),
       discard: (node, ref, keep) => Effect.sync(() => (calls.push(`discard ${node} ${name(ref)} keeping ${keep.join(",") || "none"}`), cached.set(name(ref), (cached.get(name(ref)) ?? []).filter((digest) => keep.includes(digest))), true)),
       workspaces: (environment) => Effect.sync(() => [...snapshots.keys()].filter((each) => each.startsWith(`${environment}/`)).map((each) => ofName(each).workspace)),
-      collect: (ref) => Effect.sync(() => (calls.push(`collect ${name(ref)}`), [`${snapshots.get(name(ref))?.snapshot}-image`])),
+      collect: (ref, keep) => Effect.sync(() => (calls.push(`collect ${name(ref)}${keep.length === 0 ? "" : ` keeping ${keep.join(",")}`}`), [`${snapshots.get(name(ref))?.snapshot}-image`])),
       holdings: (node) => Effect.sync(() => ({ node, releases: [], cached: [...cached].map(([each, images]) => ({ ...ofName(each), images, bytes: 1, usedAt: "2026-10-17T12:00:00Z" })) })),
       createWorkspace: (ref, quotaBytes) => Effect.sync(() => (calls.push(`create ${name(ref)} ${quotaBytes}`), void files.set(name(ref), files.get(name(ref)) ?? new Map()))),
       removeWorkspace: (ref) => Effect.sync(() => (calls.push(`remove ${name(ref)}`), void files.delete(name(ref)))),

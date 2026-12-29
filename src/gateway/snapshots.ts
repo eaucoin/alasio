@@ -9,7 +9,8 @@
  * A save comes to an outcome, each counted (alasio.sandbox.releases):
  * snapshotted, into the snapshot it took; kept, as its pod runs no bayma under gVisor, which
  * the gateway then releases unsaved, its pod deleted, as a pool's pods are for it to reuse;
- * lost, its sandbox ended by a save that failed, its REPLs with it; unsaveable, as the agent
+ * lost, its sandbox ended by a save that failed, released into the snapshot taken of it live that
+ * holds it still, if any, its REPLs gone with it otherwise; unsaveable, as the agent
  * says no save of it will be taken, whose bayma is told to go on with the stop it would hold
  * for one (its node agent's POST /stop), so its pod ends at once; or failed, its sandbox
  * running on, which keeps the binding. The record names the pod a release's save took its
@@ -643,7 +644,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
   /**
    * Records the workspace, whose pod `pod` ended unsaved, as its pod went while it was bound or its
    * bayma ended, released into the snapshot taken of it live, if any, `memoryLimit` kept with it
-   * where it ran out of it: unless a release's save took a snapshot of that pod already, as one whose
+   * where it ran out of it, once no save of it runs still (NodeAgents saved): unless a release's save took a snapshot of that pod already, as one whose
    * pod's end or detach failed after its save, which it stays released into (savedAlready). Where the
    * record cannot be read, it is left as it is, said so, rather than written over: the record an
    * older release left, which names no snapshot of this pod; the workspace's snapshots are forgotten,
@@ -657,10 +658,21 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         return yield* forget(pool, workspace, "what it was released into could not be read as its pod ended unsaved");
       }
       if (already.success) return;
-      // Of a release whose gateway ended before it heard of its save, or recorded it, the snapshot it took all the same.
-      const into = (yield* committedOf(pool, workspace, pod)) ?? (yield* liveSnapshotOf(pool, workspace));
+      // A save of it whose gateway ended may run still, its sandbox ended by it, its image uploading: waited for.
+      const node = yield* podOf(pool, pod).pipe(Effect.map((found) => found?.spec?.nodeName ?? null), Effect.orElseSucceed(() => null));
+      if (snapshotted(pool)) {
+        yield* agents.saved(node, ref(pool, workspace)).pipe(
+          Effect.catch((error) => Effect.logWarning(`could not tell whether a save of ${named(pool, workspace)}'s pod ${pod} runs still, so it is released into what is saved of it now: ${error.message}`)),
+          sandboxSpan("alasio.sandbox.release.saved", pool, workspace),
+        );
+      }
+      const into = yield* savedOf(pool, workspace, pod);
       yield* recordRelease(pool, workspace, into === null || memoryLimit === null ? into : { ...into, memoryLimit }, holding);
     }).pipe(withLogScope("snapshots"));
+
+  /** What of the workspace, whose pod `pod` ended, its next bind restores: the snapshot a release's save took of that pod, though its gateway ended before it heard of it; else the one taken of it live that holds it still, if any. */
+  const savedOf = (pool: Pool, workspace: string, pod: string): Effect.Effect<SavedSnapshot | null> =>
+    Effect.flatMap(committedOf(pool, workspace, pod), (saved) => (saved ? Effect.succeed(saved) : liveSnapshotOf(pool, workspace)));
 
   const save = (pool: Pool, workspace: string, name: string, holding: Holding): Effect.Effect<Saved, KubeApiError> =>
     Effect.gen(function*() {
@@ -683,12 +695,12 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
         yield* Effect.logInfo(`${pool.namespace}/${workspace}'s release was aborted, as a bind of it asked: ${taken.why}; it runs on, still bound`);
         return "keep" as const;
       }
-      if (taken.outcome === "lost") yield* Effect.logWarning(`could not snapshot ${pool.namespace}/${workspace}: ${taken.why}; its sandbox ended, so it is released, to come back from bayma's checkpoints`);
+      if (taken.outcome === "lost") yield* Effect.logWarning(`could not snapshot ${pool.namespace}/${workspace}: ${taken.why}; its sandbox ended, so it is released into what was saved of it before that holds it still, if anything`);
       if (taken.outcome === "unsaveable") {
         yield* Effect.logWarning(`${pool.namespace}/${workspace} can be saved no more: ${taken.why}; it is released, to come back from bayma's checkpoints, as bayma tells its next exec`);
       }
       if (taken.outcome === "unsaveable" || taken.outcome === "kept") yield* goOnWithStop(pool, workspace, name);
-      const saved = taken.outcome === "snapshotted" ? taken.saved : null;
+      const saved = taken.outcome === "snapshotted" ? taken.saved : taken.outcome === "lost" ? yield* savedOf(pool, workspace, name) : null;
       // Another gateway's meanwhile, as this one was cut off from the API server for as long: what is written of it is that one's.
       if (!(yield* holding)) {
         yield* Effect.logWarning(`${named(pool, workspace)}'s release was taken on by another gateway as this one saved it: it records nothing of it`);
@@ -696,13 +708,13 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       }
       // Its record, for its next bind: its sandbox has ended, so it is released all the same where none can be written, its
       // snapshots forgotten (recordRelease), its next bind coming back from bayma's checkpoints.
-      yield* recordRelease(pool, workspace, saved && { ...saved, pod: name }).pipe(
+      yield* recordRelease(pool, workspace, saved && (taken.outcome === "snapshotted" ? { ...saved, pod: name } : saved)).pipe(
         Effect.catch((error) => Effect.logWarning(`${pool.namespace}/${workspace}'s release into ${saved?.snapshot ?? "no snapshot"} could not be recorded, so its next bind comes back from bayma's checkpoints: ${error.message}`)),
         sandboxSpan("alasio.sandbox.release.record", pool, workspace),
       );
-      // Released into none, as its sandbox ended unsaved or can be saved no more: what of it was saved before, as its last live
-      // snapshot or a commit whose answer was lost, its next bind restores nothing of, and is forgotten now.
-      if (taken.outcome === "lost" || taken.outcome === "unsaveable") yield* forget(pool, workspace, `its release saved none (${taken.outcome})`);
+      // Released into none, as its sandbox ended unsaved, or can be saved no more, as neither could what was saved of it before:
+      // its next bind restores nothing of what is left of that, which is forgotten now.
+      if (saved === null && (taken.outcome === "lost" || taken.outcome === "unsaveable")) yield* forget(pool, workspace, `its release saved none (${taken.outcome})`);
       return { saved };
     }).pipe(sandboxSpan("alasio.sandbox.release", pool, workspace, { "k8s.pod.name": name }), withLogScope("snapshots"));
 
@@ -1350,7 +1362,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
       if (unread) yield* Effect.logWarning(`could not read what ${named(pool, workspace)} was released into, so it is recorded only where saved now: ${already.failure.message}`);
       const recordUnsaved = unread
         ? forget(pool, workspace, "what it was released into could not be read, and its end saved none")
-        : Effect.flatMap(committedOf(pool, workspace, name), (saved) => (saved ? record(saved) : Effect.flatMap(liveSnapshotOf(pool, workspace), record)));
+        : Effect.flatMap(savedOf(pool, workspace, name), record);
       if (!holdsStop(pod.spec?.containers.find((container) => container.name === BAYMA_CONTAINER))) {
         yield* Effect.logWarning(`${named(pool, workspace)} is not snapshotted as its pod ends: its bayma holds no stop for it`);
         yield* counted("unheld");
@@ -1589,10 +1601,18 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
   const collect: Effect.Effect<void> = !snapshots ? Effect.void : Effect.gen(function*() {
     const there = new Set(yield* agents.listWorkspaces(mainNamespace));
     const kept = new Map<string, readonly string[]>();
+    const unread = new Set<string>();
     for (const workspace of yield* agents.workspaces(mainNamespace)) {
       const of = { environment: mainNamespace, workspace };
       if (there.has(workspace)) {
-        kept.set(workspace, yield* agents.collect(of));
+        // What its record names kept, whatever the bucket says is current. One that cannot be read leaves all of its snapshots be.
+        const released = yield* agents.released(of).pipe(Effect.result);
+        if (released._tag === "Failure") {
+          yield* Effect.logWarning(`did not collect the snapshots of ${mainNamespace}/${workspace}, as what it was released into could not be read: ${released.failure.message}`);
+          unread.add(workspace);
+          continue;
+        }
+        kept.set(workspace, yield* agents.collect(of, released.success?.manifest.layers.map(({ digest }) => digest) ?? []));
         continue;
       }
       yield* agents.forget(of);
@@ -1600,6 +1620,7 @@ export const makeGatewaySnapshots = Effect.fnUntraced(function*({ agents, snapsh
     }
     for (const node of yield* agents.nodes) {
       for (const held of (yield* agents.holdings(node)).cached.filter((cached) => cached.environment === mainNamespace)) {
+        if (unread.has(held.workspace)) continue;
         const keep = kept.get(held.workspace) ?? [];
         if (held.images.some((digest) => !keep.includes(digest))) yield* agents.discard(node, { environment: mainNamespace, workspace: held.workspace }, keep);
       }

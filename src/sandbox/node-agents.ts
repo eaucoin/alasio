@@ -126,6 +126,9 @@ const OutcomeOf = <A, I>(value: Schema.Codec<A, I>) =>
     Schema.Struct({ state: Schema.Literal("failed"), status: Schema.Number, error: Schema.String }),
   ]);
 
+/** How a checkpoint stands, whatever it came to. */
+const Standing = Schema.Struct({ state: Schema.Literals(["running", "done", "failed"]) });
+
 /** The node agents; see makeNodeAgents. */
 export interface NodeAgents {
   /** The nodes with a ready agent on them. */
@@ -139,6 +142,12 @@ export interface NodeAgents {
   readonly releaseNodes: Effect.Effect<{ readonly nodes: readonly string[]; readonly others: readonly string[]; readonly unready: readonly string[]; readonly unseen: number }, KubeApiError>;
   /** Snapshots the sandbox of the container `request` names, on `node`, and commits it: its manifest. The sandbox ends. */
   readonly checkpoint: (node: string, request: CheckpointRequest) => Effect.Effect<Manifest, NodeAgentError | KubeApiError>;
+  /**
+   * Waits until no checkpoint of the workspace runs on `node`, or, of a null one, on any node with a ready agent: one runs
+   * on whatever becomes of the gateway that asked it. An agent not ready is waited for as long as AGENT_BACK says, as one
+   * that starts again lets its checkpoints end first.
+   */
+  readonly saved: (node: string | null, workspace: WorkspaceRef) => Effect.Effect<void, NodeAgentError | KubeApiError>;
   /**
    * The workspace's snapshot of `manifest`, its current one as alasio read it, prepared on
    * `node` for a restore there, its checkpoint gofer as `gofer` says, where it says; the
@@ -159,8 +168,8 @@ export interface NodeAgents {
    * taken live whose exec has ended. Its images go on as the layers of its next.
    */
   readonly spend: (node: string, workspace: WorkspaceRef, snapshot: string) => Effect.Effect<void, NodeAgentError | KubeApiError>;
-  /** Collects what of the workspace's in the bucket no snapshot needs any more: the digests of the images kept. */
-  readonly collect: (workspace: WorkspaceRef) => Effect.Effect<readonly string[], NodeAgentError | KubeApiError>;
+  /** Collects what of the workspace's in the bucket no snapshot needs any more, but the images `keep`: the digests of the images kept. */
+  readonly collect: (workspace: WorkspaceRef, keep: readonly string[]) => Effect.Effect<readonly string[], NodeAgentError | KubeApiError>;
   /**
    * Resumes the sandbox `request` names, restored paused in its pod on `node`, asked as the
    * pod is made: once the pod runs, and its network policies are in force there, from images
@@ -302,6 +311,10 @@ const LONG_CALL = `${OPERATION_LIMIT_SECONDS} seconds` satisfies Duration.Input;
  * is, not at its next ask.
  */
 const OPERATION_POLLS = Schedule.spaced("25 millis");
+/** How often an agent is asked whether a checkpoint this gateway did not ask runs still (NodeAgents saved). */
+const SAVED_POLLS = Schedule.spaced("500 millis");
+/** How long a node's agent that is not ready is waited for, as it starts again (NodeAgents saved). */
+const AGENT_BACK = { times: 60, schedule: Schedule.spaced("1 second") };
 /**
  * How long the agents' addresses, as their pods were listed, and their DaemonSet's count of nodes, are taken as they are: a
  * restore's calls of its node's agent, a dozen within a second or two, list them once or
@@ -469,6 +482,26 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
       return yield* new NodeAgentError({ node, call: what, reason: ended.error, status: ended.status });
     });
 
+  const saved = (node: string | null, workspace: WorkspaceRef): Effect.Effect<void, NodeAgentError | KubeApiError> =>
+    Effect.gen(function*() {
+      const what = `say how the checkpoint of ${workspace.environment}/${workspace.workspace} stands`;
+      const path = `/checkpoints/${encodeURIComponent(workspace.environment)}/${encodeURIComponent(workspace.workspace)}`;
+      const running = (on: string) =>
+        send(on, what, { method: "GET", path, timeout: SHORT_CALL, absent: true }).pipe(
+          Effect.flatMap(({ status, text }) => (status === 404 ? Effect.succeed(false) : Schema.decodeUnknownEffect(Schema.fromJsonString(Standing))(text).pipe(
+            Effect.map(({ state }) => state === "running"),
+            Effect.mapError((error) => new NodeAgentError({ node: on, call: what, reason: `its answer is not one: ${error.message}` })),
+          ))),
+          Effect.retry({ while: (error) => error._tag === "NodeAgentError" && error.unsent === true, ...AGENT_BACK }),
+        );
+      const nodes = node === null ? [...(yield* addresses).keys()] : [node];
+      yield* Effect.forEach(nodes, (on) =>
+        running(on).pipe(
+          Effect.repeat({ schedule: SAVED_POLLS, while: (runs) => runs }),
+          Effect.timeoutOrElse({ duration: LONG_CALL, orElse: () => Effect.fail(new NodeAgentError({ node: on, call: what, reason: `it had not ended within ${LONG_CALL}` })) }),
+        ), { concurrency: "unbounded", discard: true });
+    });
+
   const holdingsCall = "say what it holds";
 
   /** What the agent of `node` said it holds in `answered`, an answer of `GET /holdings`, and its tag. */
@@ -602,6 +635,7 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
       }),
     writeFile: (workspace, path, bytes) =>
       Effect.flatMap(anyNode, (node) => send(node, `write ${path} of ${workspace.environment}/${workspace.workspace}`, { method: "PUT", path: filePath(workspace, path), bytes, timeout: SHORT_CALL })).pipe(Effect.asVoid),
+    saved,
     checkpoint: (node, request) => operate(node, `snapshot ${request.environment}/${request.workspace}`, "/checkpoints", request, Manifest),
     prepare: (node, workspace, manifest, gofer) => {
       const what = `prepare ${workspace.environment}/${workspace.workspace}'s snapshot ${manifest.snapshot}`;
@@ -641,9 +675,9 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
         path: `${snapshotPath(workspace)}/current?snapshot=${encodeURIComponent(snapshot)}`,
         timeout: SHORT_CALL,
       }).pipe(Effect.asVoid),
-    collect: (workspace) =>
+    collect: (workspace, keep) =>
       Effect.flatMap(anyNode, (node) =>
-        ask(node, `collect ${workspace.environment}/${workspace.workspace}'s snapshots`, { method: "POST", path: "/collect", body: workspace, timeout: LONG_CALL }, Collected)).pipe(
+        ask(node, `collect ${workspace.environment}/${workspace.workspace}'s snapshots`, { method: "POST", path: "/collect", body: { ...workspace, keep }, timeout: LONG_CALL }, Collected)).pipe(
           Effect.map(({ kept }) => kept),
         ),
     resume: (node, request, bytes) =>

@@ -75,6 +75,8 @@ jobs:
         working-directory: models
       - run: lake exe loading
         working-directory: models
+      - run: lake exe store
+        working-directory: models
 
   # What alasio's swap and its pods off swap ask of systemd, on a systemd that knows
   # MemoryZSwapWriteback= (256 on), as the runners' 255 does not: Debian 13's, booted in a
