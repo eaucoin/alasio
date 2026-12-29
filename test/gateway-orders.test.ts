@@ -11,6 +11,7 @@ import { Binder } from "../src/binder/binder.ts";
 import { reconcile, touchLease } from "../src/binder/bindings.ts";
 import { makeFreezes } from "../src/binder/freezes.ts";
 import { freeLabels, type Pool } from "../src/binder/names.ts";
+import { makePromotes } from "../src/gateway/promotes.ts";
 import { makeSessions, type SessionsOptions } from "../src/gateway/sessions.ts";
 import { KubeApiError, KubeClient } from "../src/kube/client.ts";
 import { RESTORE_ANNOTATION, SESSION_TEMPLATE_ANNOTATION } from "../src/kube/sandbox-shape.ts";
@@ -19,7 +20,7 @@ import type { Released } from "../src/node-agent/workspaces.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
 import { NodeAgentError, type NodeAgents } from "../src/sandbox/node-agents.ts";
 
-// The gateways' own binds and releases of one session, two gateways at once, in orders drawn from seeds (./support/orders.ts):
+// The gateways' own binds, promotes and releases of one session, two gateways at once, in orders drawn from seeds (./support/orders.ts):
 // what models/Ownership.lean searches of a model of them, tried of the code itself. A gateway ends, or is cut off from the API
 // server for longer than its Lease holds, wherever the order has it. The API server, the node's agent and kubelet stand in for
 // themselves, each doing in one step what it does in one, and what an agent began it ends, whoever asked. The session's state
@@ -77,7 +78,7 @@ class World {
 
   constructor(orders: Orders) {
     this.orders = orders;
-    this.objects.set("Node//node-a", { apiVersion: "v1", kind: "Node", metadata: { name: NODE }, status: { conditions: [{ type: "Ready", status: "True" }] } } as KubernetesObject);
+    this.objects.set("Node//node-a", { apiVersion: "v1", kind: "Node", metadata: { name: NODE }, status: { conditions: [{ type: "Ready", status: "True" }], allocatable: { memory: "64Gi" } } } as KubernetesObject);
     for (const name of ["free-0", "free-1", "free-2", "free-3", "free-4", "free-5"]) {
       const pod = this.put({ apiVersion: "v1", kind: "Pod", metadata: { name, namespace: POOL.namespace, labels: { ...TEMPLATE.metadata?.labels }, annotations: { ...TEMPLATE.metadata?.annotations } }, spec: { ...TEMPLATE.spec, nodeName: NODE } } as V1Pod);
       this.starts(pod);
@@ -333,7 +334,7 @@ class World {
 }
 
 /** A gateway, its process `of`: its binds and releases of the session, each as the front asks them. */
-const gateway = (world: World, orders: Orders, of: number, freezing: boolean) => {
+const gateway = (world: World, orders: Orders, of: number, freezing: boolean, promoteHoldMs: number) => {
   const freezes = makeFreezes();
   const context = Context.make(Clock.Clock, orders.clock(of));
   const options: SessionsOptions = {
@@ -356,8 +357,12 @@ const gateway = (world: World, orders: Orders, of: number, freezing: boolean) =>
   const kube = Layer.succeed(KubeClient, world.kube(of));
   const made = run(Effect.gen(function*() {
     const binder = yield* Binder;
-    const sessions = yield* makeSessions(options, world.agents(of), binder).pipe(Scope.provide(yield* Scope.make()));
-    return { binder, sessions };
+    const scope = yield* Scope.make();
+    const sessions = yield* makeSessions(options, world.agents(of), binder).pipe(Scope.provide(scope));
+    const promotes = yield* makePromotes({ environments: options.environments, sessions, binder, agents: world.agents(of), token: "intake", requestBytes: () => 2 ** 29, holdMs: promoteHoldMs }).pipe(Scope.provide(scope));
+    // As alasio tells it which session the chat's last turn ran in.
+    yield* promotes.operate({ key: KEY, options: { environment: "main", mode: "none" } } as never, { method: "PUT", path: `/hints/main/${CHAT}`, body: new Uint8Array() } as never);
+    return { binder, sessions, promotes };
   }).pipe(Effect.provide(Layer.provideMerge(Binder.layer({ waitMs: 120_000 }), kube))));
   const placed = Effect.gen(function*() {
     const { binder, sessions } = yield* Effect.flatten(Effect.promise(() => made));
@@ -391,13 +396,19 @@ const gateway = (world: World, orders: Orders, of: number, freezing: boolean) =>
         }
         return yield* exec(pod).pipe(Effect.ensuring(freezes.left(pool, KEY)));
       })),
+    /** Restores the session ahead of its turn, as its chat's message comes, and lets it go again where no turn claims it. */
+    promotes: () => run(Effect.gen(function*() {
+      const { promotes } = yield* Effect.flatten(Effect.promise(() => made));
+      orders.said.push(`${of}'s promote came out ${yield* promotes.promoted("main", CHAT)}`);
+    })),
     release: () => run(Effect.flatMap(placed, ({ binder, pool, release }) => binder.release(pool, KEY, release))),
   };
 };
+const CHAT = "1";
 const ENVIRONMENT = { name: "main", namespace: POOL.namespace, parent: null };
 
 /** What a bind and a release do that leaves something for another to finish, where they go no further. */
-const STEPS = [/creates Lease/, /replaces Lease .*releasing/, /checkpoint/, /commits/, /record s-/, /released/, /creates Pod/, /kubelet starts/, /agent: resume/, /SnapshotUnspent/, /record none/, /agent: freeze/, /agent: thaw/, /EVICTED/] as const;
+const STEPS = [/creates Lease/, /replaces Lease .*releasing/, /checkpoint/, /commits/, /record s-/, /released/, /creates Pod/, /kubelet starts/, /agent: resume/, /SnapshotUnspent/, /record none/, /agent: freeze/, /agent: thaw/, /EVICTED/, /s promote came out/] as const;
 
 /** What went wrong in the order `seed` draws, and what was done in it. */
 async function tried(seed: number): Promise<{ readonly wrong: string | null; readonly said: readonly string[] }> {
@@ -407,7 +418,9 @@ async function tried(seed: number): Promise<{ readonly wrong: string | null; rea
   mock.method(globalThis, "fetch", () => Effect.runPromise(orders.call<Response, never>(-1, "asks bayma how it stands", (answer) => answer(Effect.succeed(Response.json({ execsRunning: 0, execsQueued: 0, idleSinceMs: world.askedAt, generation: world.latest }))))));
   let wrong: string | null = null;
   const freezing = orders.random() < 0.5;
-  const gateways = [0, 1].map((of) => ({ of, alive: true, ...gateway(world, orders, of, freezing) }));
+  const promoting = orders.random() < 0.5;
+  const promoteHoldMs = orders.one([2_000, 20_000]);
+  const gateways = [0, 1].map((of) => ({ of, alive: true, ...gateway(world, orders, of, freezing, promoteHoldMs) }));
   type Gateway = (typeof gateways)[number];
   /** An exec of the session's person, passed to `pod`: whether it was answered. One passed to a pod frozen waits until it is thawed. */
   const exec = (pod: string): Effect.Effect<boolean> =>
@@ -444,7 +457,7 @@ async function tried(seed: number): Promise<{ readonly wrong: string | null; rea
     left -= 1;
     const alive = gateways.filter((each) => each.alive);
     const by = orders.one(alive);
-    void (orders.random() < 0.5 ? asks(by) : by.release());
+    void (promoting && orders.random() < 0.4 ? by.promotes() : orders.random() < 0.5 ? asks(by) : by.release());
     orders.after(orders.one([0, 300, 2_000, 30_000, 65_000]), "", next);
   };
   orders.later("", next);
@@ -494,7 +507,7 @@ async function tried(seed: number): Promise<{ readonly wrong: string | null; rea
 
 const only = process.env["ALASIO_ORDER"];
 
-test("a session is had again as its person left it, in whatever order two gateways bind and release it, one ending or cut off anywhere", { timeout: 1_200_000 }, async () => {
+test("a session is had again as its person left it, in whatever order two gateways bind, promote and release it, one ending or cut off anywhere", { timeout: 1_200_000 }, async () => {
   if (only !== undefined) {
     const { wrong, said } = await tried(Number(only));
     // Whole, however soon the process ends.

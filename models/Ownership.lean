@@ -13,7 +13,7 @@ What is left out: freezing and thawing, promotes, forks, and compaction.
 
 `lake exe ownership` searches the code as it is, which must be right however a gateway ends or is cut off, and the code
 without each thing that makes it so, which the search must find wrong. The code itself is run in orders drawn at
-random, with what is left out here but promotes and forks, by `test/gateway-orders.test.ts`.
+random, with what is left out here but forks, by `test/gateway-orders.test.ts`.
 -/
 namespace Ownership
 
