@@ -761,6 +761,26 @@ test("reconciling a pool deletes a bound pod no Lease names and lets go a Lease 
   assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [whole.pod]);
 });
 
+test("reconciling a pool keeps a pod bound between its look at the Leases and its look at the pods", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const layer = binderOf();
+  let bound: string | undefined;
+  /** A client that, as the pods of bindings are first listed, has another binder bind one, the Leases listed already. */
+  const between = Layer.effect(KubeClient)(Effect.map(KubeClient, (kube) => ({
+    ...kube,
+    list: (...asked: Parameters<typeof kube.list>) =>
+      Effect.gen(function*() {
+        if (asked[1] === "Pod" && bound === undefined) bound = (yield* Effect.promise(() => bindIn(layer, (each) => each.bind(of, "sessionfs:between")))).pod;
+        return yield* kube.list(...asked);
+      }),
+  }))).pipe(Layer.provide(binder()));
+  assert.deepEqual(await run(between, reconcile(of)), { pods: [], leases: [], broken: [] });
+  assert.ok(bound);
+  assert.deepEqual((await boundPods(of)).map(({ metadata }) => metadata?.name), [bound]);
+  assert.equal((await run(binder(), readLease(of, "sessionfs:between")))?.spec?.holderIdentity, bound);
+});
+
 test("a free pod a container of which started again, or ended, is never claimed, and reconciling its pool deletes it, for its Deployment to make another", async () => {
   const of = await pool();
   const [again, ended] = await freePods(of, 3);

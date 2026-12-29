@@ -379,7 +379,7 @@ export const counts = Effect.fnUntraced(function*(pool: Pool): Effect.fn.Return<
 
 /**
  * Sets `pool`'s bindings right where a binder ended between their steps: a bound pod no Lease
- * of its key names is deleted, as one claimed by a bind that then gave up; and a Lease naming
+ * of its key names, read again after it, is deleted as it was read, as one claimed by a bind that then gave up; and a Lease naming
  * a pod gone is let go, as it was read, `before` run while it holds still, as what binds may
  * record of it, and the Lease kept where it says it could not, then told of (`letGo`), as a binding whose pod went while it was bound, which
  * what binds may say lost. A pod being deleted is not gone while it is there, as its binder may
@@ -402,25 +402,29 @@ export const reconcile = Effect.fnUntraced(function*(
   const pods = there.filter(({ metadata }) => !metadata?.deletionTimestamp);
   const held = new Map(leases.map((lease) => [lease.metadata?.labels?.[BINDING_LABEL] ?? "", lease]));
   const running = new Set(there.map(({ metadata }) => metadata?.name ?? ""));
-  const orphans = pods.filter(({ metadata }) => {
-    const lease = held.get(metadata?.labels?.[BINDING_LABEL] ?? "");
-    return !lease || (lease.spec?.holderIdentity && lease.spec.holderIdentity !== metadata?.name);
+  const orphanOf = (pod: V1Pod, lease: BindingLease | null | undefined): boolean => !lease || (!!lease.spec?.holderIdentity && lease.spec.holderIdentity !== pod.metadata?.name);
+  // The Leases were listed before the pods, so a pod bound between the two is none's as listed: its Lease, made before it was its key's, is read again.
+  const orphans = yield* Effect.filter(pods.filter((pod) => orphanOf(pod, held.get(pod.metadata?.labels?.[BINDING_LABEL] ?? ""))), (pod) => {
+    const key = pod.metadata?.annotations?.[KEY_ANNOTATION];
+    return key === undefined ? Effect.succeed(true) : Effect.map(readLease(pool, key), (lease) => orphanOf(pod, lease));
   });
+  /** Deletes each of `which` as it was read: whether it did, a changed one left to the next look. */
+  const removed = (which: readonly V1Pod[]) => Effect.filter(which, ({ metadata }) =>
+    kube.remove("v1", "Pod", pool.namespace, metadata?.name ?? "", metadata?.resourceVersion).pipe(Effect.as(true), Effect.catchIf(hasStatus(409), () => Effect.succeed(false))));
   const now = yield* Clock.currentTimeMillis;
   const released = (lease: BindingLease) => lease.metadata?.annotations?.[RELEASING_ANNOTATION] !== undefined && !stale(lease, BINDING_TIMEOUT_MS, now);
   const gone = leases.filter((lease) => lease.spec?.holderIdentity && !running.has(lease.spec.holderIdentity) && !released(lease));
-  yield* Effect.forEach(orphans, ({ metadata }) => kube.remove("v1", "Pod", pool.namespace, metadata?.name ?? ""), { discard: true });
+  const orphaned = yield* removed(orphans);
   // One changed since it was read, as by its binder, is no more this one's to let go, nor to tell of.
   const letGone = yield* Effect.forEach(gone, (lease) =>
     Effect.flatMap(before(lease), (recorded) => (recorded ? releaseLease(lease).pipe(Effect.as(true), Effect.catchIf(hasStatus(409), () => Effect.succeed(false))) : Effect.succeed(false))));
   yield* Effect.forEach(gone.filter((lease, n) => letGone[n] && lease.metadata?.annotations?.[RELEASED_ANNOTATION] === undefined), letGo, { discard: true });
   const free = (yield* kube.list("v1", "Pod", pool.namespace, selector(freeLabels(pool)))) as V1Pod[];
   const broken = free.filter((pod) => !pod.metadata?.deletionTimestamp && restarted(pod) && pod.metadata?.labels?.[BINDING_LABEL] === undefined && pod.metadata?.annotations?.[KEY_ANNOTATION] === undefined);
-  const deleted = yield* Effect.forEach(broken, ({ metadata }) =>
-    kube.remove("v1", "Pod", pool.namespace, metadata?.name ?? "", metadata?.resourceVersion).pipe(Effect.as(true), Effect.catchIf(hasStatus(409), () => Effect.succeed(false))));
+  const deleted = yield* removed(broken);
   return {
-    pods: orphans.map(({ metadata }) => metadata?.name ?? ""),
+    pods: orphaned.map(({ metadata }) => metadata?.name ?? ""),
     leases: gone.filter((_, n) => letGone[n]).map(({ metadata }) => metadata?.name ?? ""),
-    broken: broken.filter((_, n) => deleted[n]).map(({ metadata }) => metadata?.name ?? ""),
+    broken: deleted.map(({ metadata }) => metadata?.name ?? ""),
   };
 });
