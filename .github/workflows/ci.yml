@@ -49,7 +49,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-  # The models of what alasio's gateways do of one session between them (models/), each searched whole: right as the code is,
+  # The models of what alasio, its gateways, its node agents and its runtime do between them (models/), each searched whole: right as the code is,
   # and wrong without each part that makes it so. Lean's release as models/lean-toolchain names it, checked by its digest.
   models:
     runs-on: ubuntu-24.04
@@ -70,6 +70,10 @@ jobs:
       - run: lake exe freezing
         working-directory: models
       - run: lake exe turns
+        working-directory: models
+      - run: lake exe saving
+        working-directory: models
+      - run: lake exe loading
         working-directory: models
 
   # What alasio's swap and its pods off swap ask of systemd, on a systemd that knows
