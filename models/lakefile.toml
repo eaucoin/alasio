@@ -1,5 +1,5 @@
 name = "models"
-defaultTargets = ["ownership", "freezing"]
+defaultTargets = ["ownership", "freezing", "turns"]
 
 [[lean_lib]]
 name = "Search"
@@ -11,3 +11,7 @@ root = "Ownership"
 [[lean_exe]]
 name = "freezing"
 root = "Freezing"
+
+[[lean_exe]]
+name = "turns"
+root = "Turns"

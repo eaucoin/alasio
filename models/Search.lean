@@ -3,14 +3,14 @@ import Std.Data.HashMap
 # Every order of a system's steps, searched
 
 A system is a state to start from, the steps each state may take, and what is wrong of a state. Its states are finite,
-and all of them are looked at, the nearest first, so the way given to a wrong one is among the shortest.
+and all of them are looked at, the nearest first, up to the first wrong one, so that the way given to it is among the shortest.
 -/
 
 structure System (σ : Type) where
   start : σ
   /-- Each step from a state, as said, and where it leads. -/
   next : σ → List (String × σ)
-  /-- What is wrong of the state, where anything is: nothing is looked at past it. -/
+  /-- What is wrong of the state, where anything is. -/
   wrong : σ → Option String
   /-- Whether what the system is for holds: from every state some way must lead to one where it does. -/
   good : σ → Bool
@@ -20,6 +20,11 @@ structure Found where
   states : Nat
   wrong : Option (String × List String)
   stuck : Option (List String)
+  /-- The way to the last state come to, where there were more than are looked at: the system is likely without end. -/
+  endless : Option (List String)
+
+/-- How many states are looked at, at most. -/
+def most : Nat := 1000000
 
 partial def System.search {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (system : System σ) : Found := Id.run do
   let mut index : Std.HashMap σ Nat := {}
@@ -36,12 +41,11 @@ partial def System.search {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (sys
       said := step :: said
       n := before
     return said
-  let mut wrong : Option (String × List String) := none
   let mut k := 0
   while k < states.size do
+    if states.size > most then return { states := states.size, wrong := none, stuck := none, endless := some (way came (states.size - 1)) }
     let s := states[k]!
-    if (system.wrong s).isNone then
-      for (step, t) in system.next s do
+    for (step, t) in system.next s do
         match index[t]? with
         | some n => back := back.modify n (·.push k)
         | none =>
@@ -50,12 +54,13 @@ partial def System.search {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (sys
           states := states.push t
           came := came.push (k, step)
           back := back.push #[k]
-          if let some why := system.wrong t then if wrong.isNone then wrong := some (why, way came n)
+          if let some why := system.wrong t then
+            return { states := states.size, wrong := some (why, way came n), stuck := none, endless := none }
     k := k + 1
   let mut good : Array Bool := Array.replicate states.size false
   let mut todo : Array Nat := #[]
   for h : n in [0:states.size] do
-    if (system.wrong states[n]).isSome || system.good states[n] then
+    if system.good states[n] then
       good := good.set! n true
       todo := todo.push n
   while !todo.isEmpty do
@@ -65,7 +70,7 @@ partial def System.search {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (sys
       if !good[b]! then
         good := good.set! b true
         todo := todo.push b
-  return { states := states.size, wrong, stuck := (good.findIdx? (!·)).map (way came) }
+  return { states := states.size, wrong := none, stuck := (good.findIdx? (!·)).map (way came), endless := none }
 
 /-- Says what the search of `system`, named `name`, found, and whether nothing was wrong. -/
 def report {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (name : String) (system : System σ) : IO Bool := do
@@ -77,7 +82,10 @@ def report {σ : Type} [BEq σ] [Hashable σ] [Inhabited σ] (name : String) (sy
   if let some steps := found.stuck then
     IO.println "  STUCK, with no way on to where it is to come:"
     for step in steps do IO.println s!"    {step}"
-  let right := found.wrong.isNone && found.stuck.isNone
+  if let some steps := found.endless then
+    IO.println "  ENDLESS, or too many to look at, the last come to by, at its end:"
+    for step in steps.drop (steps.length - 30) do IO.println s!"    {step}"
+  let right := found.wrong.isNone && found.stuck.isNone && found.endless.isNone
   if right then IO.println "  right"
   return right
 

@@ -302,7 +302,7 @@ test("alasio taking up a conversation ends a turn whose job the agent finished a
   const harness = scriptedHarness((params) => answered(params, "unused"));
   const job = await run(store.enqueuePromptJob({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "5", prompt: "finish" }));
   await run(store.claimNextPromptJob(conversationId));
-  const epoch = await run(store.claimTurn({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "5", harness: CODEX_HARNESS }));
+  const epoch = await run(store.claimTurn({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "5", harness: CODEX_HARNESS, prompt: "do it" }));
   await run(store.setTurnStatusMessage(conversationId, epoch, "status-of-the-finished"));
   // Its reply complete, as its pod wrote it before its job's completion.
   const finished = store.turnPersistence(conversationId, epoch);
@@ -870,6 +870,77 @@ test("a job's turn whose pod is lost before its prompt was sent, as alasio drive
       assert.equal(await run(store.hasOpenPromptJobs(conversationId)), false, told);
     });
   }
+});
+
+test("a prompt waiting as the turn before it is lost with its pod runs only once that turn is recovered, however late the loss is heard, and by whichever alasio: each is answered, once", { timeout: 60_000 }, async () => {
+  for (const by of ["its own alasio", "another"] as const) {
+    const { store, conversationId } = await conversation();
+    const ran: string[] = [];
+    const never = Effect.runSync(Deferred.make<void>());
+    // The first is sent to the agent, which never answers it: its pod is lost. Each after answers what it was asked.
+    const harness = scriptedHarness((params) =>
+      Effect.gen(function*() {
+        yield* params.onPromptDispatched ?? Effect.void;
+        ran.push(params.prompt);
+        if (ran.length === 1) yield* Deferred.await(never);
+        return yield* answered(params, `Answered: ${params.prompt}`);
+      })
+    );
+    const outbox = recordingOutbox();
+    await withServices({ store, harnesses: { [CODEX_HARNESS]: harness }, outbox: outbox.layer, lossHeardWithin: "3 seconds" }, async (alasio) => {
+      const enqueue = (messageId: string, prompt: string) => run(store.enqueuePromptJob({ conversationId, chatId: String(CONVERSATION_CHAT), messageId, prompt }));
+      const schedule = () => alasio.runPromise(Effect.flatMap(Turns, (turns) => turns.schedule(conversationId)));
+      const lose = async () => (await alasio.runPromise(Effect.flatMap(Pools, (pools) => pools.loseUntold(conversationId, "broken")))).tell;
+      const first = await enqueue("6", "first");
+      let tell: Awaited<ReturnType<typeof lose>>;
+      let second: Awaited<ReturnType<typeof enqueue>>;
+      if (by === "another") {
+        const scope = await alasio.runPromise(Scope.make());
+        const stopping = Context.get(await alasio.runPromise(Layer.buildWithScope(Turns.layer({ pod: "alasio-stopping" }), scope)), Turns);
+        await alasio.runPromise(stopping.schedule(conversationId));
+        await until("the first to run on its pod", () => ran.length === 1);
+        second = await enqueue("7", "second");
+        await alasio.runPromise(Scope.close(scope, Exit.void));
+        tell = await lose();
+        await reattached(alasio);
+      } else {
+        await schedule();
+        await until("the first to run on its pod", () => ran.length === 1);
+        second = await enqueue("7", "second");
+        tell = await lose();
+        await schedule();
+      }
+      await sleep(1_000);
+      assert.deepEqual(ran, ["first"], `${by}: the second ran before the first was recovered`);
+      await until("the second to be answered", async () => (await run(store.getPromptJob(second.id)))?.state === "completed");
+      await alasio.runPromise(tell);
+      await until("the conversation to be idle", async () => !(await run(store.hasOpenPromptJobs(conversationId))) && (await run(store.getActiveTurn(conversationId))) === null);
+      await sleep(500);
+      assert.deepEqual(ran, ["first", buildLostHarnessText(CODEX_HARNESS), "second"], by);
+      assert.equal((await run(store.getPromptJob(first.id)))?.state, "interrupted", by);
+      assert.deepEqual(
+        outbox.queued.texts.map(({ text }) => text).filter((text) => text.startsWith("Answered: ")),
+        [`Answered: ${buildLostHarnessText(CODEX_HARNESS)}`, "Answered: second"],
+        by,
+      );
+    });
+  }
+});
+
+test("a turn a harness started on its own once the job before it was finished, its alasio stopped, is left running as another takes the conversation up", async () => {
+  const { store, conversationId } = await conversation();
+  const job = await run(store.enqueuePromptJob({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "1", prompt: "go" }));
+  await run(store.claimNextPromptJob(conversationId));
+  await run(store.claimTurn({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "1", harness: CODEX_HARNESS, prompt: "go" }));
+  await run(store.markPromptJobUpstreamCompleted(job.id, null, null));
+  const own = await run(store.claimTurn({ conversationId, chatId: String(CONVERSATION_CHAT), messageId: "own", harness: CODEX_HARNESS }));
+  await withTurns(store, scriptedHarness((params) => answered(params, "Done.")), async (alasio) => {
+    await reattached(alasio);
+    await until("the job to be settled", async () => (await run(store.getPromptJob(job.id)))?.state === "completed");
+    await sleep(500);
+    const turn = await run(store.getActiveTurn(conversationId));
+    assert.deepEqual([Number(turn?.epoch), turn?.thread_ts, turn?.status], [own, "own", "working"]);
+  });
 });
 
 test("a recovery whose pod is lost too is given up, not run again, and the chat is told once to send the message again", async () => {
