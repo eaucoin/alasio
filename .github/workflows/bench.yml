@@ -185,6 +185,9 @@ jobs:
       - name: Run the benchmark of ${{ matrix.system }}
         if: matrix.system != 'alasio'
         run: bench/${{ matrix.system }}/run.sh host "$BENCH_PROFILE"
+        env:
+          # To read a build of the fork that its CI made (BENCH_FORK_RUN, bench/gvisor/install.sh).
+          GH_TOKEN: ${{ github.token }}
       - name: Run the benchmark
         if: matrix.system == 'alasio'
         run: bench/alasio/run.sh

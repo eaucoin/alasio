@@ -19,7 +19,7 @@ if [ "${BENCH_VARIANT:-}" = reproduce ]; then
   sudo bash "$here/reproduce/run.sh" "$BENCH_DIR/results.jsonl" "$BENCH_DIR/logs/gvisor" "${BENCH_RUNS:-5}"
   exit
 fi
-sudo --preserve-env=BENCH_VARIANT "$here/install.sh"
+sudo --preserve-env=BENCH_VARIANT,BENCH_FORK_RUN,GH_TOKEN "$here/install.sh"
 set -a
 . "$BENCH_DIR/store/store.env"
 set +a

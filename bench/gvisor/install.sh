@@ -7,7 +7,7 @@ set -euo pipefail
 
 # The release, by the job's variant (harness.ts): the fork alasio runs, upstream's it is built on, or upstream's latest.
 case "${BENCH_VARIANT:-all}" in
-  fork) gvisor=https://github.com/eaucoin/gvisor/releases/download/release-20261102.0-eaucoin.18 asset=gvisor-x86_64.tar.zstd ;;
+  fork) gvisor=https://github.com/eaucoin/gvisor/releases/download/release-20261102.0-eaucoin.20 asset=gvisor-x86_64.tar.zstd ;;
   base) gvisor=https://storage.googleapis.com/gvisor/releases/release/20261102.0/x86_64 asset=gvisor.tar.zstd ;;
   *) gvisor=https://storage.googleapis.com/gvisor/releases/release/20261223.0/x86_64 asset=gvisor.tar.zstd ;;
 esac
@@ -17,10 +17,18 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 
-curl -fsSLO "$gvisor/$asset"
-curl -fsSLO "$gvisor/$asset.sha512"
-sha512sum -c "$asset.sha512"
-tar --zstd -xf "$asset" -C /usr/local/bin
+if [ -n "${BENCH_FORK_RUN:-}" ] && [ "${BENCH_VARIANT:-all}" = fork ]; then
+  # The fork as one of its CI runs built it, before any release of it (BENCH_FORK_RUN, the run's id).
+  artifact=$(gh api "repos/eaucoin/gvisor/actions/runs/$BENCH_FORK_RUN/artifacts" --jq '.artifacts[] | select(.name | startswith("release-")) | .id')
+  gh api "repos/eaucoin/gvisor/actions/artifacts/$artifact/zip" >release.zip
+  unzip -q release.zip -d /usr/local/bin
+  chmod 0755 /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin/*
+else
+  curl -fsSLO "$gvisor/$asset"
+  curl -fsSLO "$gvisor/$asset.sha512"
+  sha512sum -c "$asset.sha512"
+  tar --zstd -xf "$asset" -C /usr/local/bin
+fi
 /usr/local/bin/runsc --version
 
 rclone="rclone-${RCLONE_VERSION}-linux-amd64"
