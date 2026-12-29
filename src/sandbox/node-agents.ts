@@ -323,6 +323,8 @@ const AGENT_BACK = { times: 60, schedule: Schedule.spaced("1 second") };
 const ADDRESSES_TTL: Duration.Input = "1 second";
 /** How long any other call may take. */
 const SHORT_CALL: Duration.Input = "30 seconds";
+/** How many nodes' agents are asked, at most, for what any of them reads (onAnyNode), each for its call's bound. */
+const READ_NODES = 3;
 /** How long a request for what a node holds, asked as of a tag, may take: as long as its agent holds it, and as long as any other call beside. */
 const HOLDINGS_CALL: Duration.Input = Duration.millis(HOLDINGS_WAIT_MS + Duration.toMillis(SHORT_CALL));
 /** How long a sandbox's sync may take: what it writes through, which the agent waits a minute for. */
@@ -548,11 +550,35 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
       Effect.asVoid,
     );
 
-  /** Any node with a ready agent: each reads, copies and forgets in the bucket as well as another. */
-  const anyNode: Effect.Effect<string, NodeAgentError | KubeApiError> = Effect.flatMap(addresses, (known) => {
-    const [first] = known.keys();
-    return first === undefined ? Effect.fail(new NodeAgentError({ node: "any node", call: "be reached", reason: "no agent is ready" })) : Effect.succeed(first);
+  /** The node whose agent last answered what onAnyNode asked, once one did. */
+  let answering: string | null = null;
+
+  /** The nodes with a ready agent, the one that last answered (answering) first; it fails where there is none. */
+  const anyNodes: Effect.Effect<readonly [string, ...string[]], NodeAgentError | KubeApiError> = Effect.flatMap(addresses, (known) => {
+    const [first, ...others] = [...known.keys()].sort((a, b) => Number(b === answering) - Number(a === answering));
+    return first === undefined ? Effect.fail(new NodeAgentError({ node: "any node", call: "be reached", reason: "no agent is ready" })) : Effect.succeed([first, ...others]);
   });
+
+  /** Any node with a ready agent: each reads, copies and forgets in the bucket as well as another. */
+  const anyNode: Effect.Effect<string, NodeAgentError | KubeApiError> = Effect.map(anyNodes, ([first]) => first);
+
+  /**
+   * What any node's agent answers `read`, which changes nothing: asked of another where one gave no answer, or failed at it,
+   * as one whose node is cut off the bucket does, of READ_NODES at most; the last's failure where each failed.
+   */
+  const onAnyNode = <A>(read: (node: string) => Effect.Effect<A, NodeAgentError | KubeApiError>): Effect.Effect<A, NodeAgentError | KubeApiError> => {
+    const from = ([node, ...others]: readonly [string, ...string[]]): Effect.Effect<A, NodeAgentError | KubeApiError> => {
+      const [next, ...rest] = others;
+      const asked = read(node).pipe(Effect.tap(() => Effect.sync(() => { answering = node; })));
+      return next === undefined ? asked : asked.pipe(
+        Effect.catchIf(
+          (error) => error._tag === "NodeAgentError" && (error.status === undefined || error.status >= 500),
+          (error) => Effect.andThen(Effect.logWarning(`${error.message}; asking ${next}'s agent`), from([next, ...rest])),
+        ),
+      );
+    };
+    return Effect.flatMap(anyNodes, ([first, ...others]) => from([first, ...others.slice(0, READ_NODES - 1)]));
+  };
 
   /** The path of a workspace's file. */
   const releasedPath = ({ environment, workspace }: WorkspaceRef) => `/workspaces/${encodeURIComponent(environment)}/${encodeURIComponent(workspace)}/released`;
@@ -605,15 +631,14 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
     sync: (node, request) =>
       send(node, `have ${request.namespace}/${request.pod}'s sandbox write its files through`, { method: "POST", path: "/sync", body: request, timeout: SYNC_CALL }).pipe(Effect.asVoid),
     released: (workspace) =>
-      Effect.gen(function*() {
-        const node = yield* anyNode;
+      onAnyNode((node) => Effect.gen(function*() {
         const what = `read ${workspace.environment}/${workspace.workspace}'s release`;
         const { status, text } = yield* send(node, what, { method: "GET", path: releasedPath(workspace), timeout: SHORT_CALL, absent: true });
         if (status === 404) return null;
         return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Released))(text).pipe(
           Effect.mapError((error) => new NodeAgentError({ node, call: what, reason: `its answer is not one: ${error.message}` })),
         );
-      }),
+      })),
     setReleased: (workspace, released) =>
       Effect.flatMap(anyNode, (node) =>
         send(node, `record ${workspace.environment}/${workspace.workspace}'s release into ${released?.snapshot ?? "none"}`, {
@@ -623,8 +648,7 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
           timeout: SHORT_CALL,
         })).pipe(Effect.asVoid),
     quota: (workspace) =>
-      Effect.gen(function*() {
-        const node = yield* anyNode;
+      onAnyNode((node) => Effect.gen(function*() {
         const what = `read ${workspace.environment}/${workspace.workspace}'s quota`;
         const path = `/workspaces/${encodeURIComponent(workspace.environment)}/${encodeURIComponent(workspace.workspace)}/quota`;
         const { status, text } = yield* send(node, what, { method: "GET", path, timeout: SHORT_CALL, absent: true });
@@ -632,7 +656,7 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
         return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Quota))(text).pipe(
           Effect.mapError((error) => new NodeAgentError({ node, call: what, reason: `its answer is not one: ${error.message}` })),
         );
-      }),
+      })),
     writeFile: (workspace, path, bytes) =>
       Effect.flatMap(anyNode, (node) => send(node, `write ${path} of ${workspace.environment}/${workspace.workspace}`, { method: "PUT", path: filePath(workspace, path), bytes, timeout: SHORT_CALL })).pipe(Effect.asVoid),
     saved,
@@ -648,15 +672,14 @@ export const makeNodeAgents = Effect.fnUntraced(function*(location: NodeAgentsLo
       );
     },
     current: (workspace) =>
-      Effect.gen(function*() {
-        const node = yield* anyNode;
+      onAnyNode((node) => Effect.gen(function*() {
         const what = `read ${workspace.environment}/${workspace.workspace}'s snapshot`;
         const { status, text } = yield* send(node, what, { method: "GET", path: snapshotPath(workspace), timeout: SHORT_CALL, absent: true });
         if (status === 404) return null;
         return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))(text).pipe(
           Effect.mapError((error) => new NodeAgentError({ node, call: what, reason: `its answer is not one: ${error.message}` })),
         );
-      }),
+      })),
     copy: (from, to) =>
       Effect.flatMap(anyNode, (node) =>
         ask(

@@ -3083,7 +3083,7 @@ if (inShard("snapshots")) {
       for (const { pod, store } of throttled) await store.undone().catch((error: unknown) => console.error(`# could not undo the throttle and cut of the store of ${pod}'s node: ${error instanceof Error ? error.message : String(error)}`));
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's loading ended, its save failing, its pod gone; it comes back from bayma's checkpoints`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's loading ended, its save failing, its pod gone once a node that reads the store says nothing is saved of it, its own once its store is back where it is the only one; it comes back from bayma's checkpoints`, async (t) => {
       // Its node's agent bounding a release's save of a sandbox still loading by timings shorter than an installation may
       // set, for this test alone, rolled out on every node, so that its revocation comes before bayma's hook bounds itself,
       // and its latest so soon that runsc is given no load wait.
@@ -3102,16 +3102,21 @@ if (inShard("snapshots")) {
         // Released as its caller asks, as alasio does (a sweep's look at whether it idles asks its bayma, which may touch pages
         // that no longer load), its save waiting on pages its restore cannot read, as bayma's hook, which readies the sandbox
         // for it, has the REPL that holds the bytes collect its garbage: no byte served for the stall window once the save has
-        // run its floor, its restore's loading ended (its token revoked, through the proxy; by runsc, by URLs), the save
-        // failed, and the session released well within what alasio
-        // waits for a save.
+        // run its floor, its restore's loading ended (its token revoked, through the proxy; by runsc, by URLs), and the save
+        // failed, well within what alasio waits for a save. Its release is through only once a node's agent reads in the store
+        // whether it holds a snapshot of it, which another node's does while its own is cut off.
         const askedAt = Date.now();
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const released = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${released} ms after it was asked`);
         t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
-        await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
-        const agentLog = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
+        // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
+        // its hook's, where the hook, whose pages could load no more, failed first.
+        const { agentLog, failed } = await until(`${node}'s agent saying ${big}'s save failed`, async () => {
+          const said = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
+          const failing = said.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
+          return failing === undefined ? undefined : { agentLog: said, failed: failing };
+        }, 120_000);
         // Given no load wait, as its latest left it none.
         assert.ok(agentLog.some((line) => line.includes(`the release save of ${SESSIONS}/${big}, asked `) && line.includes(" has no time left to wait for its pages still loading")), `${node}'s agent gave ${big}'s save a load wait`);
         const ended = agentLog.find((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
@@ -3120,18 +3125,15 @@ if (inShard("snapshots")) {
         // Its bytes as runsc said them, where it has by then.
         const [, served, expected] = / while its release's save, running \d+ s, waits, (\d+)(?: of (\d+))? bytes of its pages (?:served|read): /u.exec(ended) ?? [];
         assert.ok(served !== undefined && (expected === undefined || Number(served) < Number(expected)), ended);
-        // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
-        // its hook's, where the hook, whose pages could load no more, failed first.
-        const failed = agentLog.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
-        assert.ok(failed, `${node}'s agent said nothing of ${big}'s save failing`);
         t.diagnostic(failed.slice(failed.indexOf(failed.includes("can be saved no more") ? "the sandbox" : "checkpointing")));
-        // Its snapshot then forgotten, as the workspace has moved on from it: a request the store, cut off, refuses, sent again
-        // for as long as the bucket sends one again (RESEND_WITHIN_MS).
+        // Whatever it then asked of its store, cut off, is refused, sent again for as long as the bucket sends one again (RESEND_WITHIN_MS).
         assert.ok(released < LOADING_TEST_TIMINGS.stallMs + RESEND_WITHIN_MS + 120_000, `its release answered ${released} ms after it was asked`);
+        if (throttled.length > 1) await until(`no pod bound to ${big}, its own node alone cut off its store`, async () => ((await boundPodOf(big)) === null ? true : undefined), 180_000);
       } finally {
         await undoThrottles(throttled);
       }
-      // Back from bayma's checkpoints, no snapshot of it left.
+      // Its store back, released where it was not; then back from bayma's checkpoints, no snapshot of it left.
+      await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 300_000);
       assert.equal(await snapshotOf(big), null);
       const seen = await repl.read(big, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [null, `checkpointed by ${big}`]);
