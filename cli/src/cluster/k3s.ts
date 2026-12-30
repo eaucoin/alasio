@@ -212,8 +212,9 @@ export function containerdFiles(
     return [
       "",
       `[${table}]`,
-      `  runtime_type = "io.containerd.runsc.v1"`,
-      `  runtime_path = "${gvisorDirectory(release)}/containerd-shim-runsc-v1"`,
+      // By its path, not by a name beside a runtime_path: as containerd starts again, it finds the shim of a pod's
+      // containers but its sandbox's own by this alone, and drops those whose shim it does not find.
+      `  runtime_type = "${gvisorDirectory(release)}/containerd-shim-runsc-v1"`,
       `  pod_annotations = [${GVISOR_POD_ANNOTATIONS.map((annotation) => `"${annotation}"`).join(", ")}]`,
       "",
       `[${table}.options]`,

@@ -84,8 +84,7 @@ test("each gVisor release kept is a runtime of containerd's, after k3s's own con
     [
       "",
       `[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-${label}]`,
-      `  runtime_type = "io.containerd.runsc.v1"`,
-      `  runtime_path = "/usr/local/lib/alasio/gvisor/${release}/containerd-shim-runsc-v1"`,
+      `  runtime_type = "/usr/local/lib/alasio/gvisor/${release}/containerd-shim-runsc-v1"`,
       `  pod_annotations = ["dev.gvisor.internal.restore.*", "dev.gvisor.internal.cpufeatures", "dev.gvisor.spec.mount.*"]`,
       "",
       `[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-${label}.options]`,
