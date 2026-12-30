@@ -28,7 +28,9 @@ import {
   type ReadyBranch,
   replicaId,
   safekeepersNotified,
+  runsOn,
   sameLayout,
+  settingsDigest,
   type ShardLayout,
   shardMoves,
   type StorageNode,
@@ -227,6 +229,7 @@ describe("the storage controller's answer to creating a branch", () => {
     const wrapped = '{"msg":"pageserver 1 406 Not Acceptable: 406 Not Acceptable invalid branch start lsn: less than latest GC cutoff 0/14EE2B0"}';
     assert.equal(creationRefused(asked, 409, wrapped).status, 406);
     assert.match(creationRefused(asked, 409, wrapped).message, /^main has no 0\/8 to branch dev from: it is before the history it keeps, which goes a day back, or past its end /u);
+    assert.match(creationRefused(asked, 409, wrapped, 6 * 3600).message, / which goes 6 hours back, /u);
     assert.equal(creationRefused(asked, 406, '{"msg":"invalid branch start lsn"}').status, 406);
     assert.equal(creationRefused(asked, 409, '{"msg":"pageserver 1 429 Too Many Requests"}').status, 503);
     assert.equal(creationRefused(asked, null, "fetch failed").status, 503);
@@ -537,11 +540,28 @@ test("a compute's pod runs it while its container runs, and not once it is being
   assert.equal(containerRuns([], "compute"), false);
 });
 
+test("a compute runs on its spec while it was last given the layout and this release's settings, a primary's or a replica's; not one an earlier release gave its own, recorded without", () => {
+  const primary = settingsDigest(false);
+  assert.notEqual(settingsDigest(true), primary);
+  assert.ok(runsOn({ ...ONE_SHARD, settings: primary }, ONE_SHARD, primary));
+  assert.ok(!runsOn({ ...ONE_SHARD, settings: primary }, ONE_SHARD, settingsDigest(true)));
+  assert.ok(!runsOn({ ...ONE_SHARD, pageservers: ["ps-1:6400"], settings: primary }, ONE_SHARD, primary));
+  assert.ok(!runsOn(ONE_SHARD, ONE_SHARD, primary));
+  assert.ok(!runsOn(undefined, ONE_SHARD, primary));
+});
+
 test("every compute checkpoints hourly, unless an hour's WAL comes to a gigabyte first", () => {
   for (const branch of [main, dev]) {
     const settings = new Map(computeConfig(branch, stack, ONE_SHARD).spec.cluster.settings.map(({ name, value }) => [name, value]));
     assert.deepEqual([settings.get("checkpoint_timeout"), settings.get("max_wal_size")], ["1h", "2GB"], branch.name);
+    // No page written to the WAL whole, as the pageserver makes each of the WAL's records alone.
+    assert.equal(settings.get("full_page_writes"), "off", branch.name);
   }
+});
+
+test("every compute keeps its tables' statistics through its stops, which autovacuum goes by, and its replica, which writes nothing, none", () => {
+  const kept = (replica: boolean) => computeConfig(main, stack, ONE_SHARD, { replica }).spec.cluster.settings.find(({ name }) => name === "neon.pgstat_file_size_limit")?.value;
+  assert.deepEqual([kept(false), kept(true)], ["8MB", undefined]);
 });
 
 test("neon-control takes a token of the admin scope only, not the tenant's every compute holds", () => {

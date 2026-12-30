@@ -53,6 +53,10 @@ export class FakeMachine {
   /** The images k3s's containerd holds, and those it cannot pull. */
   readonly images = new Set<string>();
   readonly unpullable = new Set<string>();
+  /** The images k3s's containerd says it holds, by their ids, the ids of those its containers are of, and those it cannot delete. */
+  readonly held: { readonly id: string; readonly repoDigests: readonly string[]; readonly repoTags?: readonly string[]; readonly pinned?: boolean }[] = [];
+  readonly containersOf: string[] = [];
+  readonly undeletable = new Set<string>();
   /** The targets masked, as systemctl says of each. */
   readonly masked = new Set<string>();
   /** What happens as k3s starts, beside its kubeconfig written. */
@@ -170,6 +174,13 @@ export class FakeMachine {
     if (command === "systemctl" && args[0] === "is-enabled") return { exitCode: 0, stdout: this.masked.has(args[1] ?? "") ? "masked\n" : "static\n" };
     if (command === "timeout" && args[2] === "crictl") {
       const image = args.at(-1) ?? "";
+      if (args.includes("images")) return { exitCode: 0, stdout: JSON.stringify({ images: this.held }) };
+      if (args.includes("ps")) return { exitCode: 0, stdout: JSON.stringify({ containers: this.containersOf.map((id) => ({ imageId: id, imageRef: id })) }) };
+      if (args.includes("rmi")) {
+        if (this.undeletable.has(image)) return { exitCode: 1, stdout: "" };
+        this.held.splice(0, this.held.length, ...this.held.filter(({ id }) => id !== image));
+        return { exitCode: 0, stdout: "" };
+      }
       if (args[3] === "pull" && !this.unpullable.has(image)) this.images.add(image);
       return { exitCode: this.images.has(image) ? 0 : 1, stdout: "" };
     }

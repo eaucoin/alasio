@@ -31,12 +31,12 @@ export function foldersRun(config: InstallConfig): boolean {
 }
 
 /**
- * Whether `image` is the bayma this release pins (HOST_BAYMA_IMAGE), whose server takes
- * --checkpoint-reuse: a bayma the installation names in its place may be one from before it,
- * which refuses the option and would not start.
+ * Whether the bayma of `image`, which the installation names, or none, is the one this release
+ * pins (HOST_BAYMA_IMAGE), as the sandboxes' image's is, whose server takes --checkpoint-reuse:
+ * another may be one from before it, which refuses the option and would not start.
  */
 function takesCheckpointReuse(image: InstallConfig["host"]["baymaImage"]): boolean {
-  return image.repository === HOST_BAYMA_IMAGE.repository && image.digest === HOST_BAYMA_IMAGE.digest;
+  return image === null || image.repository === HOST_BAYMA_IMAGE.repository && image.digest === HOST_BAYMA_IMAGE.digest;
 }
 
 /** The template of a folder instance's pod, as the operator runs bayma on their own machine: bayma itself, as them, with the machine's mounts, under the cluster's own runtime, which its process snapshots need. */
@@ -62,7 +62,7 @@ export function hostPodTemplate(config: InstallConfig): V1PodTemplateSpec {
       ...imagePullSecrets(config),
       containers: [{
         name: "bayma",
-        image: imageReference(host.baymaImage),
+        image: imageReference(host.baymaImage ?? config.images.agent),
         imagePullPolicy: "IfNotPresent",
         // Its sessions checkpointed, each keeping the checkpoint it holds rather than read again what
         // it wrote, and committing none an exec left unchanged, as a pool's sessions do, where its

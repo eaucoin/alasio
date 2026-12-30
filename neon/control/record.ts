@@ -28,7 +28,7 @@
 import pg from "pg";
 
 import { heardClient, heardPool } from "../../src/persistence/sql.ts";
-import type { Branch, ShardLayout } from "./branches.ts";
+import type { Branch, GivenSpec, ShardLayout } from "./branches.ts";
 
 /** The advisory lock key of changes to the branches: `neon_ctl`, its bytes read as a number. */
 const CHANGE_LOCK = 0x6e65_6f6e_5f63_746cn;
@@ -200,17 +200,17 @@ export class BranchRecord {
     );
   }
 
-  /** Where the compute `id`'s spec, fetched or given anew, last said the shards were. */
-  async gaveLayout(id: string, layout: ShardLayout): Promise<void> {
+  /** What the compute `id`'s spec, fetched or given anew, last gave it: where the shards are, and its settings, by their digest. */
+  async gaveSpec(id: string, given: GivenSpec): Promise<void> {
     await this.#pool.query(
       "insert into neon_control.compute_layouts (id, layout) values ($1, $2) on conflict (id) do update set layout = excluded.layout",
-      [id, JSON.stringify(layout)],
+      [id, JSON.stringify(given)],
     );
   }
 
-  /** Each compute's last given layout (gaveLayout), by its id. */
-  async givenLayouts(): Promise<Map<string, ShardLayout>> {
-    const { rows } = await this.#pool.query<{ id: string; layout: ShardLayout }>("select id, layout from neon_control.compute_layouts");
+  /** What each compute was last given (gaveSpec), by its id. */
+  async givenSpecs(): Promise<Map<string, GivenSpec>> {
+    const { rows } = await this.#pool.query<{ id: string; layout: GivenSpec }>("select id, layout from neon_control.compute_layouts");
     return new Map(rows.map(({ id, layout }) => [id, layout]));
   }
 

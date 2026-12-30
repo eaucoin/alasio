@@ -42,6 +42,9 @@ import {
   SAVES_SYNC_SINCE_VARIABLE,
   COPIES_ON_WRITE_SINCE_VARIABLE,
   SWAPLESS_NAMESPACES_VARIABLE,
+  LANGUAGES_KEPT_VARIABLE,
+  languagesKeptValue,
+  LANGUAGES_UNUSED_SECONDS_VARIABLE,
   LOADING_STALL_SECONDS_VARIABLE,
   META_URL_VARIABLE,
   NODE_AGENT_PORT,
@@ -191,6 +194,9 @@ function daemonSet(config: InstallConfig): V1DaemonSet {
               { name: COPIES_ON_WRITE_SINCE_VARIABLE, value: NODE_PINS.gvisor.copiesOnWriteSince },
               // alasio's namespaces, whose pods it keeps off swap, beside its branch environments' (src/node-agent/swap.ts).
               { name: SWAPLESS_NAMESPACES_VARIABLE, value: swaplessNamespaces(config).join(",") },
+              // The languages of the sandboxes' image each node keeps, and how long another stays there unused (src/node-agent/languages.ts).
+              { name: LANGUAGES_KEPT_VARIABLE, value: languagesKeptValue(sessions.languages.keep) },
+              { name: LANGUAGES_UNUSED_SECONDS_VARIABLE, value: String(durationSeconds(sessions.languages.unusedFor) ?? 0) },
               { name: BACKGROUND_READ_SECONDS_VARIABLE, value: String(backgroundReadSeconds(sandboxBytes)) },
               // How long a release's save of a sandbox its restore from the bucket still reads may see no byte of it served (src/node-agent/agent.ts).
               { name: LOADING_STALL_SECONDS_VARIABLE, value: String(durationSeconds(sessions.snapshots.loadingStallWait) ?? 0) },

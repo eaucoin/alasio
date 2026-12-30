@@ -36,14 +36,38 @@ export const MAIN = "main";
 export const MAX_NAME_LENGTH = 30;
 
 /**
- * How many days of each timeline's history the pageserver keeps, alasio's tenant's
- * `pitr_interval`: so how far back a branch point, or a moment read as it was, can be.
- * The layers only older moments need are garbage collected.
+ * The variable that gives how much of each timeline's history the pageserver keeps, in seconds
+ * (the installation's neon.history), alasio's tenant's `pitr_interval`: so how far back a branch
+ * point, or a moment read as it was, can be. The layers only older moments need are garbage
+ * collected. And that history where it is not given.
  */
-export const HISTORY_DAYS = 1;
+export const HISTORY_SECONDS_VARIABLE = "ALASIO_NEON_HISTORY_SECONDS";
+export const HISTORY_SECONDS = 24 * 3600;
 
-/** HISTORY_DAYS, as alasio says it. */
-export const HISTORY = HISTORY_DAYS === 1 ? "a day" : `${HISTORY_DAYS} days`;
+/**
+ * The variable that gives how long past the history Neon keeps its objects are, in seconds (the
+ * installation's neon.recoverable), and that where it is not given: a day, to notice a deletion
+ * that should not have been. The two together, the restorable time, are how far back Neon's time-travel
+ * recovery can put the pageserver's objects: two days, unless an installation has either other.
+ */
+export const RECOVERABLE_SECONDS_VARIABLE = "ALASIO_NEON_RECOVERABLE_SECONDS";
+export const RECOVERABLE_SECONDS = 24 * 3600;
+
+/** The whole seconds, one or more, that `value`, the variable `name`'s, gives; `otherwise` where it is not set. */
+export function secondsGiven(name: string, value: string | undefined, otherwise: number): number {
+  if (value === undefined || value === "") return otherwise;
+  const seconds = Number(value);
+  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error(`${name} is ${value}, not whole seconds`);
+  return seconds;
+}
+
+/** A history of `seconds`, as alasio says it. */
+export function saidHistory(seconds: number): string {
+  for (const [unit, of] of [["day", 86_400], ["hour", 3600], ["minute", 60]] as const) {
+    if (seconds % of === 0) return seconds === of ? `${unit === "hour" ? "an" : "a"} ${unit}` : `${seconds / of} ${unit}s`;
+  }
+  return `${seconds} seconds`;
+}
 
 /** Where the storage controller placed a timeline: its safekeepers, by id, at a generation. */
 export interface Placement {
@@ -307,9 +331,9 @@ export function placementOf(branch: Pick<Branch, "name" | "timelineId" | "lsn">,
  * again, for the same timeline. The controller answers a pageserver's refusal, other than
  * a 404 or 503, as a 409 that names the pageserver's status.
  */
-export function creationRefused(branch: Pick<Branch, "name" | "parent" | "lsn">, status: number | null, message: string): BranchError {
+export function creationRefused(branch: Pick<Branch, "name" | "parent" | "lsn">, status: number | null, message: string, historySeconds = HISTORY_SECONDS): BranchError {
   if (status === 406 || (status === 409 && message.includes("406 Not Acceptable"))) {
-    return new BranchError(406, `${branch.parent} has no ${branch.lsn} to branch ${branch.name} from: it is before the history it keeps, which goes ${HISTORY} back, or past its end (${message})`);
+    return new BranchError(406, `${branch.parent} has no ${branch.lsn} to branch ${branch.name} from: it is before the history it keeps, which goes ${saidHistory(historySeconds)} back, or past its end (${message})`);
   }
   const answered = status === null ? message : `${status} ${message}`;
   return new BranchError(503, `the storage controller did not create ${branch.name}, which may be asked for again: ${answered}`);
@@ -382,6 +406,9 @@ export function layoutOf({ nodeIds, stripeSize }: AttachNotified, addresses: Rea
 /** Whether the layouts `a` and `b` place the shards alike. */
 export const sameLayout = (a: ShardLayout, b: ShardLayout): boolean =>
   a.stripeSize === b.stripeSize && a.pageservers.length === b.pageservers.length && a.pageservers.every((pageserver, index) => pageserver === b.pageservers[index]);
+
+/** Whether a compute last given `given`, or nothing recorded, runs on `layout` and the settings of `digest`. */
+export const runsOn = (given: GivenSpec | undefined, layout: ShardLayout, digest: string): boolean => given !== undefined && sameLayout(given, layout) && given.settings === digest;
 
 /** A shard to move: its id, the pageserver it is attached to, and the one it belongs on. */
 export interface ShardMove {
@@ -513,12 +540,61 @@ export interface ShardLayout {
   stripeSize: number | null;
 }
 
+/** What a compute's spec last gave it: the layout, and its settings' digest (settingsDigest), which a release before 10.0.45 recorded none of. */
+export interface GivenSpec extends ShardLayout {
+  settings?: string;
+}
+
 function setting(name: string, value: string | number, vartype: SettingType): ComputeSetting {
   return { name, value: String(value), vartype };
 }
 
 /** `value` as a postgresql.conf string, quoted. */
 const confString = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+
+/** The Postgres settings a compute's spec gives it, or with `replica` its read replica's: every branch's alike. */
+const computeSettings = (replica: boolean): ComputeSetting[] => [
+  setting("listen_addresses", "0.0.0.0", "string"),
+  setting("port", COMPUTE_PORT, "integer"),
+  setting("max_connections", 100, "integer"),
+  // A replica serves the lake's loader alone.
+  setting("shared_buffers", replica ? "64MB" : "128MB", "string"),
+  setting("password_encryption", "scram-sha-256", "enum"),
+  // Durability is the safekeepers': a commit waits for their quorum,
+  // and the compute's own disk is rebuilt on every start.
+  setting("fsync", "off", "bool"),
+  setting("synchronous_standby_names", "walproposer", "string"),
+  setting("shared_preload_libraries", "neon", "string"),
+  setting("wal_level", "replica", "enum"),
+  setting("wal_log_hints", "off", "bool"),
+  setting("wal_keep_size", 0, "integer"),
+  // No page written to the WAL whole by its first change after a checkpoint, which
+  // mends a page torn as a machine crashes on its way to its own disk: a compute has
+  // none to recover, as the pageserver makes each page of the WAL's records alone. Of
+  // transcript search's index of trigrams, each message changes hundreds of pages all
+  // over it, so those pages were 97 % of an installation's WAL, some 30 times what its
+  // records take, and the pageserver's layers and the WAL kept in the bucket with it.
+  setting("full_page_writes", "off", "bool"),
+  // An hour between checkpoints, not five minutes, as they serve no recovery: the
+  // compute starts from the pageserver, never from its own WAL.
+  setting("checkpoint_timeout", "1h", "string"),
+  setting("max_wal_size", "2GB", "string"),
+  setting("wal_sender_timeout", "5s", "string"),
+  setting("max_wal_senders", 10, "integer"),
+  setting("max_replication_slots", 10, "integer"),
+  setting("max_replication_write_lag", "15MB", "string"),
+  setting("max_replication_flush_lag", "10GB", "string"),
+  setting("restart_after_crash", "off", "bool"),
+  // The statistics Postgres keeps of its tables, kept through a compute's stops with its data.
+  // Autovacuum goes by what they count since a table's last vacuum: a compute that sleeps and is
+  // made anew with each upgrade counted from nothing each time, and never vacuumed a table that
+  // grows by less than a fifth between two of them, whose every read by an index alone then
+  // reads the table's own pages too, each from the pageserver. A replica writes none.
+  ...(replica ? [] : [setting("neon.pgstat_file_size_limit", "8MB", "string")]),
+];
+
+/** A digest of the settings a compute's spec gives it now (computeSettings), which tells one given others, by an earlier release. */
+export const settingsDigest = (replica: boolean): string => createHash("sha256").update(JSON.stringify(computeSettings(replica))).digest("hex");
 
 /**
  * The spec of `branch`'s compute: a primary on its timeline, at its safekeepers, reading
@@ -563,35 +639,7 @@ export function computeConfig(branch: ReadyBranch, stack: ComputeStack, layout: 
             { name: stack.monitor.role, encrypted_password: stack.monitor.verifier(computeId(branch.name)), options: null },
           ],
         databases: replica ? [] : [{ name: DATABASE, owner: ROLE, options: null }],
-        settings: [
-          setting("listen_addresses", "0.0.0.0", "string"),
-          setting("port", COMPUTE_PORT, "integer"),
-          setting("max_connections", 100, "integer"),
-          // A replica serves the lake's loader alone.
-          setting("shared_buffers", replica ? "64MB" : "128MB", "string"),
-          setting("password_encryption", "scram-sha-256", "enum"),
-          // Durability is the safekeepers': a commit waits for their quorum,
-          // and the compute's own disk is rebuilt on every start.
-          setting("fsync", "off", "bool"),
-          setting("synchronous_standby_names", "walproposer", "string"),
-          setting("shared_preload_libraries", "neon", "string"),
-          setting("wal_level", "replica", "enum"),
-          setting("wal_log_hints", "off", "bool"),
-          setting("wal_keep_size", 0, "integer"),
-          // After a checkpoint, the first change of each page writes it to the WAL whole,
-          // and transcript search's indexes change the same pages all day: so an hour
-          // between checkpoints, not five minutes. It lengthens no recovery, as the
-          // compute starts from the pageserver, never from its own WAL. Enough WAL for a
-          // checkpoint before the hour is about 1GB, three times the busiest hour's yet.
-          setting("checkpoint_timeout", "1h", "string"),
-          setting("max_wal_size", "2GB", "string"),
-          setting("wal_sender_timeout", "5s", "string"),
-          setting("max_wal_senders", 10, "integer"),
-          setting("max_replication_slots", 10, "integer"),
-          setting("max_replication_write_lag", "15MB", "string"),
-          setting("max_replication_flush_lag", "10GB", "string"),
-          setting("restart_after_crash", "off", "bool"),
-        ],
+        settings: computeSettings(replica),
         ...(replica
           ? {
             postgresql_conf: [

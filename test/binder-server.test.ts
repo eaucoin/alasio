@@ -202,6 +202,39 @@ test("a request of a key whose binding is frozen, as the watched Leases say, bin
   }
 });
 
+test("a request of a key another front froze, which this one's watches have yet to say, is told so by its stamp of the Lease, and thaws it: before it is passed by a route the front knew, or after, bound as its watches say", async () => {
+  const of = await pool();
+  await freePods(of, 1);
+  const stand = await pods();
+  const thawed: string[] = [];
+  const told = { thaw: (pod: V1Pod) => Effect.sync(() => void thawed.push(pod.metadata?.name ?? "")) };
+  const key = "sessionfs:unheard";
+  const ask = async (port: number, headers: Record<string, string> = {}) =>
+    (await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { authorization: caller(key), ...headers }, body: "{}", signal: AbortSignal.timeout(10_000) })).status;
+  const tier = async () => (await run(readLease(of, key)))?.metadata?.annotations?.[TIER_ANNOTATION];
+  try {
+    const first = await front(of, stand.port, { told });
+    assert.equal(await ask(first.port), 200);
+    const held = await run(readLease(of, key));
+    const pod = held?.spec?.holderIdentity ?? "";
+    // By a route it knew, of a request that binds nothing, and so stamped nothing.
+    const second = await front(of, stand.port, { told });
+    assert.equal(await ask(second.port, { [NO_BIND_HEADER]: "never" }), 200);
+    assert.ok(await run(markTier((await run(readLease(of, key)))!, "T1")));
+    const sent = stand.sent.length;
+    assert.equal(await ask(second.port), 200);
+    assert.deepEqual([thawed, await tier(), stand.sent.length], [[pod, pod], "T0", sent + 1]);
+    // By a bind of what its watches said, before it was frozen.
+    const said = { lease: (await run(readLease(of, key)))!, pod: (await run(withKube((kube) => kube.read("v1", "Pod", of.namespace, pod)))) as V1Pod };
+    assert.ok(await run(markTier(said.lease, "T1")));
+    const third = await front(of, stand.port, { told, boundOf: () => Effect.succeed(said) });
+    assert.equal(await ask(third.port), 200);
+    for (const deadline = Date.now() + 5_000; (await tier()) !== "T0" || thawed.length < 4; await new Promise((resolve) => setTimeout(resolve, 50))) assert.ok(Date.now() < deadline, "the frozen binding was never thawed");
+  } finally {
+    stand.close();
+  }
+});
+
 /** A stand-in for every bound pod that answers each request `answerMs` after it is through, or never: how many it was sent. */
 async function slowPods(answerMs: number | null): Promise<{ port: number; sent: () => number; close: () => void }> {
   let sent = 0;

@@ -15,6 +15,7 @@ import { Root } from "../../src/cluster/root.ts";
 import { alasio } from "../../src/commands.ts";
 import { TelegramBotApi } from "../../src/telegram.ts";
 import type { FakeMachine } from "./fake-machine.ts";
+import { RegistryFetch } from "../../src/registry.ts";
 import { fakeReleases, type FakeReleases } from "./fake-releases.ts";
 import { fakeTerminal } from "./fake-terminal.ts";
 
@@ -37,6 +38,9 @@ export interface CliRun {
 /** A machine a cluster here runs on, as Node names it. */
 const FIT_MACHINE = { platform: "linux", arch: "x64" } as const;
 
+/** Registries that say each image has no layers, and no labels. */
+const EMPTY_REGISTRY = (async (input: string | URL | Request) => Response.json(String(input).includes("/blobs/") ? { config: {} } : { config: { digest: "sha256:0" }, layers: [] })) as typeof fetch;
+
 /**
  * Runs `alasio ...args` with the environment `env`, on `machine`, of the kind `kind`,
  * where k3s and gVisor are `releases`, and a terminal that answers `answers`, or stdin
@@ -45,11 +49,13 @@ const FIT_MACHINE = { platform: "linux", arch: "x64" } as const;
  */
 export async function runAlasio(
   args: readonly string[],
-  { env, machine, kind = FIT_MACHINE, releases = fakeReleases(), answers = [], stdin, until, printing }: {
+  { env, machine, kind = FIT_MACHINE, releases = fakeReleases(), registry = EMPTY_REGISTRY, answers = [], stdin, until, printing }: {
     readonly env: Readonly<Record<string, string>>;
     readonly machine: FakeMachine;
     readonly kind?: { readonly platform: string; readonly arch: string };
     readonly releases?: FakeReleases;
+    /** How images' registries answer; each image of no layers, unless given. */
+    readonly registry?: typeof fetch;
     readonly answers?: ReadonlyArray<readonly Terminal.UserInput[]>;
     readonly stdin?: string;
     readonly until?: Promise<void>;
@@ -92,6 +98,7 @@ export async function runAlasio(
           Root.inProcess.pipe(Layer.provideMerge(Layer.mergeAll(Layer.succeed(Machine, { ...kind, root: machine.root }), machine.layer))),
           machine.systemd,
           releases.layer,
+          Layer.succeed(RegistryFetch, registry),
         ),
       ),
       Effect.provide(NodeServices.layer),

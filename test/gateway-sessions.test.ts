@@ -119,6 +119,8 @@ function agents(checkpoint: "saves" | "fails, ending it" | "fails" | "outlasts a
       // No workspace of theirs has a snapshot to restore, nor a record of a release, unless a test gives it one.
       current: () => Effect.succeed(null),
       released: () => Effect.succeed(null),
+      // No save of theirs runs, unless a test says otherwise.
+      saved: () => Effect.void,
       // What is attached on its node is reachable, unless a test says otherwise.
       attachments: () => Effect.succeed([]),
       // What of a workspace's snapshots is forgotten, in the bucket and in a node's cache.
@@ -1379,6 +1381,63 @@ test("a binding whose pod a release saved went before the release was done, as o
   }
 });
 
+test("a binding whose pod is gone, saved by a release whose gateway ended before it recorded it, is released into that snapshot, as its manifest says it is that pod's; one of another pod's is not taken for it", async () => {
+  const env = await environment(2, { gvisor: true });
+  const recorded = agents();
+  const records = new Map<string, Released | null>();
+  let current: Manifest | null = null;
+  const { binder, sessions } = await sessionsOf(options(env, 7290), { ...recording(recorded, records), current: () => Effect.sync(() => current) });
+  for (const [volumeId, another] of [["fs-unrecorded", false], ["fs-anothers", true]] as const) {
+    const key = sessionKey(volumeId);
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    current = { snapshot: "s-9", release: "r1", pod: another ? "none-before" : bound.pod } as unknown as Manifest;
+    await core().deleteNamespacedPod({ name: bound.pod, namespace: env.namespace, gracePeriodSeconds: 0 });
+    const lease = await run(readLease(env.none, key));
+    assert.ok(lease);
+    await Effect.runPromise(sessions.recordLost(env.none, lease));
+    assert.deepEqual(records.get(`${env.namespace}/${volumeId}`), another ? null : { snapshot: "s-9", release: "r1", manifest: current, pod: bound.pod });
+    current = null;
+    await run(releaseLease(lease));
+  }
+});
+
+test("a release whose Lease another gateway took on as it saved, as its own was cut off meanwhile, records nothing of what the workspace was released into", async () => {
+  const env = await environment(1, { gvisor: true });
+  const recorded = agents();
+  const { binder, sessions } = await sessionsOf(options(env, 7290), recorded.agents);
+  const key = sessionKey("fs-cut-off");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  const asked = recorded.asked.length;
+  assert.ok(placement.release?.before);
+  await Effect.runPromise(placement.release.before({ ...bound, holding: Effect.succeed(false) }));
+  assert.deepEqual(recorded.asked.slice(asked).filter((each) => /^(checkpoint|record|forget)/u.test(each)), [`checkpoint node-a ${bound.pod}`]);
+});
+
+test("a pod a bind that ended left bound is taken on by the next where its sandbox was restored and serves, its record cleared then; not one never restored, nor one whose record cannot be cleared", async () => {
+  const env = await environment(1, { gvisor: true });
+  const recorded = agents();
+  let refuses = false;
+  const { binder, sessions } = await sessionsOf(options(env, 7290), {
+    ...recorded.agents,
+    setReleased: (ref, into) => (refuses ? Effect.fail(new NodeAgentError({ node: "node-a", call: "record the release", status: 503, reason: "workspace storage is not mounted on this node now" })) : recorded.agents.setReleased(ref, into)),
+  });
+  const key = sessionKey("fs-left");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  const pod = (await run(withKube((kube) => kube.read("v1", "Pod", env.namespace, bound.pod)))) as V1Pod;
+  const restored: V1Pod = { ...pod, status: { ...pod.status, conditions: [...(pod.status?.conditions ?? []), { type: "alasio.dev/resumed", status: "True" }] } };
+  const asked = recorded.asked.length;
+  assert.ok(placement.adopt);
+  assert.equal(await Effect.runPromise(placement.adopt(pod)), false);
+  assert.deepEqual(recorded.asked.slice(asked), []);
+  assert.equal(await Effect.runPromise(placement.adopt(restored)), true);
+  assert.deepEqual(recorded.asked.slice(asked), [`record ${env.namespace}/fs-left released into none`]);
+  refuses = true;
+  assert.equal(await Effect.runPromise(placement.adopt(restored)), false);
+});
+
 test("a bound pod a release saved, whose bayma ended with the save, its pod's end failing after, is released as broken into that snapshot, not the one taken live, nor none", async () => {
   const env = await environment(1, { gvisor: true });
   const recorded = agents();
@@ -1400,7 +1459,49 @@ test("a bound pod a release saved, whose bayma ended with the save, its pod's en
   assert.ok(!recorded.asked.some((asked) => asked.startsWith("record")), recorded.asked.join(", "));
 });
 
-test("a record of a workspace's release that cannot be read is written over by a save alone: its pod's end recorded where it saved, not where it saved nothing, and its binding let go as lost, or its pod released as broken, leaving it as it is", async () => {
+test("a pod whose bayma ended with a save another gateway asked, whose image uploads still, is released into that snapshot once it is committed; one whose save failed, ending it, into the one taken live before", async () => {
+  const env = await environment(1, { gvisor: true });
+  const recorded = agents();
+  const records = new Map<string, Released | null>();
+  // Of a gateway that ended meanwhile: its save commits only as the wait for it ends.
+  let committed: Manifest | null = null;
+  const waited: (string | null)[] = [];
+  const { binder, sessions } = await sessionsOf(options(env, 7290), {
+    ...recording(recorded, records),
+    current: () => Effect.sync(() => committed),
+    saved: (node) =>
+      Effect.sleep("300 millis").pipe(Effect.andThen(Effect.sync(() => {
+        waited.push(node);
+        committed = { snapshot: "s-late", release: "r1", pod: bound.pod } as unknown as Manifest;
+      }))),
+  });
+  const key = sessionKey("fs-uploading");
+  const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+  const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+  await run(withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 0 } } }] } })));
+  await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
+  await eventually("its release recorded", () => (records.get(`${env.namespace}/fs-uploading`) ? true : undefined), { seen: () => recorded.asked });
+  assert.deepEqual([records.get(`${env.namespace}/fs-uploading`)?.snapshot, waited], ["s-late", ["node-a"]]);
+
+  const other = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  try {
+    const failing = agents("fails, ending it");
+    const live = { snapshot: "s-live", release: "r1", live: { stateDir: "/attach/ws/home/.bayma", generation: 1, running: [] } } as unknown as Manifest;
+    const later = await sessionsOf({ ...options(other, stand.port), releaseAfterMs: 0 }, { ...failing.agents, current: () => Effect.succeed(live) });
+    const place = await Effect.runPromise(later.sessions.place(key, { environment: other.name, mode: "none" }));
+    await Effect.runPromise(later.binder.bind(place.pool, key, place));
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    assert.deepEqual(await Effect.runPromise(later.sessions.sweep), [key]);
+    await letGo(other.none, key);
+    assert.ok(failing.asked.includes(`record ${other.namespace}/fs-uploading released into s-live`), failing.asked.join(", "));
+    assert.ok(!failing.asked.some((asked) => asked.startsWith("forget")), failing.asked.join(", "));
+  } finally {
+    stand.close();
+  }
+});
+
+test("a record of a workspace's release that cannot be read is written over by a save alone: its pod's end recorded where it saved; where it saved nothing, and where its binding is lost, or its pod broken, its binding kept, nothing forgotten, until the record can be read", async () => {
   // Unreadable once each workspace is bound, as a bind reads it first.
   const unread = { now: false };
   const unreadable = (agentsOf: NodeAgents): NodeAgents => ({
@@ -1420,31 +1521,39 @@ test("a record of a workspace's release that cannot be read is written over by a
     unread.now = true;
     await run(withKube((kube) => kube.remove("v1", "Pod", env.namespace, bound.pod)));
     assert.deepEqual(await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer))), [key]);
-    for (const deadline = Date.now() + 15_000; (await run(readLease(env.none, key))) !== null; await new Promise((resolve) => setTimeout(resolve, 100))) {
-      assert.ok(Date.now() < deadline, `its binding was not let go: ${recorded.asked.join(", ")}`);
+    const said = () => recorded.asked.filter((each) => each.startsWith("record") || each.startsWith("forget"));
+    if (asked === null) {
+      await keptAfter(env.none, key);
+      assert.deepEqual([(await run(readLease(env.none, key)))?.spec?.holderIdentity, said()], [bound.pod, []]);
+      // Read again, its end is tried again as it is next looked at, and what it was released into recorded.
+      unread.now = false;
+      await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer)));
     }
-    assert.deepEqual(
-      recorded.asked.filter((each) => each.startsWith("record")),
-      asked === null ? [] : [`record ${env.namespace}/fs-unread released into s-1`],
-      checkpoint,
-    );
+    await letGo(env.none, key);
+    assert.deepEqual(said(), [`record ${env.namespace}/fs-unread released into ${asked === null ? "none" : "s-1"}`], checkpoint);
   }
-  // Its binding let go as lost, its pod gone; and its pod released as broken, its bayma ended: neither writes it.
+  // Its binding let go as lost, its pod gone; and its pod released as broken, its bayma ended: neither writes it, nor lets it go.
   const env = await environment(1, { gvisor: true });
   const recorded = agents();
   const { binder, sessions } = await sessionsOf(options(env, 7290), unreadable(recorded.agents));
   const lease = { apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: { uid: "uid-gone", namespace: env.namespace, annotations: { "alasio.dev/binding-key": sessionKey("fs-unread-lost") } }, spec: { holderIdentity: "none-9" } };
   unread.now = true;
-  await Effect.runPromise(sessions.recordLost(env.none, lease));
+  assert.equal(await Effect.runPromise(sessions.recordLost(env.none, lease)), false);
   const key = sessionKey("fs-unread-broken");
   const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
   unread.now = false;
   const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
   unread.now = true;
   await run(withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 0 } } }] } })));
-  await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
-  for (const deadline = Date.now() + 15_000; !recorded.asked.some((each) => each.startsWith("detach")); await new Promise((resolve) => setTimeout(resolve, 100))) assert.ok(Date.now() < deadline, recorded.asked.join(", "));
-  assert.deepEqual(recorded.asked.filter((each) => each.startsWith("record")), []);
+  const live = () => Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
+  await live();
+  await leaseOnce(env.none, key, (held) => held?.metadata?.annotations?.["alasio.dev/releasing"] !== undefined, "it was not begun released");
+  await keptAfter(env.none, key);
+  assert.deepEqual(recorded.asked, []);
+  unread.now = false;
+  await live();
+  await letGo(env.none, key);
+  assert.deepEqual(recorded.asked, [`record ${env.namespace}/fs-unread-broken released into none`, `detach node-a ${env.namespace}/${bound.pod}`]);
 });
 
 test("a session's placement asks its pod's node agent to abort the release under way of it, for a bind; not of a pod being deleted, whose save keeps the session; and an agent of a release before, which answers 404, is taken as one that aborts none", async () => {
@@ -1578,7 +1687,7 @@ function workspaceAgents(): {
       forget: (ref) => Effect.sync(() => (calls.push(`forget ${name(ref)}`), void snapshots.delete(name(ref)))),
       discard: (node, ref, keep) => Effect.sync(() => (calls.push(`discard ${node} ${name(ref)} keeping ${keep.join(",") || "none"}`), cached.set(name(ref), (cached.get(name(ref)) ?? []).filter((digest) => keep.includes(digest))), true)),
       workspaces: (environment) => Effect.sync(() => [...snapshots.keys()].filter((each) => each.startsWith(`${environment}/`)).map((each) => ofName(each).workspace)),
-      collect: (ref) => Effect.sync(() => (calls.push(`collect ${name(ref)}`), [`${snapshots.get(name(ref))?.snapshot}-image`])),
+      collect: (ref, keep) => Effect.sync(() => (calls.push(`collect ${name(ref)}${keep.length === 0 ? "" : ` keeping ${keep.join(",")}`}`), [`${snapshots.get(name(ref))?.snapshot}-image`])),
       holdings: (node) => Effect.sync(() => ({ node, releases: [], cached: [...cached].map(([each, images]) => ({ ...ofName(each), images, bytes: 1, usedAt: "2026-10-17T12:00:00Z" })) })),
       createWorkspace: (ref, quotaBytes) => Effect.sync(() => (calls.push(`create ${name(ref)} ${quotaBytes}`), void files.set(name(ref), files.get(name(ref)) ?? new Map()))),
       removeWorkspace: (ref) => Effect.sync(() => (calls.push(`remove ${name(ref)}`), void files.delete(name(ref)))),
@@ -2394,8 +2503,8 @@ test("a restore whose container ran, then ended, before it was seen running fall
   assert.ok(recorded.asked.includes("forget fs-ran"), recorded.asked.join("\n"));
 });
 
-test("a restore whose resume its node's agent refused before it ran, as it refuses a request it does not take, or left paused, or that was never sent, as its node has no agent ready, is deferred, abandoned, its snapshot kept; one whose resume failed once its sandbox may have run falls back, never restored again", async () => {
-  for (const [status, outcome] of [[400, "deferred"], [504, "deferred"], ["unsent", "deferred"], [500, "fallback"], [undefined, "fallback"]] as const) {
+test("a restore whose resume its node's agent refused before it ran, as it refuses a request it does not take, or left paused, or that was never sent, as its node has no agent ready, or that it did not answer, is deferred, abandoned, its snapshot kept; one whose resume failed once its sandbox ran falls back, never restored again", async () => {
+  for (const [status, outcome] of [[400, "deferred"], [504, "deferred"], ["unsent", "deferred"], [undefined, "deferred"], [500, "fallback"]] as const) {
     const env = await environment(1, { gvisor: true });
     await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
     const snapshot = "20261017T120000000Z-00000013";
@@ -2492,35 +2601,36 @@ test("a restore reads nothing of the bucket but its prepare's own reads: of a wo
   assert.deepEqual(fresh.asked, []);
 });
 
-test("a release whose record cannot be written, which may leave a record its restore did not clear naming a snapshot the workspace moved on from, has the workspace's snapshots forgotten in the bucket and in every node's cache, so no bind restores what that record names", async () => {
-  for (const checkpoint of ["saves", "fails, ending it"] as const) {
-    const env = await environment(1, { gvisor: true });
-    const stand = await bayma();
-    const recorded = agents(checkpoint);
-    const unwritable: NodeAgents = {
-      ...recorded.agents,
-      nodes: Effect.succeed(["node-a", "node-b"]),
-      setReleased: (ref, into) => recorded.agents.setReleased(ref, into).pipe(Effect.andThen(Effect.fail(new NodeAgentError({ node: "node-a", call: "record the release", status: 503, reason: "workspace storage is not mounted on this node now" })))),
-    };
-    try {
-      const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0 }, unwritable);
-      const key = sessionKey("fs-unrecorded");
-      const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
-      const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
-      stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
-      assert.deepEqual(await Effect.runPromise(sessions.sweep), [key], checkpoint);
-      await letGo(env.none, key);
-      const into = checkpoint === "saves" ? "s-1" : "none";
-      // Tried four times in all, then forgotten everywhere.
-      assert.deepEqual(besidesDiscards(recorded.asked).slice(0, 6), [
-        `checkpoint node-a ${bound.pod}`,
-        ...Array.from({ length: 4 }, () => `record ${env.namespace}/fs-unrecorded released into ${into}`),
-        `forget ${env.namespace}/fs-unrecorded`,
-      ], checkpoint);
-      await discarded(recorded.asked, `discard node-a ${env.namespace}/fs-unrecorded keeping none`, `discard node-b ${env.namespace}/fs-unrecorded keeping none`);
-    } finally {
-      stand.close();
-    }
+test("a release whose record cannot be written keeps its binding, and what it saved, nothing forgotten: its pod, ended, is released into that once its record can be written, as it is next looked at", async () => {
+  const env = await environment(1, { gvisor: true });
+  const stand = await bayma();
+  const recorded = agents();
+  const away = { now: true };
+  const saved = { pod: "" };
+  const unwritable: NodeAgents = {
+    ...recorded.agents,
+    // What its save committed, of that pod.
+    current: () => Effect.succeed(saved.pod === "" ? null : { snapshot: "s-1", release: "r1", pod: saved.pod } as unknown as Manifest),
+    setReleased: (ref, into) => recorded.agents.setReleased(ref, into).pipe(Effect.andThen(away.now ? Effect.fail(new NodeAgentError({ node: "node-a", call: "record the release", status: 503, reason: "workspace storage is not mounted on this node now" })) : Effect.void)),
+  };
+  try {
+    const { binder, sessions } = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0 }, unwritable);
+    const key = sessionKey("fs-unrecorded");
+    const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
+    const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
+    saved.pod = bound.pod;
+    stand.status = { execsRunning: 0, execsQueued: 0, idleSinceMs: Date.now() - 600_000 };
+    assert.deepEqual(await Effect.runPromise(sessions.sweep), []);
+    // Tried four times in all, then kept.
+    assert.deepEqual(recorded.asked, [`checkpoint node-a ${bound.pod}`, ...Array.from({ length: 4 }, () => `record ${env.namespace}/fs-unrecorded released into s-1`)]);
+    assert.equal((await keptAfter(env.none, key))?.spec?.holderIdentity, bound.pod);
+    recorded.asked.length = 0;
+    away.now = false;
+    await Effect.runPromise(Effect.provide(sessions.live, Layer.fresh(KubeClient.layer)));
+    await letGo(env.none, key);
+    assert.deepEqual(recorded.asked, [`record ${env.namespace}/fs-unrecorded released into s-1`, `detach node-a ${env.namespace}/${bound.pod}`]);
+  } finally {
+    stand.close();
   }
 });
 
@@ -2736,14 +2846,12 @@ test("a restored pod whose spend keeps failing is spent again only once a minute
   assert.equal(resumedReason((await run(withKube((kube) => kube.read("v1", "Pod", env.namespace, name)))) as V1Pod | null), "SnapshotUnspent");
 });
 
-test("a restore whose readiness cannot be set falls back once its record's clear, begun beside it, is through, not cut short", async () => {
+test("a restore whose readiness cannot be set is deferred, its record, which names its snapshot until its pod is taken as restored, and its snapshot kept for the next try", async () => {
   const env = await environment(1, { gvisor: true });
   await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
   const snapshot = "20261017T120000000Z-00000016";
   const recorded = restoringAgents(manifestOf(env, "fs-unready", snapshot), { snapshot, release: "r1" });
-  // Its record cleared more slowly than its readiness is refused.
-  const agents: NodeAgents = { ...recorded.agents, setReleased: (ref, into) => Effect.sleep("300 millis").pipe(Effect.andThen(recorded.agents.setReleased(ref, into))) };
-  const { binder, sessions } = await sessionsOf(options(env, 7290), agents, (kube) => ({
+  const { binder, sessions } = await sessionsOf(options(env, 7290), { ...recorded.agents, abandon: () => Effect.succeed([]) }, (kube) => ({
     ...kube,
     patchPodStatus: (namespace, name, patch) =>
       name.includes("-restore-") && JSON.stringify(patch).includes("SnapshotUnspent") ? Effect.fail(new KubeApiError({ status: 500, cause: new Error("etcdserver: leader changed") })) : kube.patchPodStatus(namespace, name, patch),
@@ -2754,38 +2862,37 @@ test("a restore whose readiness cannot be set falls back once its record's clear
   const name = (await restorePodOf(env)).metadata?.name ?? "";
   await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", podIP: "127.0.0.1", podIPs: [{ ip: "127.0.0.1" }], containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-unready", state: { running: {} } }] } })));
   assert.match((await binding).message, /its readiness could not be set/u);
-  // Cleared as resumed, then forgotten with its snapshot as it falls back.
-  assert.deepEqual(recorded.asked.filter((asked) => asked.startsWith("record") || asked.startsWith("forget")), [
-    `record ${env.namespace}/fs-unready released into none`,
-    "forget fs-unready",
-    `record ${env.namespace}/fs-unready released into none`,
-  ]);
+  assert.deepEqual(recorded.asked.filter((asked) => asked.startsWith("record") || asked.startsWith("forget")), []);
+  assert.equal(recorded.state.released?.snapshot, snapshot);
 });
 
-test("a restore whose record cannot be cleared once its sandbox resumed falls back, its snapshots forgotten, rather than leave its session bound with a record that names the snapshot it moves on from; its next bind is not restored from it", async () => {
+test("a restore whose record cannot be told cleared once its sandbox resumed leaves its pod, which runs, for the next bind to take on once its Lease goes unrenewed, clearing the record then: nothing is forgotten", async () => {
   const env = await environment(2, { gvisor: true });
   await run(withKube((kube) => kube.create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "gvisor-r1" }, handler: "runsc-r1" } as never)).pipe(Effect.ignore));
   const snapshot = "20261017T120000000Z-0000002c";
   const recorded = restoringAgents(manifestOf(env, "fs-uncleared", snapshot), { snapshot, release: "r1" });
-  // Its record can be written no more, as workspace storage on the node is away: neither cleared nor written over.
+  // Its record can be written no more for now, as workspace storage on the node is away.
+  const away = { now: true };
   const agents: NodeAgents = {
     ...recorded.agents,
-    setReleased: () => Effect.fail(new NodeAgentError({ node: "node-a", call: "record the release", status: 503, reason: "workspace storage is not mounted on this node now" })),
+    setReleased: (ref, into) => (away.now ? Effect.fail(new NodeAgentError({ node: "node-a", call: "record the release", status: 503, reason: "workspace storage is not mounted on this node now" })) : recorded.agents.setReleased(ref, into)),
   };
   const { binder, sessions } = await sessionsOf(options(env, 7290), agents);
   const key = sessionKey("fs-uncleared");
   const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
-  const counted = await added("alasio.sandbox.restores", async () => {
-    const binding = Effect.runPromise(Effect.flip(binder.bind(placement.pool, key, placement)));
-    await runs(env, (await restorePodOf(env)).metadata?.name ?? "");
-    assert.match((await binding).message, /its record of its release could not be cleared/u);
-  });
-  assert.deepEqual(counted, { "alasio.sandbox.restore.outcome=fallback,alasio.sandbox.restore.fallback=restore": 1 });
-  assert.ok(recorded.asked.includes("forget fs-uncleared"), recorded.asked.join("\n"));
-  // Its record names the snapshot still, as nothing could clear it: its next bind finds nothing of it to restore, and binds a free pod.
+  const binding = Effect.runPromise(Effect.flip(binder.bind(placement.pool, key, placement)));
+  const pod = (await restorePodOf(env)).metadata?.name ?? "";
+  await runs(env, pod);
+  assert.match((await binding).message, /its record of its release could not be cleared/u);
+  assert.ok(!recorded.asked.includes("forget fs-uncleared"), recorded.asked.join("\n"));
   assert.equal(recorded.state.released?.snapshot, snapshot);
-  const again = await added("alasio.sandbox.restores", async () => assert.match((await Effect.runPromise(binder.bind(placement.pool, key, placement))).pod, /^none-/u));
-  assert.deepEqual(again, { "alasio.sandbox.restore.outcome=fallback,alasio.sandbox.restore.fallback=prepare": 1 });
+  const left = await run(readLease(env.none, key));
+  assert.ok(left && left.spec?.holderIdentity === undefined);
+  // Unrenewed for as long as makes it another's to take.
+  away.now = false;
+  await run(withKube((kube) => kube.replace({ ...left, spec: { ...left.spec, renewTime: "2026-01-01T00:00:00.000000Z" } } as BindingLease)));
+  assert.equal((await Effect.runPromise(binder.bind(placement.pool, key, placement))).pod, pod);
+  assert.equal(recorded.state.released, null);
 });
 
 test("a forget of a workspace's snapshots goes on in every ready node's cache where the bucket's fails, and asks a node's agent that declines, as other work on the workspace runs, again", async () => {
@@ -2851,7 +2958,7 @@ test("a forget of a workspace's snapshots holds off nothing that follows it whil
   }
 });
 
-test("a bound pod ending whose save cannot even begin, as its pod cannot be read, leaves its workspace's record empty, as it was while bound: its next bind restores nothing", async () => {
+test("a bound pod ending whose save cannot even begin, as its pod cannot be read, keeps its binding, and is saved as it is next looked at, its bayma holding its stop still", async () => {
   const env = await environment(1, { gvisor: true, holdsStop: true });
   const recorded = agents();
   const records = new Map<string, Released | null>();
@@ -2869,17 +2976,17 @@ test("a bound pod ending whose save cannot even begin, as its pod cannot be read
   const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
   await run(withKube((kube) => kube.remove("v1", "Pod", env.namespace, bound.pod)));
   unread.pod = bound.pod;
+  const drain = () => Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer)));
   const counted = await added("alasio.sandbox.stop_releases", async () => {
-    await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer)));
-    // Its bayma, holding a stop no save comes for, ends at its grace's end, as kubelet would end it: here at once.
-    await run(withKube((kube) => kube.patchPodStatus(env.namespace, bound.pod, { status: { containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-0", state: { terminated: { exitCode: 0 } } }] } })));
-    for (const deadline = Date.now() + 15_000; (await run(readLease(env.none, key))) !== null; await new Promise((resolve) => setTimeout(resolve, 100))) {
-      assert.ok(Date.now() < deadline, `its binding was not let go: ${recorded.asked.join(", ")}`);
-    }
+    assert.deepEqual(await drain(), [key]);
+    await leaseOnce(env.none, key, (held) => unread.pod === "" && held?.metadata?.annotations?.["alasio.dev/releasing"] === undefined, "its end did not fail");
+    assert.deepEqual(recorded.asked, []);
+    // Once what its release's failure leaves is set right, in the background.
+    await eventually("its end begun again", async () => ((await drain()).length > 0 ? true : undefined));
+    await letGo(env.none, key);
   });
-  assert.deepEqual(counted, { "alasio.sandbox.stop_release.outcome=error": 1 });
-  assert.equal(records.get(`${env.namespace}/fs-unbegun`) ?? null, null);
-  assert.ok(!recorded.asked.some((each) => each.startsWith("checkpoint")), recorded.asked.join(", "));
+  assert.deepEqual(counted, { "alasio.sandbox.stop_release.outcome=error": 1, "alasio.sandbox.stop_release.outcome=snapshotted": 1 });
+  assert.equal(records.get(`${env.namespace}/fs-unbegun`)?.snapshot, "s-1");
 });
 
 test("what a restore attached beside a prepare that failed is detached: the restore deferred where the failure may pass, fallen back where its snapshot is corrupt", async () => {
@@ -2954,7 +3061,7 @@ test("a bound pod ended by other than the gateway, as a drain ends one, is saved
   await countedReleased(env.namespace, "deleted", deletedBefore);
 });
 
-test("a bound pod ending whose binding another releases, as a broken one's is, is begun released once, however long its pod takes to go", async () => {
+test("a bound pod ending whose binding another releases, as a broken one's is, is looked at again for as long as it is there, as that release may be left part way, and released by none meanwhile", async () => {
   const env = await environment(1, { gvisor: true, holdsStop: true });
   const recorded = agents();
   const { binder, sessions } = await sessionsOf(options(env, 7290), recorded.agents);
@@ -2969,7 +3076,8 @@ test("a bound pod ending whose binding another releases, as a broken one's is, i
   assert.deepEqual(await drain(), [key]);
   // Its release one of none, as another's runs.
   await new Promise((resolve) => setTimeout(resolve, 1_000));
-  assert.deepEqual(await drain(), []);
+  assert.deepEqual(await drain(), [key]);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
   assert.deepEqual(recorded.asked, []);
 });
 

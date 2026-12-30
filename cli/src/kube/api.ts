@@ -50,6 +50,7 @@ const KINDS = {
   RoleBinding: { apiVersion: "rbac.authorization.k8s.io/v1", plural: "rolebindings", namespaced: true },
   ServiceAccount: { apiVersion: "v1", plural: "serviceaccounts", namespaced: true },
   ConfigMap: { apiVersion: "v1", plural: "configmaps", namespaced: true },
+  PersistentVolume: { apiVersion: "v1", plural: "persistentvolumes", namespaced: false },
   Secret: { apiVersion: "v1", plural: "secrets", namespaced: true },
   PersistentVolumeClaim: { apiVersion: "v1", plural: "persistentvolumeclaims", namespaced: true },
   Service: { apiVersion: "v1", plural: "services", namespaced: true },
@@ -153,6 +154,17 @@ export interface KubeconfigRef {
 }
 
 /** A kubelet's configuration, as far as alasio reads it: its eviction thresholds, by signal. */
+/** What a kubelet measures of a filesystem of its node's. */
+export interface FilesystemStats {
+  readonly availableBytes?: number;
+  readonly capacityBytes?: number;
+}
+
+/** What a kubelet measures of its node (`/stats/summary`): its own filesystem, and the one its images are kept on. */
+export interface NodeStats {
+  readonly node?: { readonly fs?: FilesystemStats; readonly runtime?: { readonly imageFs?: FilesystemStats } };
+}
+
 export interface KubeletConfiguration {
   readonly evictionSoft?: Readonly<Record<string, string>>;
   readonly evictionHard?: Readonly<Record<string, string>>;
@@ -228,6 +240,8 @@ export class KubeApi extends Context.Service<KubeApi, {
   readonly nodePods: (node: string) => Effect.Effect<readonly V1Pod[], KubeApiError>;
   /** The configuration the kubelet of `node` runs with, as the API server's proxy of its /configz answers: its eviction thresholds among it. */
   readonly kubeletConfig: (node: string) => Effect.Effect<KubeletConfiguration, KubeApiError>;
+  /** What the kubelet of `node` measures of it, as the API server's proxy of its /stats/summary answers: its disk among it. */
+  readonly nodeStats: (node: string) => Effect.Effect<NodeStats, KubeApiError>;
   /** The values now of the external metric `name` in `namespace`, of what `labelSelector` selects, as the API's external metrics answer them (KEDA's). */
   readonly externalMetric: (namespace: string, name: string, labelSelector: string) => Effect.Effect<readonly string[], KubeApiError>;
 }>()("alasio/kube/KubeApi") {
@@ -477,6 +491,7 @@ function makeKubeApi(kubeConfig: KubeConfig, busyUntil: number | undefined): Kub
       }).pipe(Effect.map(({ items }) => (items ?? []).map(({ value }) => value))),
     nodePods: (node) =>
       json<{ readonly items?: readonly V1Pod[] | null }>({ method: "GET", path: `/api/v1/nodes/${encodeURIComponent(node)}/proxy/pods` }).pipe(Effect.map(({ items }) => items ?? [])),
+    nodeStats: (node) => json<NodeStats>({ method: "GET", path: `/api/v1/nodes/${encodeURIComponent(node)}/proxy/stats/summary` }),
     kubeletConfig: (node) =>
       json<{ readonly kubeletconfig?: KubeletConfiguration }>({ method: "GET", path: `/api/v1/nodes/${encodeURIComponent(node)}/proxy/configz` }).pipe(Effect.map(({ kubeletconfig }) => kubeletconfig ?? {})),
     list: <T extends KubernetesObject>(kind: Kind, { namespace, labelSelector, fieldSelector }: ListOptions = {}) =>

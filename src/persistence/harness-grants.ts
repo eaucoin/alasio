@@ -75,7 +75,7 @@ const storeReach = (schema: string, store: string, kind: "claude" | "codex"): Re
   const { sessions, claim } = grantOf(schema);
   const all = "select, insert, update, delete";
   const bySession = (column: string): Reach => ({ privileges: all, using: `${column} = any (${sessions})`, check: claim(column) });
-  if (kind === "claude") return { entries: bySession("session_id"), summaries: bySession("session_id") };
+  if (kind === "claude") return { entries: bySession("session_id"), summaries: bySession("session_id"), reconciled: bySession("session_id") };
   const rollouts = `name in (select name from ${store}.rollouts where thread_id = any (${sessions}))`;
   return { rollouts: bySession("thread_id"), rollout_chunks: { privileges: all, using: rollouts, check: rollouts } };
 };

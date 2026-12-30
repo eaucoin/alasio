@@ -18,8 +18,8 @@ test("the node image is built from the k3s image, the gVisor releases, each with
     `--build-arg=STARGZ_VERSION=${pins.stargz.version}`,
     `--build-arg=STARGZ_SHA256=${pins.stargz.sha256}`,
   ]);
-  // The current release, then at most the one before it.
-  assert.match(NODE_BUILD_ARGS[1] ?? "", /^--build-arg=GVISOR_RELEASES=[^\s:]+:[0-9a-f]{128}( [^\s:]+:[0-9a-f]{128})?$/u);
+  // The current release, then those before it that saved sessions may be of.
+  assert.match(NODE_BUILD_ARGS[1] ?? "", /^--build-arg=GVISOR_RELEASES=[^\s:]+:[0-9a-f]{128}( [^\s:]+:[0-9a-f]{128})*$/u);
   assert.match(pins.k3s.image, new RegExp(`^rancher/k3s:${pins.k3s.version.replace("+", "-")}@sha256:[0-9a-f]{64}$`, "u"));
 });
 

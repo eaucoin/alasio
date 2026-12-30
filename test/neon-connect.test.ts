@@ -120,6 +120,7 @@ describe("Neon, answering", () => {
         assert.equal(neon.lake, true);
         assert.deepEqual(yield* Effect.promise(tables), [
           "claude_sessions.entries",
+          "claude_sessions.reconciled",
           "claude_sessions.summaries",
           "codex_sessions.rollout_chunks",
           "codex_sessions.rollouts",

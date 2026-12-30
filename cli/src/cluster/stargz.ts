@@ -2,8 +2,10 @@
  * Lazy pulling on the nodes alasio makes: stargz-snapshotter's own daemon,
  * containerd-stargz-grpc, beside k3s's containerd, as its snapshotter, under a name of
  * its own (SNAPSHOTTER), as k3s always registers its builtin `stargz`. An eStargz layer
- * is mounted from the registry as it is read, and fetched whole in the background; any
- * other layer is pulled whole, as overlayfs would.
+ * is mounted from the registry as it is read, each file kept once it was; any other layer
+ * is pulled whole, as overlayfs would. The daemon fetches nothing else of it: which layers a
+ * node has whole, and which only while sessions use them, is the node agent's
+ * (../../../src/node-agent/languages.ts).
  *
  * The daemon, not k3s's builtin plugin: k3s's containerd dies with k3s, and the builtin
  * plugin's mounts with it, so every lazily pulled pod would stop at each restart of k3s,
@@ -26,14 +28,15 @@ export const STARGZ_SOCKET = "/run/containerd-stargz-grpc/containerd-stargz-grpc
 /** The daemon's configuration. */
 export const STARGZ_CONFIG = "/etc/containerd-stargz-grpc/config.toml";
 /**
- * The soft limit of Go's on the heap of the daemon and of its FUSE manager, which inherits
- * its environment. Unbounded, the manager's heap grew to 311 MB with a 2.1 GB image lazily
- * mounted and fetched, and kept 184 MB once it was gone, most of it garbage not collected
- * yet; at 128 MiB it held 129 MB, and starts took as long. What lives is about 45 MB of
- * the manager's own, and 45 MB more for each 2 GB image mounted (measured in CI), which
- * the limit does not bound: past it, Go collects more often.
+ * How much garbage Go lets the heap of the daemon and of its FUSE manager, which inherits its
+ * environment, gather between collections, as a percentage of what lives on it (GOGC): half,
+ * not Go's default of as much again. No limit in bytes (GOMEMLIMIT): what lives on the
+ * manager's heap grows with the files the node's pods have opened, about 45 MB of its own and
+ * more for each image and each language in use, and past a limit Go collects without pause. At
+ * 128 MiB, a Go session, whose toolchain opens thousands of files, had the manager spend more
+ * than half of the machine's busy time collecting, and each `go list` took seconds.
  */
-export const STARGZ_MEMORY_LIMIT = "128MiB";
+export const STARGZ_GOGC = "50";
 /**
  * The socket of the daemon's FUSE manager, which serves the layers it mounts. The daemon
  * starts a manager only where no socket is there, and mounts its snapshots' layers again
@@ -55,8 +58,7 @@ export const STARGZ_EXECUTABLES = ["containerd-stargz-grpc", "stargz-fuse-manage
 const tomlString = (value: string): string => JSON.stringify(value);
 
 /**
- * How much of a layer the daemon asks a registry for at once, as it fetches in the background
- * and as a file is read: 1 MiB. At the daemon's default, 50 kB, the sessions' 2.1 GiB agent
+ * How much of a layer the daemon asks a registry for at once, as a file is read: 1 MiB. At the daemon's default, 50 kB, the sessions' 2.1 GiB agent
  * image, pulled lazily, was fetched whole in the background in 17 min on a runner's host,
  * and had not been in 30 min in Docker, its sessions reading from the registry all that
  * while, and its files read whole 5 min on took 611 to 1168 s; at 1 MiB, fetched whole in 8
@@ -67,25 +69,21 @@ const CHUNK_BYTES = 1024 * 1024;
 
 /**
  * How much of a file the daemon holds in memory at once as it merges the file's chunks into one
- * backing file for FUSE passthrough: 32 MiB, within its memory limit (STARGZ_MEMORY_LIMIT), as
- * measured.
+ * backing file for FUSE passthrough: 32 MiB, not the daemon's default of 400 MB.
  */
 const MERGE_BUFFER_BYTES = 32 * 1024 * 1024;
 
 /**
- * The daemon's configuration on a node pulling through `registries`: its background fetch,
- * which fetches every layer whole so a pod reads nothing from the registry once it is done,
- * one layer at a time, so it takes less of the network a pod's start reads its layers
- * over (in CI, a 2.1 GB image started in 0.7–1.3 s so, and 1.0–3.2 s with the
- * default two), in chunks of CHUNK_BYTES; one range at a time in each request it makes of a
+ * The daemon's configuration on a node pulling through `registries`: no background fetch, which
+ * would fetch every layer whole, the languages no session of the node uses among them, most of
+ * the image; what it reads in chunks of CHUNK_BYTES; one range at a time in each request it makes of a
  * registry; its FUSE manager on, which keeps its mounts; and each mirror it can reach as it
  * is, ahead of the registry itself, which it reads last. Pure, for tests.
  *
  * One range at a time, as ghcr.io's blobs answer a request of more than one range with 501
  * Not Implemented (pkg-containers.githubusercontent.com, which its blobs redirect to), which
  * the daemon neither retries nor falls back from (it falls back on 400 alone, as gcr.io
- * answers). A file read as its layer is fetched in the background, some of its chunks fetched
- * already and others not, asks for those others at once, in ranges apart: refused so, the read
+ * answers). A file read with some of its chunks fetched already and others not asks for those others at once, in ranges apart: refused so, the read
  * failed with EIO in the pod, as a 9.0.0 workspace-mount's of its juicefs did in CI. Asked for
  * as one range covering them, it reads again what was fetched between them, no more.
  *
@@ -106,7 +104,7 @@ export function stargzConfig(registries: Registries | undefined, passthrough: bo
     });
   return [
     "# stargz-snapshotter's daemon on a node alasio makes: alasio writes this file.",
-    "max_concurrency = 1",
+    "no_background_fetch = true",
     "",
     "[blob]",
     "force_single_range_mode = true",

@@ -378,6 +378,9 @@ async function withBucket(
   }
 }
 
+/** `requests` but the looks at what a checkpoint's commit is written over, which it makes as its image goes up. */
+const writes = (requests: readonly string[]): string[] => requests.filter((each) => !/^GET .*\/current\.json$/u.test(each));
+
 /** `requests`, as the fake store records them, with each run of heads in a row sorted, as the agent looks at the files of images at once. */
 const headsSorted = (requests: readonly string[]): string[] => {
   const sorted: string[] = [];
@@ -730,11 +733,12 @@ test("a checkpoint saves the sandbox with its release's runsc, uploads its image
         podTemplate: POD_TEMPLATE,
         layers: [{ digest: image.digest, files }],
         bytes: files.reduce((sum, { bytes }) => sum + bytes, 0),
+        pod: POD,
         durability: "store",
       });
       const prefix = `main/fs-abc/layers/${image.digest}`;
       // Its image's files, each then looked at, then its manifest, then the commit.
-      assert.deepEqual(headsSorted(s3.requests), headsSorted([
+      assert.deepEqual(headsSorted(writes(s3.requests)), headsSorted([
         ...IMAGE_FILES.map((path) => `PUT ${prefix}/${path}`),
         ...IMAGE_FILES.map((path) => `HEAD ${prefix}/${path}`),
         `PUT main/fs-abc/manifests/${snapshot}.json`,
@@ -786,7 +790,7 @@ test("the checkpoint of a sandbox restored from a snapshot, which tracks its wri
       assert.deepEqual(layers, base.layers);
       assert.equal(delta.bytes, own.files.reduce((sum, { bytes }) => sum + bytes, 0) + base.bytes);
       // Only its own image goes up; the one it refers to is looked at, as it was put.
-      assert.deepEqual(headsSorted(s3.requests.slice(asked)), headsSorted([
+      assert.deepEqual(headsSorted(writes(s3.requests.slice(asked))), headsSorted([
         ...IMAGE_FILES.map((path) => `PUT main/fs-abc/layers/${own.digest}/${path}`),
         ...IMAGE_FILES.map((path) => `HEAD main/fs-abc/layers/${own.digest}/${path}`),
         ...IMAGE_FILES.map((path) => `HEAD main/fs-abc/layers/${baseImage.digest}/${path}`),
@@ -901,7 +905,7 @@ test("a checkpoint taken in one pass uploads its image's files all at once, each
         assert.deepEqual(own.files, filesOf(join(there.cacheDir, "main", "fs-abc", "layers", own.digest)));
         assert.equal(delta.durability, "store");
         // Its own files went up, then its manifest and its commit, at once: no look at the bucket before.
-        const committing = s3.requests.slice(asked, s3.requests.indexOf("PUT main/fs-abc/current.json", asked) + 1);
+        const committing = writes(s3.requests.slice(asked, s3.requests.indexOf("PUT main/fs-abc/current.json", asked) + 1));
         assert.deepEqual(committing.toSorted(), [
           ...IMAGE_FILES.map((path) => `PUT main/fs-abc/layers/${own.digest}/${path}`),
           `PUT main/fs-abc/manifests/${delta.snapshot}.json`,
@@ -1155,6 +1159,9 @@ test("a release's snapshot whose chain is due is compacted into one image, at th
         assert.equal(delta.layers.length, 2);
         const compacted = yield* compactedFrom(there.agent, delta.snapshot);
         assert.ok(compacted);
+        // Its id sorts right after that of the one it is compacted from, whose next, saved meanwhile elsewhere, is later than both.
+        const at = ({ snapshot }: Manifest) => Date.parse(snapshot.replace(/^(\d{4})(\d\d)(\d\dT\d\d)(\d\d)(\d\d)(\d{3}Z)-.*$/u, "$1-$2-$3:$4:$5.$6"));
+        assert.equal(at(compacted), at(delta) + 1);
         const [own] = delta.layers;
         assert.ok(own);
         const layersDir = join(there.cacheDir, "main", "fs-abc", "layers");
@@ -1312,11 +1319,11 @@ test("a checkpoint under a release that writes its summary reads its image's des
       assert.equal(endedSpan("alasio.node_agent.checkpoint").attributes["alasio.snapshot.summary.save.pause_ms"], undefined);
       assert.ok(!described.find((args) => args.includes("checkpoint"))?.some((arg) => arg.startsWith("--summary-file=")));
       assert.deepEqual(described.filter((args) => args.includes("inspect") || args.includes("layers")).map((args) => args.slice(2, 4).join(" ")), ["image inspect", "image layers"]);
-      // Its summary not written: the checkpoint fails, what it staged gone, its snapshot forgotten as a failed release's is.
+      // Its summary not written: the checkpoint fails, what it staged gone.
       writeFileSync(join(there.releases.dirOf(RELEASE), "no-summary"), "");
       there.releases.runs(CONTAINER, RELEASE, SESSIONS, POD);
       assert.match(failure(yield* Effect.exit(there.agent.checkpoint(request("fs-abc")))), /checkpoint --summary-file of 20260921\.0-eaucoin\.8 failed: its summary is not one: .*ENOENT/u);
-      assert.equal(cachesAny(there, "fs-abc"), false);
+      assert.deepEqual(readdirSync(join(there.cacheDir, "main", "fs-abc", "layers")).filter((name) => name.startsWith(".")), []);
     }).pipe(Effect.provide(TracingLayer))
   ));
 
@@ -2278,7 +2285,7 @@ test("a snapshot is committed only once each image it refers to is in the bucket
         assert.deepEqual(yield* there.agent.current(workspace), delta);
       }
 
-      // Lost, and not in this node's cache either: no snapshot of it can be committed, and the one it had is forgotten.
+      // Lost, and not in this node's cache either: no snapshot of it can be committed.
       const latest = yield* there.agent.current(workspace);
       assert.ok(latest);
       yield* restored();
@@ -2288,13 +2295,14 @@ test("a snapshot is committed only once each image it refers to is in the bucket
       writeFileSync(join(there.cacheDir, "main", "fs-abc", "layers", latestImage.digest, "pages.img"), "changed on the disk");
       assert.equal(
         failure(yield* Effect.exit(there.agent.checkpoint(request("fs-abc")))),
-        `checkpointing main/fs-abc failed: the snapshot of main/fs-abc is corrupt: its image ${latestImage.digest} is not in the bucket as it was put, and this node's cache holds other files of it; its snapshot is forgotten, as the workspace has moved on since it was taken`,
+        `checkpointing main/fs-abc failed: the snapshot of main/fs-abc is corrupt: its image ${latestImage.digest} is not in the bucket as it was put, and this node's cache holds other files of it; its snapshot before it, if any, is kept`,
       );
-      assert.equal(yield* there.agent.current(workspace), null);
+      // Nothing is committed over none, as its sandbox's restore spent the one before.
+      assert.equal((yield* there.agent.current(workspace))?.snapshot, latest.snapshot);
     })
   ));
 
-test("a snapshot whose first upload began the collection's grace ago, less the clocks' skew, or longer is not committed: a release's is forgotten, as a checkpoint that fails forgets it", () =>
+test("a snapshot whose first upload began the collection's grace ago, less the clocks' skew, or longer is not committed, the one before it kept", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
       yield* TestClock.setTime(Date.now());
@@ -2321,15 +2329,13 @@ test("a snapshot whose first upload began the collection's grace ago, less the c
       assert.deepEqual(yield* here.agent.current(workspace), committed.value);
       assert.match(
         failure(yield* heldFor(within)),
-        new RegExp(`^checkpointing main/fs-abc failed: the snapshot ${SNAPSHOT_ID} of main/fs-abc is not committed: its upload began 3300 s ago, 55 min or more, by when a collection may have taken what it uploaded; its snapshot is forgotten, as the workspace has moved on since it was taken$`, "u"),
+        new RegExp(`^checkpointing main/fs-abc failed: the snapshot ${SNAPSHOT_ID} of main/fs-abc is not committed: its upload began 3300 s ago, 55 min or more, by when a collection may have taken what it uploaded; its snapshot before it, if any, is kept$`, "u"),
       );
-      assert.equal(yield* here.agent.current(workspace), null);
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
-      assert.equal(cachesAny(here, "fs-abc"), false);
+      assert.deepEqual(yield* here.agent.current(workspace), committed.value);
     }).pipe(Effect.provide(TestClock.layer()))
   ));
 
-test("a checkpoint of a container no sandbox runs, as one whose release is asked again once the checkpoint before it ended its sandbox, keeps the workspace's snapshot, restorable, and says so", () =>
+test("a checkpoint of a container no sandbox runs is the snapshot a release took of its pod before, which ended its sandbox, as its asker may have ended before it heard of it; where that was another pod's, it fails, the snapshot kept, restorable, and says so", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
       const here = yield* node("node-1");
@@ -2337,8 +2343,9 @@ test("a checkpoint of a container no sandbox runs, as one whose release is asked
       const kept = keysOf(s3, "main/fs-abc/");
       // Its container gone with its sandbox, which runsc finds no state of.
       const gone = "d".repeat(64);
+      assert.deepEqual(yield* here.agent.checkpoint(request("fs-abc", gone)), taken);
       assert.match(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", gone)))),
+        failure(yield* Effect.exit(here.agent.checkpoint({ ...request("fs-abc", gone), pod: "fs-abc124" }))),
         /^checkpointing main\/fs-abc failed: .*container does not exist.*; its snapshot is kept, as no sandbox of the container was reached$/u,
       );
       assert.deepEqual(keysOf(s3, "main/fs-abc/"), kept);
@@ -2347,82 +2354,100 @@ test("a checkpoint of a container no sandbox runs, as one whose release is asked
     })
   ));
 
-test("a checkpoint that fails forgets the workspace's snapshot, which the workspace has moved on from, and says so", () =>
+test("a release's checkpoint that fails keeps the workspace's snapshot before it, which a live one's restore may be of still, and says so", () =>
   withBucket(({ s3, node }) =>
     Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
       const here = yield* node("node-1");
-      yield* here.agent.checkpoint(request("fs-abc"));
+      const before = yield* here.agent.checkpoint(request("fs-abc"));
+      const kept = keysOf(s3, "main/fs-abc/");
+      const fails = (what: RegExp, containerId?: string) =>
+        Effect.gen(function*() {
+          const why = failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", containerId))));
+          assert.match(why, what);
+          assert.ok(why.startsWith("checkpointing main/fs-abc failed: ") && why.endsWith("; its snapshot before it, if any, is kept"), why);
+          assert.deepEqual(yield* here.agent.current(workspace), before);
+          assert.deepEqual(kept.filter((key) => !s3.objects.has(key)), []);
+        });
 
       // runsc fails.
       writeFileSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"), "");
-      assert.equal(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc")))),
-        `checkpointing main/fs-abc failed: runsc checkpoint of ${RELEASE} failed: checkpoint failed: the sandbox is gone; its snapshot is forgotten, as the workspace has moved on since it was taken`,
-      );
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
-      assert.equal(cachesAny(here, "fs-abc"), false);
-      assert.equal(yield* here.agent.current({ environment: "main", workspace: "fs-abc" }), null);
+      yield* fails(/runsc checkpoint of .* failed: checkpoint failed: the sandbox is gone/u);
       rmSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"));
 
-      // The commit fails, after the image went up: it goes too.
-      yield* here.agent.checkpoint(request("fs-abc"));
+      // The commit fails, after the image went up.
       s3.refuse = (method, key) => (method === "PUT" && key === "main/fs-abc/current.json" ? 500 : null);
-      assert.match(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", OTHER_CONTAINER)))),
-        /^checkpointing main\/fs-abc failed: the bucket's upload of main\/fs-abc\/current\.json failed: 500 InternalError refused, as the test asks; its snapshot is forgotten, as the workspace has moved on since it was taken$/u,
-      );
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
-      assert.equal(cachesAny(here, "fs-abc"), false);
+      yield* fails(/the bucket's upload of main\/fs-abc\/current\.json failed: 500 InternalError refused, as the test asks/u, OTHER_CONTAINER);
       s3.refuse = () => null;
 
       // An image saved by another release than the sandbox's is no snapshot of it.
-      yield* here.agent.checkpoint(request("fs-abc"));
       writeFileSync(join(here.releases.dirOf(RELEASE), "saved-by"), "release-20260801.0-eaucoin.1");
-      assert.equal(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc")))),
-        `checkpointing main/fs-abc failed: the snapshot of main/fs-abc is corrupt: its image says runsc release-20260801.0-eaucoin.1 saved it, not release-${RELEASE}; its snapshot is forgotten, as the workspace has moved on since it was taken`,
-      );
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
+      yield* fails(/is corrupt: its image says runsc release-20260801\.0-eaucoin\.1 saved it/u);
       rmSync(join(here.releases.dirOf(RELEASE), "saved-by"));
 
-      // A checkpoint stopped before it is done forgets it too; meanwhile what else is asked
-      // of the workspace waits, and what is asked of another does not.
-      yield* here.agent.checkpoint(request("fs-abc"));
+      // The bucket holds the image otherwise than it was put, as an upload that failed silently would leave it.
+      s3.refuse = (method, key) => (method === "HEAD" && key.endsWith("/pages.img") ? 404 : null);
+      yield* fails(/its image [0-9a-f]{64} is not in the bucket as it was put/u);
+      s3.refuse = () => null;
+
+      // One stopped before it is done; meanwhile what else is asked of the workspace waits, and what is asked of another does not.
       writeFileSync(join(here.releases.dirOf(RELEASE), "hang-checkpoint"), "");
       const runs = here.releases.calls(RELEASE).length;
       const stopped = yield* Effect.forkChild(here.agent.checkpoint(request("fs-abc")));
       while (here.releases.calls(RELEASE).length === runs) yield* Effect.sleep("20 millis");
-      const waiting = yield* Effect.forkChild(here.agent.collect({ environment: "main", workspace: "fs-abc" }));
+      const waiting = yield* Effect.forkChild(here.agent.collect(workspace));
       yield* here.agent.forget({ environment: "main", workspace: "fs-other" });
       yield* Effect.sleep("100 millis");
       assert.equal(waiting.pollUnsafe(), undefined);
       yield* Fiber.interrupt(stopped);
-      assert.deepEqual(yield* Fiber.join(waiting), []);
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
-      assert.equal(cachesAny(here, "fs-abc"), false);
-      rmSync(join(here.releases.dirOf(RELEASE), "hang-checkpoint"));
-      const other = yield* here.agent.checkpoint(request("fs-other"));
+      yield* Fiber.join(waiting);
+      assert.deepEqual(yield* here.agent.current(workspace), before);
+    })
+  ));
 
-      // The bucket holds the image otherwise than it was put, as an upload that failed silently would leave it.
-      s3.refuse = (method, key) => (method === "HEAD" && key.endsWith("/pages.img") ? 404 : null);
-      assert.match(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc")))),
-        /^checkpointing main\/fs-abc failed: the snapshot of main\/fs-abc is corrupt: its image [0-9a-f]{64} is not in the bucket as it was put; its snapshot is forgotten/u,
-      );
-      assert.deepEqual(keysOf(s3, "main/fs-abc/"), []);
+test("a checkpoint that ends once the workspace runs in another sandbox, saved on another node since, commits nothing over that one's snapshot; one whose commit's answer is lost, or written as another node's compaction commits, stands", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const late = yield* node("node-1");
+      const next = yield* node("node-2");
+      let letGo = () => {};
+      const held = new Promise<void>((resolve) => (letGo = resolve));
+      let putting = () => {};
+      const put = new Promise<void>((resolve) => (putting = resolve));
+      s3.holdPut = (key) => (key.startsWith("main/fs-abc/layers/") ? (putting(), held) : null);
+      const checkpoint = yield* Effect.forkChild(Effect.exit(late.agent.checkpoint(request("fs-abc"))));
+      yield* Effect.promise(() => put);
+      s3.holdPut = () => null;
+      const committed = yield* next.agent.checkpoint(request("fs-abc", OTHER_CONTAINER));
+      letGo();
+      assert.match(failure(yield* Fiber.join(checkpoint)), new RegExp(`is not committed: the workspace's current snapshot is ${committed.snapshot}, taken after it; `, "u"));
+      assert.deepEqual(yield* next.agent.current(workspace), committed);
+
+      // Written as its answer is lost: told by reading it again.
+      let lost = 0;
+      s3.refuse = (method, key) => {
+        if (method !== "PUT" || key !== "main/fs-abc/current.json" || lost > 0) return null;
+        lost += 1;
+        const [named] = keysOf(s3, "main/fs-abc/manifests/").slice(-1);
+        s3.objects.set(key, s3.objects.get(named ?? "") ?? Buffer.alloc(0));
+        return 400;
+      };
+      // Its manifest is in the bucket by then, as the two are written at once: its commit waits for it.
+      s3.holdPut = (key) => (key === "main/fs-abc/current.json" ? new Promise((resolve) => setTimeout(resolve, 200)) : null);
+      const answered = yield* next.agent.checkpoint(request("fs-abc", OTHER_CONTAINER));
       s3.refuse = () => null;
+      assert.deepEqual(yield* next.agent.current(workspace), answered);
 
-      // Forgetting fails too: said as well.
-      s3.refuse = (method, key) => (key.startsWith("main/fs-other/") && method !== "GET" ? 503 : null);
-      writeFileSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"), "");
-      assert.match(
-        failure(yield* Effect.exit(here.agent.checkpoint(request("fs-other")))),
-        /: checkpoint failed: the sandbox is gone; forgetting its snapshot, as the workspace has moved on since it was taken, failed too: the bucket's deletion of main\/fs-other\/current\.json failed: 503 InternalError/u,
-      );
-      // The node's copy is gone, and the bucket's is as the deletion left it.
-      assert.equal(cachesAny(here, "fs-other"), false);
-      assert.equal(keysOf(s3, "main/fs-other/").length, 5);
-      assert.equal((yield* here.agent.current({ environment: "main", workspace: "fs-other" }))?.snapshot, other.snapshot);
+      // Another's of the snapshot before, as a compaction's, between its read and its commit: committed over it.
+      const compacted: Manifest = { ...answered, snapshot: answered.snapshot.replace(/-.*$/u, "-ffffffff"), compactedFrom: answered.snapshot };
+      s3.holdPut = (key) => {
+        if (key.startsWith("main/fs-abc/manifests/")) s3.objects.set("main/fs-abc/current.json", Buffer.from(JSON.stringify(compacted)));
+        return key === "main/fs-abc/current.json" ? new Promise((resolve) => setTimeout(resolve, 200)) : null;
+      };
+      const over = yield* next.agent.checkpoint(request("fs-abc", OTHER_CONTAINER));
+      s3.holdPut = () => null;
+      assert.deepEqual(yield* next.agent.current(workspace), over);
     })
   ));
 
@@ -4210,9 +4235,9 @@ test("the time a workspace's release saves have been deferred is counted anew on
       // Resumed again, as a sandbox restored anew is.
       yield* there.agent.resume(resumeRequest(manifest.snapshot));
       assert.match(failure(yield* released()), /is deferred/u);
-      // Its container found nowhere.
+      // Its container found nowhere: its pod's snapshot before is this save's.
       gone = true;
-      assert.match(failure(yield* released()), /no sandbox of the container was reached/u);
+      assert.ok(Exit.isSuccess(yield* released()));
       gone = false;
       assert.match(failure(yield* released()), /is deferred/u);
       assert.deepEqual(waits, [1, 1, 1]);
@@ -4604,6 +4629,28 @@ test("a fetch of an image whose workspace's cache is cleared before room is made
     );
   }
 });
+
+test("a forget that waited for the workspace while it was saved again on another node forgets nothing taken since it was asked", () =>
+  withBucket(({ s3, node }) =>
+    Effect.gen(function*() {
+      const workspace = { environment: "main", workspace: "fs-abc" };
+      const here = yield* node("node-1");
+      const next = yield* node("node-2");
+      // Its workspace held by a checkpoint that runs on.
+      writeFileSync(join(here.releases.dirOf(RELEASE), "hang-checkpoint"), "");
+      const runs = here.releases.calls(RELEASE).length;
+      const checkpointing = yield* Effect.forkChild(here.agent.checkpoint(request("fs-abc")));
+      yield* untilSo(() => here.releases.calls(RELEASE).length > runs, "its checkpoint did not begin");
+      const forgetting = yield* Effect.forkChild(here.agent.forget(workspace));
+      yield* Effect.sleep("1100 millis");
+      const saved = yield* next.agent.checkpoint(request("fs-abc", OTHER_CONTAINER));
+      const kept = keysOf(s3, "main/fs-abc/");
+      yield* Fiber.interrupt(checkpointing);
+      yield* Fiber.join(forgetting);
+      assert.deepEqual(yield* next.agent.current(workspace), saved);
+      assert.deepEqual(keysOf(s3, "main/fs-abc/"), kept);
+    })
+  ));
 
 test("a forget of the workspace, or a copy over it, stops its compaction, as a restore's prepare does", () =>
   added("alasio.node_agent.compactions", () =>
@@ -4998,6 +5045,9 @@ test("what no snapshot needs any more is collected, but what a restore or a comm
       // Superseded for longer than the grace, the first goes, its image and its manifest; the latest stays, however old.
       const longAgo = Date.now() - COLLECT_GRACE_MS - 1000;
       for (const key of keysOf(s3, "main/fs-abc/")) s3.writtenAt.set(key, longAgo);
+      // But what its record names, whatever the bucket says is current.
+      assert.deepEqual(yield* here.agent.collect(workspace, [digestOf(first)]), [digestOf(first), digestOf(second)].sort());
+      assert.deepEqual(imageKeys(digestOf(first)).filter((key) => !s3.objects.has(key)), []);
       assert.deepEqual(yield* here.agent.collect(workspace), [digestOf(second)]);
       const latest = [...imageKeys(digestOf(second)), `main/fs-abc/manifests/${second.snapshot}.json`, "main/fs-abc/current.json"].sort();
       assert.deepEqual(keysOf(s3, "main/fs-abc/"), latest);
@@ -5083,8 +5133,10 @@ test("a copy gives a workspace another's snapshot, its images copied in the buck
       yield* Effect.sleep("100 millis");
       yield* Fiber.interrupt(checkpointing);
       rmSync(join(here.releases.dirOf(RELEASE), "hang-checkpoint"));
-      // The checkpoint stopped forgot the snapshot of fs-abc, which fs-own's then replaced.
-      assert.equal(failure(yield* Fiber.join(there).pipe(Effect.timeout("5 seconds"))), "main/fs-abc has no snapshot");
+      // The checkpoint stopped kept the snapshot of fs-abc.
+      const copiedThere = yield* Fiber.join(there).pipe(Effect.timeout("5 seconds"));
+      assert.ok(Exit.isSuccess(copiedThere));
+      assert.equal(copiedThere.value.snapshot, newer.snapshot);
       assert.equal((yield* Fiber.join(back).pipe(Effect.timeout("5 seconds"))).snapshot, newer.snapshot);
     })
   ));
@@ -6390,6 +6442,8 @@ test("the agent's API takes alasio's token alone, and answers each route as it s
       assert.equal(keysOf(s3, `main/fs-abc/layers/${image.digest}/`).length, 3);
       s3.objects.set("main/fs-abc/current.json", Buffer.from(JSON.stringify(manifest)));
       assert.deepEqual(yield* call("POST", "/collect", { environment: "main", workspace: "fs-abc" }), { status: 200, body: { kept: [image.digest] } });
+      // And those its record names, as its asker says.
+      assert.deepEqual(yield* call("POST", "/collect", { environment: "main", workspace: "fs-abc", keep: ["0".repeat(64)] }), { status: 200, body: { kept: ["0".repeat(64), image.digest] } });
       error(400, /workspace/u)(yield* call("POST", "/collect", { environment: "main" }));
       // Spent, it is current no more, but its images are kept; spending another spends nothing.
       assert.deepEqual(yield* call("DELETE", "/snapshots/main/fs-abc/current?snapshot=20261013T000000000Z-00000001"), { status: 204, body: null });
@@ -6418,11 +6472,12 @@ test("the agent's API takes alasio's token alone, and answers each route as it s
 
       // One of a sandbox whose restore failed to read some of its pages, which runsc saves no more: unsaveable.
       writeFileSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"), "checkpoint failed: saving kernel: previous async page loading failed: GetObject: EIO");
-      failed(410, /^the sandbox of main\/fs-abc can be saved no more, its restore having failed to read some of its pages: .*previous async page loading failed.*; its snapshot is forgotten/u)(yield* run("checkpoints", request("fs-abc")));
+      failed(410, /^the sandbox of main\/fs-abc can be saved no more, its restore having failed to read some of its pages: .*previous async page loading failed.*; its snapshot before it, if any, is kept/u)(yield* run("checkpoints", request("fs-abc")));
       failed(410, /^the sandbox of main\/fs-other can be saved no more, its restore having failed to read some of its pages: .*; its snapshot is kept, as a live checkpoint that fails changes nothing$/u)(yield* run("checkpoints", live("fs-other")));
       writeFileSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"), "");
-      failed(500, /^checkpointing main\/fs-abc failed: .*its snapshot is forgotten/u)(yield* run("checkpoints", request("fs-abc")));
-      // Its snapshot forgotten, the manifest of the one a resume names cannot be read: refused.
+      failed(500, /^checkpointing main\/fs-abc failed: .*its snapshot before it, if any, is kept/u)(yield* run("checkpoints", request("fs-abc")));
+      // Its snapshots forgotten, the manifest of the one a resume names cannot be read: refused.
+      assert.deepEqual(yield* call("DELETE", "/snapshots/main/fs-abc"), { status: 204, body: null });
       error(410, /its manifest cannot be read, so whether it may run cannot be told/u)(yield* call("POST", "/resume", resumeRequest(RELEASED)));
       writeFileSync(join(here.releases.dirOf(RELEASE), "fail-resume"), "");
       error(500, `runsc resume of ${RELEASE} failed: resume failed: the container is gone`)(yield* call("POST", "/resume", resumeRequest(released(s3))));
@@ -6508,7 +6563,7 @@ test("a checkpoint alasio stops waiting for goes on, one asked for meanwhile is 
       // One that fails is answered with why, and the status the agent gives it.
       writeFileSync(join(here.releases.dirOf(RELEASE), "fail-checkpoint"), "");
       const refused = yield* Effect.flip(agents.checkpoint("node-1", request("fs-abc")));
-      assert.match(refused.message, /^the node agent of node-1 could not snapshot main\/fs-abc: checkpointing main\/fs-abc failed: .*its snapshot is forgotten/u);
+      assert.match(refused.message, /^the node agent of node-1 could not snapshot main\/fs-abc: checkpointing main\/fs-abc failed: .*its snapshot before it, if any, is kept/u);
       assert.equal(refused._tag === "NodeAgentError" && refused.status, 500);
       // A prepare the node cannot do is refused as the agent refuses it.
       const unprepared = yield* Effect.flip(agents.prepare("node-1", { environment: "main", workspace: "fs-abc" }, { ...manifest, release: "20260101.0-eaucoin.1" }));
@@ -7246,7 +7301,7 @@ test("a checkpoint is taken under the release that runs the container, whatever 
       here.releases.runs(OTHER_CONTAINER, RELEASE, SESSIONS, "fs-other");
       assert.match(failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", OTHER_CONTAINER)))), /is not of the pod alasio-sessions\/fs-abc123, but of alasio-sessions\/fs-other/u);
       assert.match(failure(yield* Effect.exit(here.agent.resume(resumeRequest(RELEASED)))), /is not of the pod alasio-sessions\/fs-abc123/u);
-      assert.match(failure(yield* Effect.exit(here.agent.checkpoint(request("fs-abc", "c".repeat(64))))), /container does not exist/u);
+      assert.match(failure(yield* Effect.exit(here.agent.checkpoint({ ...request("fs-abc", "c".repeat(64)), pod: "fs-abc124" }))), /container does not exist/u);
     })
   ));
 

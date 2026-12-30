@@ -9,7 +9,7 @@ import { inotifyStep, requireLocalMachine } from "../cluster/machine.ts";
 import { Root } from "../cluster/root.ts";
 import { loadConfig, type OperatorConfig, reclaims } from "../config.ts";
 import { baselineShortfalls } from "../cpu-baseline.ts";
-import { checkInstallation, install, type Installed, newImages } from "../install.ts";
+import { checkInstallation, imagesToKeep, install, type Installed, installedWorkloads, newImages, releaseOf } from "../install.ts";
 import { kind, KubeApi } from "../kube/api.ts";
 import { splitPolicies } from "../kube/policies.ts";
 import { NAMESPACE } from "../manifests/common.ts";
@@ -43,6 +43,29 @@ export const ensureCluster = <E = never>(target: ResolvedTarget, options: UpOpti
  */
 export const ensureSwap = (target: ResolvedTarget, reclaim: boolean) =>
   target._tag === "Host" ? Effect.provide(Effect.flatMap(HostCluster, (cluster) => cluster.swap(reclaim)), HostCluster.layer(target.cluster)) : Effect.void;
+
+/**
+ * The images only releases before the one installed ran deleted from this machine (../cluster/old-images.ts), before an
+ * upgrade to another, which `config` describes, pulls its own, so that a disk they had nearly filled has room for those.
+ * None where this release is installed already, applied again or gone on with, as what it replaced can no longer be told.
+ * Only k3s on this machine has its images deleted; a cluster in Docker or of a kubeconfig leaves its to kubelet. What
+ * cannot be read or done is said, and keeps no upgrade back.
+ */
+export const removeOldImages = (target: ResolvedTarget, config: OperatorConfig) =>
+  target._tag === "Host"
+    ? Effect.gen(function*() {
+      const images = yield* Effect.provide(
+        Effect.gen(function*() {
+          const before = yield* installedWorkloads;
+          const release = releaseOf(before);
+          return release === null || release === VERSION ? null : yield* imagesToKeep(config, before);
+        }),
+        kubeApi(target),
+      );
+      if (images === null) return;
+      yield* Effect.provide(Effect.flatMap(HostCluster, (cluster) => cluster.removeImages(images)), HostCluster.layer(target.cluster));
+    }).pipe(Effect.catch((error) => Effect.logWarning(`the images of earlier releases are left to the next upgrade: ${error.message}`)))
+    : Effect.void;
 
 /** The cluster on this machine alasio made is stopped, so what an upgrade would refuse cannot be checked before it changes the machine. */
 export class ClusterStopped extends Schema.TaggedError<ClusterStopped>()("ClusterStopped", {

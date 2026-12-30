@@ -137,8 +137,8 @@ describe("alasio's session store", () => {
     await store.append(KEY, [E("user", { uuid: "u1" }), E("summary"), odd]);
     assert.equal(await store.projectKeyOf("sess"), "proj");
     assert.equal(await store.projectKeyOf("missing"), null);
-    assert.deepEqual([...(await store.uuidsOf(KEY))], ["u1"]);
-    assert.deepEqual((await store.uuidlessDigestsOf(KEY)).sort(), [entryDigest(E("summary")), entryDigest(odd)].sort());
+    assert.deepEqual([...(await store.storedOf(KEY, ["u1", "u9"]))], ["u1"]);
+    assert.deepEqual((await store.uuidlessDigestsOf(KEY, 0)).sort(), [entryDigest(E("summary")), entryDigest(odd)].sort());
   });
 
   test("a query's view mirrors every write but offers nothing to resume from", async () => {

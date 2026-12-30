@@ -121,3 +121,45 @@ test("a bind's ask that a pod's release be aborted reaches its node's agent (POS
   const taken = await Effect.runPromise(Effect.flip(agents.checkpoint("node-1", { environment: "main", workspace: "fs-abc", namespace: "alasio-sessions", pod: "none-0", containerId: container, hook: ["hook"], podTemplate: {} })));
   assert.equal(taken._tag === "NodeAgentError" ? taken.status : undefined, 424, taken.message);
 });
+
+test("what any node's agent reads is asked of another where one cannot read it, as one whose node is cut off the bucket cannot, and of the one that answered from then on; one's refusal stands", { timeout: 30_000 }, async () => {
+  const scope = Effect.runSync(Scope.make());
+  closing.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const asked: string[] = [];
+  const answers: Record<string, number> = { "127.0.0.1": 502, "127.0.0.2": 404 };
+  const server = createServer((request, response) => {
+    const on = request.socket.localAddress ?? "";
+    asked.push(on);
+    response.writeHead(answers[on] ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ error: `it answered so on ${on}` }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+  closing.push(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const pods: V1Pod[] = ["127.0.0.1", "127.0.0.2"].map((podIP, node) => ({
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: `alasio-node-agent-${node}`, namespace: "alasio", resourceVersion: "5", labels: { "app.kubernetes.io/version": "10.0.30" } },
+    spec: { nodeName: `node-${node}`, containers: [] },
+    status: { podIP, conditions: [{ type: "Ready", status: "True" }] },
+  }));
+  const unreachable = () => Effect.die("not asked");
+  const kube = KubeClient.of({ read: unreachable, create: unreachable, replace: unreachable, patch: unreachable, patchPodStatus: unreachable, remove: unreachable, exec: unreachable, list: () => Effect.succeed(pods), watch: () => Stream.never });
+  const agents = await Effect.runPromise(
+    makeNodeAgents({ namespace: "alasio", selector: "app.kubernetes.io/component=node-agent", daemonSet: "alasio-node-agent", port: (server.address() as AddressInfo).port, release: "10.0.30" }).pipe(
+      Effect.provide(Layer.merge(Layer.succeed(KubeClient, kube), ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ALASIO_NODE_AGENT_TOKEN: "the token" } })))),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Scope.provide(scope),
+    ),
+  );
+  const workspace = { environment: "main", workspace: "fs-abc" };
+  assert.equal(await Effect.runPromise(agents.current(workspace)), null);
+  assert.deepEqual(asked.splice(0), ["127.0.0.1", "127.0.0.2"]);
+  assert.equal(await Effect.runPromise(agents.released(workspace)), null);
+  assert.deepEqual(asked.splice(0), ["127.0.0.2"]);
+  // Neither can: the last's failure. One refuses: none other is asked.
+  answers["127.0.0.2"] = 502;
+  assert.match((await Effect.runPromise(Effect.flip(agents.current(workspace)))).message, /it answered so on 127\.0\.0\.1/u);
+  assert.deepEqual(asked.splice(0), ["127.0.0.2", "127.0.0.1"]);
+  answers["127.0.0.2"] = 400;
+  assert.match((await Effect.runPromise(Effect.flip(agents.current(workspace)))).message, /it answered so on 127\.0\.0\.2/u);
+  assert.deepEqual(asked, ["127.0.0.2"]);
+});

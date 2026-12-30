@@ -350,7 +350,7 @@ export const standInPools = ({ database, standIns = {}, branch }: StandInPoolsOp
         Effect.gen(function*() {
           const pod = pods.get(key);
           if (!pod?.bound || (only !== undefined && only !== pod.name)) return "unbound" satisfies Released;
-          const bound = { pod: pod.name, binding: pod.bound.binding };
+          const bound = { pod: pod.name, binding: pod.bound.binding, holding: Effect.succeed(true) };
           if (before) yield* before(bound);
           if (after) yield* Effect.orDie(after(bound));
           yield* Scope.close(pod.bound.scope, Exit.void);

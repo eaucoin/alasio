@@ -60,6 +60,14 @@ export class NeonWorkerRepository {
     ).pipe(Effect.map((rows) => rows.length > 0));
   }
 
+  /** Until when the conversation's claim holds unless renewed, in milliseconds since the epoch; null where none holds it now. */
+  heldUntil(conversationId: string): Effect.Effect<number | null, StoreError> {
+    return this.#sql.query<{ until: string }>(
+      `select extract(epoch from held_until) * 1000 as until from ${this.#schema}.conversation_workers where conversation_id = $1 and held_until > now()`,
+      [conversationId],
+    ).pipe(Effect.map(([row]) => (row ? Number(row.until) : null)));
+  }
+
   /** Lets go of `fence`'s claim, so another takes it at once: none, where another has taken it since. */
   release({ conversationId, generation }: WorkerFence): Effect.Effect<void, StoreError> {
     return Effect.asVoid(this.#sql.query(

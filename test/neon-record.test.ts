@@ -165,11 +165,11 @@ test("records where the tenant's shards are, as last learned, by tenant, and whe
     assert.deepEqual(await record.layout("t"), { pageservers: ["ps-0:6400", "ps-1:6400"], stripeSize: 2048 });
     assert.equal(await record.layout("other"), null);
     // Each compute's, as its spec last said.
-    assert.deepEqual(await record.givenLayouts(), new Map());
-    await record.gaveLayout("alasio", { pageservers: ["ps-0:6400"], stripeSize: null });
-    await record.gaveLayout("alasio", { pageservers: ["ps-0:6400", "ps-1:6400"], stripeSize: 2048 });
-    await record.gaveLayout("branch-dev", { pageservers: ["ps-0:6400"], stripeSize: null });
-    assert.deepEqual(await record.givenLayouts(), new Map([["alasio", { pageservers: ["ps-0:6400", "ps-1:6400"], stripeSize: 2048 }], ["branch-dev", { pageservers: ["ps-0:6400"], stripeSize: null }]]));
+    assert.deepEqual(await record.givenSpecs(), new Map());
+    await record.gaveSpec("alasio", { pageservers: ["ps-0:6400"], stripeSize: null });
+    await record.gaveSpec("alasio", { pageservers: ["ps-0:6400", "ps-1:6400"], stripeSize: 2048, settings: "a" });
+    await record.gaveSpec("branch-dev", { pageservers: ["ps-0:6400"], stripeSize: null });
+    assert.deepEqual(await record.givenSpecs(), new Map([["alasio", { pageservers: ["ps-0:6400", "ps-1:6400"], stripeSize: 2048, settings: "a" }], ["branch-dev", { pageservers: ["ps-0:6400"], stripeSize: null }]]));
 
     // One replica at a time gives the computes a layout; another, meanwhile, does not wait.
     const other = new BranchRecord(database.url);

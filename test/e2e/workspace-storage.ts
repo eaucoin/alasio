@@ -539,7 +539,8 @@ export function workspaceStorage(): void {
         await kube.patch(valkey, { spec: { replicas: 1 } });
         await kube.awaitReady([valkey], "10 minutes");
       }
-      assert.equal(await fixtureDigest(none), fixture);
+      // Once JuiceFS reaches Valkey again: what it dialled while Valkey was away still times out for a few seconds after, and fails what is read then.
+      assert.equal(await until("the workspace's files read again", () => fixtureDigest(none).catch(() => undefined), 60_000), fixture);
     });
 
     test("a second Valkey started on alasio-valkey's volume, as a pod deleted outright is made anew while its server runs, serves nothing until the first has ended", async () => {

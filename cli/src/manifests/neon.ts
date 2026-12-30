@@ -20,7 +20,7 @@ import type {
   V1StatefulSet,
 } from "@kubernetes/client-node";
 
-import { COMPUTE_CTL_PORT, COMPUTE_PORT, computeId, MAIN, REPLICA_SUFFIX, replicaId } from "../../../neon/control/branches.ts";
+import { COMPUTE_CTL_PORT, COMPUTE_PORT, computeId, HISTORY_SECONDS_VARIABLE, MAIN, REPLICA_SUFFIX, replicaId } from "../../../neon/control/branches.ts";
 import { SERVING_LABEL, SUSPEND_AFTER } from "../../../neon/control/endpoints.ts";
 import { DATABASE, PAGESERVER_ZONE, ROLE } from "../../../neon/control/secrets.ts";
 import { SESSIONS_PROMOTE_VARIABLE } from "../../../src/gateway/names.ts";
@@ -577,6 +577,7 @@ function control(config: InstallConfig): KubernetesObject[] {
               { name: "NEON_CONTROLLER_DB_HOST", value: neonName("controller-db") },
               { name: "NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
               { name: "NEON_COMPUTE_NAME", value: neonName("compute") },
+              { name: HISTORY_SECONDS_VARIABLE, value: String(durationSeconds(config.neon.history) ?? 0) },
             ],
             ports: [{ name: "http", containerPort: 8080 }],
             readinessProbe: { httpGet: { path: "/healthz", port: "http" }, periodSeconds: 3 },
@@ -764,6 +765,12 @@ function computeObjects(config: InstallConfig, environment: Environment, replica
             ports: [{ name: "postgres", containerPort: COMPUTE_PORT }, { name: "http", containerPort: COMPUTE_CTL_PORT }],
             readinessProbe: { exec: { command: ["pg_isready", "-h", "127.0.0.1", "-p", String(COMPUTE_PORT), "-U", "cloud_admin", "-d", "postgres"] }, periodSeconds: 5 },
             securityContext: restrictedContainer(),
+            // Stops Postgres before compute_ctl is told to stop, which signals Postgres and exits
+            // at once, and with it, the container's first process, all the container runs: Postgres
+            // was killed before its shutdown checkpoint, without which its next start takes it to
+            // have crashed, and drops the statistics autovacuum goes by. Given up well within the
+            // pod's grace, as where the safekeepers, which must take the checkpoint, are gone too.
+            lifecycle: { preStop: { exec: { command: ["pg_ctl", "stop", "--pgdata=/var/db/postgres/compute", "--mode=fast", "--timeout=10", "--silent"] } } },
             resources,
             volumeMounts: [{ name: "pgdata", mountPath: "/var/db/postgres" }],
           }],

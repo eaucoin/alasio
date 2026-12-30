@@ -247,7 +247,7 @@ describe("configuration", () => {
     assert.deepEqual(config.sessions.snapshots, {
       releaseAfter: "5m",
       liveEvery: "10m",
-      stopWait: "60s",
+      stopWait: "90s",
       loadingStallWait: "90s",
       nodeCache: "5Gi",
       onePassSaves: true,
@@ -591,6 +591,30 @@ describe("neon", () => {
     assert.match(command, / --partial-backup-timeout 1h /u);
   });
 
+  test("gives no container of Neon's image, on main or a branch, a copy of what the image has at /data, the volume it declares: each mounts something there, an empty directory where it keeps nothing of its own", () => {
+    const NEON = "example.com/neon";
+    const file = { neon: { image: { repository: NEON } } };
+    const podOf = (object: KubernetesObject): V1PodSpec | undefined => {
+      const { spec } = object as V1Deployment & V1CronJob;
+      return spec?.template?.spec ?? spec?.jobTemplate?.spec?.template.spec;
+    };
+    const parts = (objects: readonly KubernetesObject[]) =>
+      objects.flatMap((object) => {
+        const pod = podOf(object);
+        return [...(pod?.initContainers ?? []), ...(pod?.containers ?? [])].filter(({ image }) => image?.startsWith(`${NEON}:`)).map((part) => {
+          const mounts = (part.volumeMounts ?? []).filter(({ mountPath }) => mountPath === "/data");
+          assert.equal(mounts.length, 1, `${object.metadata?.name} ${part.name}`);
+          const volume = pod?.volumes?.find(({ name }) => name === mounts[0]?.name);
+          const claimed = (object as V1StatefulSet).spec?.volumeClaimTemplates?.some(({ metadata }) => metadata?.name === mounts[0]?.name) ?? false;
+          assert.ok(claimed !== (volume?.emptyDir !== undefined), `${object.metadata?.name} ${part.name}`);
+          return `${object.metadata?.name} ${part.name}${claimed ? ", its own" : ""}`;
+        });
+      });
+    const main = parts(install(file));
+    for (const part of ["alasio-neon-pageserver pageserver", "alasio-neon-pageserver config", "alasio-neon-safekeeper safekeeper, its own", "alasio-neon-safekeeper wait-for-object-store", "alasio-neon-proxy proxy", "alasio-neon-storage-broker storage-broker", "alasio-neon-storage-controller storage-controller", "alasio-neon-compute wait-for-neon-control", "alasio-neon-backup upload", "alasio-seaweedfs lifecycle", "alasio-juicefs-dump upload"]) assert.ok(main.includes(part), `${part}, of ${main.join("; ")}`);
+    assert.ok(parts(branchObjects(configOf(file), "try", BASELINE)).includes("alasio-neon-compute wait-for-neon-control"));
+  });
+
   test("registers every safekeeper with neon-control by its stable name", () => {
     const env = container(one<V1Deployment>(install(), "Deployment", "alasio-neon-control")).env;
     assert.deepEqual(env?.find(({ name }) => name === "NEON_SAFEKEEPER_HOSTS"), {
@@ -675,6 +699,17 @@ describe("neon", () => {
     // Main's, whose spec neon-control serves under the id it has always had.
     const args = container(compute).args ?? [];
     assert.equal(args[args.indexOf("--compute-id") + 1], "alasio");
+  });
+
+  test("stops each compute's Postgres cleanly before its container, within the pod's grace", () => {
+    for (const name of ["alasio-neon-compute", "alasio-neon-compute-ro"]) {
+      const compute = one<V1Deployment>(install(), "Deployment", name);
+      const command = container(compute).lifecycle?.preStop?.exec?.command ?? [];
+      assert.deepEqual(command.slice(0, 2), ["pg_ctl", "stop"]);
+      assert.ok(command.includes("--mode=fast"));
+      const timeout = Number(command.find((argument) => argument.startsWith("--timeout="))?.split("=")[1]);
+      assert.ok(timeout < (compute.spec?.template.spec?.terminationGracePeriodSeconds ?? 0) / 2);
+    }
   });
 
   test("leaves the compute's count to neon-control, which wakes it and puts it to sleep once idle as long as configured", () => {
@@ -796,12 +831,23 @@ describe("neon", () => {
       ["S3_REGION", "us-east-1"],
       ["S3_BUCKET_NEON", "neon"],
       ["STORAGE_CONTROLLER_URL", "http://alasio-neon-storage-controller:1234"],
+      ["ALASIO_NEON_HISTORY_SECONDS", "86400"],
+      ["ALASIO_NEON_RECOVERABLE_SECONDS", "86400"],
       ["AWS_ACCESS_KEY_ID", "alasio-neon-expiry/AWS_ACCESS_KEY_ID"],
       ["AWS_SECRET_ACCESS_KEY", "alasio-neon-expiry/AWS_SECRET_ACCESS_KEY"],
       ["STORAGE_CONTROLLER_TOKEN", "alasio-neon-expiry/STORAGE_CONTROLLER_TOKEN"],
     ]);
     // No installation's ages but its own.
     assert.ok(!JSON.stringify(objects).includes(EXPIRY_TEST_AGES_VARIABLE));
+  });
+
+  test("keeps as much of the database's history, and what Neon deleted for as long, as neon.history and neon.recoverable say, an hour of each at the least", () => {
+    const objects = install({ neon: { history: "6h", recoverable: "1h" } });
+    const values = (env: readonly { readonly name: string; readonly value?: string }[] | undefined) => (env ?? []).filter(({ name }) => /^ALASIO_NEON_.*_SECONDS$/u.test(name)).map(({ name, value }) => [name, value]);
+    assert.deepEqual(values(container(one<V1Deployment>(objects, "Deployment", "alasio-neon-control")).env), [["ALASIO_NEON_HISTORY_SECONDS", "21600"]]);
+    const expiry = one<V1CronJob>(objects, "CronJob", "alasio-seaweedfs-lifecycle").spec?.jobTemplate.spec?.template.spec?.containers.find(({ name }) => name === "neon-expiry");
+    assert.deepEqual(values(expiry?.env), [["ALASIO_NEON_HISTORY_SECONDS", "21600"], ["ALASIO_NEON_RECOVERABLE_SECONDS", "3600"]]);
+    for (const setting of ["history", "recoverable"]) for (const wrong of ["59m", "soon", ""]) assert.throws(() => install({ neon: { [setting]: wrong } }), /must be a duration of an hour or more, such as 24h/u, `${setting}: ${wrong}`);
   });
 
   test("makes the snapshots bucket, its uploads left incomplete aborted after a day, and has the setup make its Secret, where sessions run under gVisor", () => {
@@ -2859,6 +2905,9 @@ describe("node agents", () => {
       ALASIO_GVISOR_COPIES_ON_WRITE_SINCE: "20261102.0-eaucoin.13",
       // alasio's namespaces of main, whose pods the agent keeps off swap.
       ALASIO_SWAPLESS_NAMESPACES: "alasio,alasio-sessions",
+      // Bun and Python alone kept, another language for a week unused.
+      ALASIO_LANGUAGES_KEPT: "none",
+      ALASIO_LANGUAGES_UNUSED_SECONDS: "604800",
       // A session's 2 GiB, at 4 MiB/s.
       ALASIO_BACKGROUND_READ_SECONDS: "512",
       ALASIO_LOADING_STALL_SECONDS: "90",
@@ -4043,8 +4092,8 @@ describe("the sandbox service", () => {
       assert.deepEqual(bayma?.args?.slice(-8, -2), ["--token-file", "/attach/token", "--telemetry-token-file", "/attach/token", "--checkpoint-reuse", "on"]);
       // Its sessions snapshotted, as main's are by the gateway: held to the nodes' CPU baseline, its bayma holding a stop it is
       // not given for the gateway's save, and its template named by its own hash, which a snapshot taken on it records.
-      assert.deepEqual(bayma?.args?.slice(-2), ["--stop-wait-ms", "60000"]);
-      assert.equal(spec?.terminationGracePeriodSeconds, 60 + 30);
+      assert.deepEqual(bayma?.args?.slice(-2), ["--stop-wait-ms", "90000"]);
+      assert.equal(spec?.terminationGracePeriodSeconds, 90 + 30);
       // Within what kubelet gives a pod it evicts as memory has been short a while, so its save is whole.
       assert.ok((spec?.terminationGracePeriodSeconds ?? 0) <= EVICTION_MAX_POD_GRACE_SECONDS);
       const { ["alasio.dev/session-template"]: hash, ...annotations } = template?.metadata?.annotations ?? {};
@@ -4180,9 +4229,9 @@ describe("the sandbox service", () => {
     assert.equal(NODE_PINS.gvisor.restoresIntoStandbySince, "20261102.0-eaucoin.5");
     // The release before it, whose sandboxes are restored into pods made for them alone.
     assert.equal(restoresIntoStandby("20261102.0-eaucoin.4", NODE_PINS.gvisor.restoresIntoStandbySince), false);
-    // Every release pinned, the current one, which new sessions run, and the one kept beside it, so that the restores of
-    // the sessions of either are restored into standbys.
-    assert.deepEqual(NODE_PINS.gvisor.releases.map(({ release }) => restoresIntoStandby(release, NODE_PINS.gvisor.restoresIntoStandbySince)), [true, true]);
+    // Every release pinned, the current one, which new sessions run, and those kept beside it, so that the sessions of any
+    // are restored into standbys.
+    for (const { release } of NODE_PINS.gvisor.releases) assert.equal(restoresIntoStandby(release, NODE_PINS.gvisor.restoresIntoStandbySince), true, release);
   });
 
 

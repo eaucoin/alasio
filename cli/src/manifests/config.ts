@@ -16,7 +16,7 @@ import { memoryBytes, memoryText } from "../capacity.ts";
 import { EVICTION_MAX_POD_GRACE_SECONDS } from "../cluster/k3s.ts";
 import { POOLS, restorePodName } from "../../../src/gateway/names.ts";
 import { BAYMA_CONTAINER, BAYMA_STOP_SECONDS, SOCKET_PATH_MAX, standbyContainerSocket } from "../../../src/kube/sandbox-shape.ts";
-import { LOADING_STALL_LEAST_SECONDS, LOADING_STALL_MOST_SECONDS, LOADING_STALL_SECONDS, NODE_AGENT_MEMORY_FLOOR } from "../../../src/node-agent/names.ts";
+import { type Language, LANGUAGES, LOADING_STALL_LEAST_SECONDS, LOADING_STALL_MOST_SECONDS, LOADING_STALL_SECONDS, NODE_AGENT_MEMORY_FLOOR } from "../../../src/node-agent/names.ts";
 import { IMAGES } from "../release.ts";
 
 /** The install configuration is not what alasio installs from; the message says which key and why. */
@@ -326,7 +326,7 @@ const Snapshots = Schema.Struct({
    * drain empties of alasio too, the gateway releases as broken, and the next turn binds
    * another, whose bayma starts from its checkpoints, moving on from its live snapshot, which
    * no restore takes after. A duration
-   * such as 60s.
+   * such as 90s.
    */
   stopWait: defaulted(
     Schema.String.check(Schema.makeFilter((duration) => {
@@ -334,7 +334,9 @@ const Snapshots = Schema.Struct({
       const most = EVICTION_MAX_POD_GRACE_SECONDS - BAYMA_STOP_SECONDS;
       return (seconds > 15 && seconds <= most) || `must be a duration of more than 15s and at most ${most}s, as its pod stops within what kubelet gives one it evicts, such as 60s`;
     })),
-    "60s",
+    // The most: longer than a gateway's Lease goes unrenewed before another takes on what it was at (src/binder/bindings.ts
+    // BINDING_TIMEOUT_MS), so a pod that ends as the gateway that was releasing it did is saved by the other.
+    "90s",
   ),
   /**
    * How long a session's release may wait on a restore of its sandbox from the bucket that
@@ -519,6 +521,20 @@ const Sessions = Schema.Struct({
   tolerations: Tolerations,
   snapshots: defaulted(Snapshots, {}),
   /**
+   * The languages of the sandboxes' image besides Python and Bun, which every node keeps on its disk: `keep`, those it keeps
+   * too, of `c` (C and C++), `csharp`, `go`, `lean` and `rust`, or `all`. Any other is fetched from the registry as a session
+   * first uses it, what it reads alone, and deleted once none has for `unusedFor`, or sooner, an hour from its last use at the
+   * soonest, where the disk is short (src/node-agent/languages.ts). None by default, as they are most of the image. On the nodes
+   * alasio makes: a cluster's own pull the image whole.
+   */
+  languages: defaulted(
+    Schema.Struct({
+      keep: defaulted(Schema.Union([Schema.Literal("all"), Schema.Array(Schema.Literals(Object.keys(LANGUAGES) as Language[]))]), []),
+      unusedFor: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 60 || "must be a duration of a minute or more, such as 168h")), "168h"),
+    }),
+    {},
+  ),
+  /**
    * The sandbox pools' free pods, of each of a session's internets (cli/src/manifests/
    * sandbox-gateway.ts): `min` kept running before any is bound, more made, to `max`, for
    * the binds that wait for one.
@@ -587,11 +603,11 @@ const Harness = Schema.Struct({
   bindSessionAhead: defaulted(Schema.Boolean, true),
 });
 
-/** The bayma the host profile's folder instances run, as this release pins it. */
+/** The bayma this release's sandboxes' image is made of (sandbox/agent/Dockerfile), as an installation names another for its folder instances. */
 export const HOST_BAYMA_IMAGE = {
   repository: "ghcr.io/eaucoin/bayma",
-  tag: "0.15.19",
-  digest: "sha256:f44581271abe3c560e6480c3277b0034601333fd6c261e008270aefdcfdacaa1",
+  tag: "0.15.21",
+  digest: "sha256:e81a3d345ace84feea89dac755dbf3311d1778917e085ef0092f9abe76ac3de9",
 } as const;
 
 const Host = Schema.Struct({
@@ -599,7 +615,11 @@ const Host = Schema.Struct({
   enabled: defaulted(Schema.Boolean, false),
   namespace: defaulted(Namespace, "alasio-host"),
   createNamespace: defaulted(Schema.Boolean, true),
-  baymaImage: Image(HOST_BAYMA_IMAGE),
+  /**
+   * The bayma of the folder instances: the sandboxes' own image unless the installation names another, so the machine holds one
+   * copy of its languages, kept as `sessions.languages` says.
+   */
+  baymaImage: defaulted(Schema.NullOr(Image(HOST_BAYMA_IMAGE)), null),
   /** The operator's user and home, which alasio and each folder's bayma run as and in. */
   uid: defaulted(Id, 1000),
   gid: defaulted(Id, 1000),
@@ -708,6 +728,15 @@ const Neon = Schema.Struct({
     Schema.Int.check(Schema.makeFilter((shards) => (shards >= 1 && shards <= 16 && (shards & (shards - 1)) === 0) || "must be a power of two from 1 to 16")),
     1,
   ),
+  /**
+   * How long the database's history is kept: how far back a branch can be made from, or the
+   * database read as it was; and how long past it what Neon deletes from the bucket stays there,
+   * to recover from a deletion that should not have been. Each is a duration of an hour or more,
+   * a day by default; the bucket holds that much of what the database wrote beside its data, so
+   * shorter ones suit a small disk.
+   */
+  history: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 3600 || "must be a duration of an hour or more, such as 24h")), "24h"),
+  recoverable: defaulted(Schema.String.check(Schema.makeFilter((duration) => (durationSeconds(duration) ?? 0) >= 3600 || "must be a duration of an hour or more, such as 24h")), "24h"),
   /** Each branch's read replica, which its lake loads from, beside its primary: smaller, as it serves the loader alone. */
   readReplica: defaulted(
     Schema.Struct({ resources: Resources({ requests: { cpu: "100m", memory: "192Mi" }, limits: { memory: "1Gi" } }) }),

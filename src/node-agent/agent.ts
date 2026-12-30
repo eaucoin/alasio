@@ -15,17 +15,19 @@
  *   checkpoint taken in one pass, beside its manifest, which commits it. A workspace without
  *   one has no snapshot to restore.
  *
- * A checkpoint ends the sandbox it saves. Once it has begun, the workspace's current
- * snapshot no longer holds what the workspace is, whose files and processes have moved
- * on since it was taken, so a checkpoint that fails forgets it rather than leave it to be
- * restored. A snapshot restored is spent: no longer current, its images go on as the layers
+ * A release's checkpoint ends the sandbox it saves. One that fails changes nothing of what
+ * was saved before: a snapshot taken live may hold the workspace still, which the gateway
+ * tells by bayma's state generation before it restores one. A snapshot restored is spent: no longer current, its images go on as the layers
  * of the next; its commit is removed only as the bucket holds it as it was read, by its ETag,
  * so a commit another node's agent writes meanwhile stands. A copy gives a workspace another's
  * current snapshot, as a session forked from another restores what the other was: its images
  * copied in the bucket, then its manifest, then its commit, as a checkpoint writes them. A
- * checkpoint's commit, and a copy's, are written whatever the bucket holds, as each is the
- * workspace's latest, of its one sandbox or of a fork none runs from yet, and read nothing it
- * holds; a compaction's, which compacts the snapshot it read, only as the bucket holds that one.
+ * checkpoint's commit is written only over none, or one taken before it (commitOver), as a
+ * checkpoint goes on whatever becomes of what asked for it, and may end once the workspace runs in
+ * another sandbox, saved on another node since; a copy's, whatever the bucket holds, as none runs
+ * from the fork yet; and a compaction's, which compacts the snapshot it read, only as the bucket
+ * holds that one. Snapshots sort by their ids as they were taken, a compaction's right after the
+ * one it is of. (models/Store.lean searches the orders these may come in.)
  * A release's checkpoint of a sandbox whose restore from the bucket still reads it waits for
  * the pages it saves as they load, as long as the restore asks, which one of a store away does
  * as long as its sandbox runs: once those reads have stalled, or go too slowly to end in time
@@ -52,8 +54,8 @@
  * release of the workspace waits for the lock, which it then hands over as soon as it can.
  *
  * What no snapshot needs any more is collected, by one caller (alasio's collection): the
- * images and manifests that neither the current snapshot, nor the latest, which a sandbox
- * restored from it may still extend, nor the one the latest was compacted from, which one
+ * images and manifests that neither the current snapshot, nor what the workspace's record names, as
+ * its asker says, nor the latest, which a sandbox restored from it may still extend, nor the one the latest was compacted from, which one
  * restored from it may extend as well, nor one superseded within COLLECT_GRACE_MS names, nor
  * written within it, as a commit writes its images before its manifest: one whose first
  * upload began that long ago, less CLOCK_SKEW_MS, is refused. A restore or a copy that read
@@ -173,6 +175,9 @@ const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(
 /** An ID of bayma's, a session's or an exec's, as bayma makes them. */
 const BaymaId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u));
 
+/** A pod's name: a DNS subdomain. */
+const PodName = Schema.String.check(Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u), Schema.isMaxLength(253));
+
 /** An absolute path, of names, none of them `.` or `..`. */
 const AbsolutePath = Schema.String.check(
   Schema.isPattern(/^(\/[^/\0]+)+$/u),
@@ -241,6 +246,11 @@ export const Manifest = Schema.Struct({
   /** The bytes of its images together. */
   bytes: Count,
   takenAt: Schema.String,
+  /**
+   * For a snapshot a release took, the pod it took it of, whose sandbox it ended: so one whose asker ended before it heard of
+   * it is found by the next to end that pod. Absent of one taken live, whose sandbox ran on, or before the pod was recorded.
+   */
+  pod: Schema.optional(PodName),
   /** How long runsc took to checkpoint the sandbox: its hook run in it, then its state saved, the sandbox paused. */
   pauseMs: Count,
   /** How long its image took to upload. */
@@ -305,6 +315,9 @@ export function compactionDue(layers: readonly Layer[], adding = 0): string | nu
 export const WorkspaceRef = Schema.Struct({ environment: Name, workspace: Name });
 export type WorkspaceRef = typeof WorkspaceRef.Type;
 
+/** A collection of what no snapshot of a workspace needs, as its asker says what else it keeps: the images, by their digests, its record names. */
+export const CollectRequest = Schema.Struct({ environment: Name, workspace: Name, keep: Schema.optional(Schema.Array(Schema.String.check(Schema.isPattern(DIGEST)))) });
+
 /** How a restore's checkpoint gofer reads the snapshots bucket, as alasio asks it (./names.ts Gofer, goferOf). */
 export const GoferRequest = Schema.Struct({ transport: Schema.Literals(["socket", "tcp"]), pagesRetry: Schema.Boolean });
 
@@ -325,9 +338,6 @@ export type CopyRequest = typeof CopyRequest.Type;
 
 /** A container, by containerd's id. */
 const ContainerId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
-
-/** A pod's name: a DNS subdomain. */
-const PodName = Schema.String.check(Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u), Schema.isMaxLength(253));
 
 /** A pod's uid, as Kubernetes gives one: a UUID. */
 const PodUid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u));
@@ -496,6 +506,18 @@ export class CommitOverdue extends Schema.TaggedError<CommitOverdue>()("CommitOv
 }) {
   override get message(): string {
     return `the snapshot ${this.snapshot} of ${this.environment}/${this.workspace} is not committed: its upload began ${Math.floor(this.uploadedMsAgo / 1000)} s ago, ${(COLLECT_GRACE_MS - CLOCK_SKEW_MS) / 60_000} min or more, by when a collection may have taken what it uploaded`;
+  }
+}
+
+/** A checkpoint's commit is refused: the workspace's current snapshot is a later one, of a sandbox it has run in since. */
+export class CommitSuperseded extends Schema.TaggedError<CommitSuperseded>()("CommitSuperseded", {
+  environment: Schema.String,
+  workspace: Schema.String,
+  snapshot: Schema.String,
+  by: Schema.String,
+}) {
+  override get message(): string {
+    return `the snapshot ${this.snapshot} of ${this.environment}/${this.workspace} is not committed: the workspace's current snapshot is ${this.by}, taken after it`;
   }
 }
 
@@ -779,7 +801,10 @@ export class ContainerElsewhere extends Schema.TaggedError<ContainerElsewhere>()
   }
 }
 
-/** A workspace's commit was written again between its read and a removal of it as read (spendNow). */
+/** How long a forgetting may wait for its workspace and forget all there is of it still: less than a workspace takes to be bound, run, and saved again. */
+const FORGET_WAITED_MS = 1000;
+
+/** A workspace's commit was written again between its read and a removal of it, or a commit over it, as read (spendNow, commitOver). */
 class WrittenMeanwhile extends Schema.TaggedError<WrittenMeanwhile>()("WrittenMeanwhile", {}) {}
 
 /** The workspace's cache was cleared as what is to be put in it was written beside it (unlessCleared): it is not put there. */
@@ -830,9 +855,9 @@ export interface NodeAgent {
    */
   readonly spend: (workspace: WorkspaceRef, snapshot: string) => Effect.Effect<void, S3Error | SnapshotCorrupt>;
   /** Forgets the workspace's snapshots, in the bucket and in the cache. */
-  readonly forget: (workspace: WorkspaceRef) => Effect.Effect<void, S3Error | CacheError>;
-  /** Collects what of the workspace's in the bucket no snapshot needs any more, as the module says: the digests of the images it keeps. */
-  readonly collect: (workspace: WorkspaceRef) => Effect.Effect<readonly string[], S3Error | SnapshotCorrupt>;
+  readonly forget: (workspace: WorkspaceRef) => Effect.Effect<void, S3Error | SnapshotCorrupt | CacheError>;
+  /** Collects what of the workspace's in the bucket no snapshot needs any more, as the module says, but the images `keep`: the digests of the images it keeps. */
+  readonly collect: (workspace: WorkspaceRef, keep?: readonly string[]) => Effect.Effect<readonly string[], S3Error | SnapshotCorrupt>;
   /** The workspaces of `environment` the bucket holds anything of. */
   readonly workspaces: (environment: string) => Effect.Effect<readonly string[], S3Error>;
   /** Removes from this node's cache the workspace's images but `keep`, unless a restore may still be reading them: whether it did. */
@@ -1179,6 +1204,15 @@ const Compacting = Schema.fromJsonString(Schema.Struct({ snapshot: SnapshotId, d
 function snapshotId(takenAt: number): string {
   return `${new Date(takenAt).toISOString().replace(/[-:.]/gu, "")}-${randomBytes(4).toString("hex")}`;
 }
+
+/** When the snapshot `snapshot` was taken, as its id says it (snapshotId). */
+function takenAtOf(snapshot: string): number {
+  const [year, month, day, hour, minute, second, millisecond] = [[0, 4], [4, 6], [6, 8], [9, 11], [11, 13], [13, 15], [15, 18]].map(([from, to]) => Number(snapshot.slice(from, to)));
+  return Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute, second, millisecond);
+}
+
+/** Whether the snapshot `snapshot` was taken after `other`, as their ids say, which sort as they were taken. */
+const after = (snapshot: string, other: string): boolean => takenAtOf(snapshot) > takenAtOf(other);
 
 /** The SHA-256 of a file, in hex; each chunk of it read once `ready` has resolved, where given. */
 async function fileSha256(path: string, ready?: () => Promise<void>): Promise<string> {
@@ -1757,6 +1791,20 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     });
 
   /**
+   * Forgets the workspace's snapshots there were at `askedAt`, as it was asked. Asked of an agent that runs a change to its
+   * end though its asker goes on without it (./server.ts), one that waited for the workspace longer than FORGET_WAITED_MS may
+   * run once the workspace runs again, and is saved, on another node: it then only uncommits its current snapshot, where
+   * that was taken before, as the bucket holds it as it was read, and leaves the rest to collection.
+   */
+  const forgetAsOf = (ref: WorkspaceRef, askedAt: number): Effect.Effect<void, S3Error | SnapshotCorrupt | CacheError> =>
+    Effect.gen(function*() {
+      if ((yield* Clock.currentTimeMillis) - askedAt < FORGET_WAITED_MS) return yield* forgetNow(ref);
+      const found = yield* taggedManifestAt(ref, `${prefixOf(ref)}/${CURRENT_FILE}`);
+      if (found !== null && takenAtOf(found.manifest.snapshot) <= askedAt) yield* spendNow(ref, found.manifest.snapshot);
+      yield* Effect.logInfo(`forgot of ${prefixOf(ref)} only its snapshot current as it was asked, as it waited for the workspace meanwhile: the rest is left to be collected`);
+    });
+
+  /**
    * The release that runs the container, which must be of the pod `namespace`/`pod`, as
    * the annotations containerd gives its spec say: a request names no container of
    * another's; and whether its sandbox tracks its writes.
@@ -1879,6 +1927,35 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     });
 
   /**
+   * Commits `manifest`, a checkpoint's, as the workspace's current snapshot, its `current.json`, `key`, last read as `read`:
+   * only as the bucket holds it as it was read, and only over none, or one taken before it (CommitSuperseded). A checkpoint
+   * goes on whatever becomes of what asked for it, so one of an agent the gateway cannot reach may end once the workspace runs
+   * in another sandbox, whose snapshots stand. One written since is read again, as a compaction on another node may write
+   * one: as often as SPEND_READS says. A commit whose answer was lost, which the bucket may hold all the same, is told by
+   * reading it again.
+   */
+  const commitOver = (ref: WorkspaceRef, key: string, manifest: Manifest, read: { readonly manifest: Manifest; readonly etag: string } | null): Effect.Effect<void, S3Error | SnapshotCorrupt | CommitSuperseded> => {
+    let over = read;
+    const again = Effect.gen(function*() {
+      over = yield* taggedManifestAt(ref, key);
+      return over?.manifest.snapshot === manifest.snapshot;
+    });
+    const once = Effect.gen(function*() {
+      if (over !== null && after(over.manifest.snapshot, manifest.snapshot)) {
+        return yield* new CommitSuperseded({ environment: ref.environment, workspace: ref.workspace, snapshot: manifest.snapshot, by: over.manifest.snapshot });
+      }
+      const put = yield* bucket.putJsonIf(key, manifest, over?.etag ?? null).pipe(Effect.result);
+      if (put._tag === "Success" && put.success) return;
+      if (yield* again.pipe(Effect.catch((error) => Effect.fail(put._tag === "Failure" ? put.failure : error)))) return;
+      return yield* (put._tag === "Failure" ? put.failure : new WrittenMeanwhile());
+    });
+    return once.pipe(
+      Effect.retry({ while: (error) => error._tag === "WrittenMeanwhile", ...SPEND_READS }),
+      Effect.catchTag("WrittenMeanwhile", () => Effect.fail(new S3Error({ operation: "upload", key, reason: `it was written again each of the ${SPEND_READS.times + 1} times it was read` }))),
+    );
+  };
+
+  /**
    * Fails where the commit of the workspace's snapshot `snapshot`, whose first upload began at
    * `uploadedAt` by this agent's clock, is overdue (CommitOverdue): checked last before its
    * manifest is written, as a collection keeps what it uploaded only so long.
@@ -1915,14 +1992,16 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * keeps (keepParentLater), all runsc reads of a parent image; whole otherwise. Its save bounded while its sandbox loads, as one asked at
    * `askedAt`, where given (boundWhileLoading).
    */
-  const take = (request: CheckpointRequest, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | ContainerElsewhere | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | ReleaseAborted> =>
+  const take = (request: CheckpointRequest, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | ContainerElsewhere | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | CommitSuperseded | ReleaseAborted> =>
     Effect.gen(function*() {
       const { environment, workspace, containerId, podTemplate } = request;
       const running = yield* ofPod(containerId, request.namespace, request.pod);
       const { tracksWrites } = running;
       const takenAt = yield* Clock.currentTimeMillis;
-      const snapshot = snapshotId(takenAt);
       const base = bases.get(containerId);
+      // Its id after that of the snapshot its sandbox runs on from, and of one compacted from that one (compactNow), whatever
+      // the clock of the node that took it says.
+      const snapshot = snapshotId(base === undefined ? takenAt : Math.max(takenAt, takenAtOf(base.snapshot) + 2));
       const [own] = base?.layers ?? [];
       const parentImage = base === undefined || own === undefined || !tracksWrites || prefixOf(base) !== prefixOf(request) ? null
         : (yield* cache.holds(environment, workspace, own.digest)) ? cache.image(environment, workspace, own.digest)
@@ -1990,7 +2069,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
    * run (loadWaitWatchdogMs), which loadWaitOf ends before the latest a revocation comes: a
    * watchdog, should runsc not defer it.
    */
-  const commit = (request: CheckpointRequest, snapshot: string, takenAt: number, staged: string, parent: ParentImage | null, container: RunningContainer, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | ReleaseAborted> => {
+  const commit = (request: CheckpointRequest, snapshot: string, takenAt: number, staged: string, parent: ParentImage | null, container: RunningContainer, askedAt: number | null): Effect.Effect<Committed, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | CommitSuperseded | ReleaseAborted> => {
     /** Whether runsc's save was a copy-on-write release aborted, its image written, its sandbox running on: what fails after it is not a release's failure. */
     let abortedImage = false;
     return Effect.gen(function*() {
@@ -2111,12 +2190,14 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           }).pipe(step("alasio.node_agent.checkpoint.heads", request));
         });
       const uploadedAt = yield* Clock.currentTimeMillis;
-      // Its image synced to the node's disk as it uploads, before it is committed.
-      const [[uploadMs, layers], verified] = yield* Effect.all([
+      const key = `${prefixOf(request)}/${CURRENT_FILE}`;
+      // Its image synced to the node's disk as it uploads, before it is committed; what its commit is written over read meanwhile.
+      const [[uploadMs, layers], read, verified] = yield* Effect.all([
         timed(uploaded),
+        taggedManifestAt(request, key),
         verifiedStaged({ environment, workspace, snapshot, release }, [image.digest, ...referred.map(({ digest }) => digest)]).pipe(step("alasio.node_agent.checkpoint.verify", request)),
         onDisk(() => syncImage(directory)).pipe(step("alasio.node_agent.checkpoint.sync", request)),
-      ], { concurrency: 3 });
+      ], { concurrency: 4 });
       yield* inTime(request, snapshot, uploadedAt);
       const manifest: Manifest = {
         environment,
@@ -2128,6 +2209,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         layers,
         bytes: bytesOf(layers),
         takenAt: new Date(takenAt).toISOString(),
+        ...(live !== undefined || aborted ? {} : { pod: request.pod }),
         pauseMs,
         uploadMs,
         durability: "store",
@@ -2139,7 +2221,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         yield* onDisk(() => writeFile(join(cache.workspace(environment, workspace), MANIFEST_FILE), JSON.stringify(manifest)));
         if (verified) yield* sayVerified(manifest);
         const named = bucket.putJson(manifestKey(request, snapshot), manifest);
-        const committed = bucket.putJson(`${prefixOf(request)}/${CURRENT_FILE}`, manifest);
+        const committed = commitOver(request, key, manifest, read);
         yield* onePassSaves ? Effect.all([named, committed], { concurrency: 2, discard: true }) : named.pipe(Effect.andThen(committed));
       }).pipe(step("alasio.node_agent.checkpoint.commit", request));
       if (onePassSaves) yield* checkLater(manifest, referred);
@@ -2150,7 +2232,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       Effect.ensuring(onDisk(() => rm(`${staged}.summary.json`, { force: true })).pipe(Effect.ignore)),
       // Aborted, its image written, but not committed: its sandbox runs on as after a live save that failed, its snapshot kept as
       // it was, never a release's failure, which would forget the workspace's snapshots while its sandbox runs on and reads them.
-      Effect.catch((error): Effect.Effect<never, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | ReleaseAborted> =>
+      Effect.catch((error): Effect.Effect<never, RunscError | ReleaseNotInstalled | S3Error | CacheError | SnapshotCorrupt | CommitOverdue | CommitSuperseded | ReleaseAborted> =>
         abortedImage
           ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: `its image was written, but committing it failed: ${error.message}` }))
           : Effect.fail(error)
@@ -2181,7 +2263,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
           return null;
         }
       }
-      const snapshot = snapshotId(yield* Clock.currentTimeMillis);
+      // Its id right after that of the one it is compacted from, before any the workspace's next sandbox is saved as (take), which
+      // may be committed over it: the same sandbox at the same moment, and so no later than one saved since.
+      const snapshot = snapshotId(takenAtOf(committed.snapshot) + 1);
       yield* Effect.annotateCurrentSpan({ "alasio.snapshot": snapshot, "alasio.snapshot.compacted_from": committed.snapshot, "alasio.snapshot.chain_depth": committed.layers.length });
       // At most as large as the images it is compacted from.
       yield* cache.room(committed.bytes, spared).pipe(Effect.flatMap(logEvicted));
@@ -2484,7 +2568,6 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     /** Whether `error` says a copy-on-write release was aborted, then failed, its sandbox running on (ABORTED_RELEASE_STATUSES). */
     const abortedThenFailed = (error: { readonly _tag: string }) => request.live === undefined && error._tag === "RunscError" && (error as RunscError).exitCode === ABORTED_RELEASE_STATUSES.imageFailed;
     const deferredSave = (error: { readonly message: string }) => new SaveDeferred({ environment: request.environment, workspace: request.workspace, reason: error.message });
-    const moved = "as the workspace has moved on since it was taken";
     const taken = (askedAt: number | null) =>
       take(request, askedAt).pipe(
         Effect.tapError((error) => Effect.sync(() => checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": abortedThenFailed(error) ? "ReleaseAborted" : deferredBy(error) ? "SaveDeferred" : error._tag }))),
@@ -2502,53 +2585,56 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
     const committed = (askedAt: number | null) => request.live === undefined
       // Of a container not there, or another pod's, nothing is saved, nor ended, by this checkpoint, so what was saved of
       // the workspace before is kept: as a release asked again once its sandbox has ended, its last checkpoint the one that
-      // ended it, finds.
+      // ended it, finds; that one's snapshot, of this pod as it says, is this one's too, as its asker may have ended before it
+      // heard of it.
       ? ofPod(request.containerId, request.namespace, request.pod).pipe(
         // The sandbox its saves were deferred of, if any, is gone, or another's.
-        Effect.tapError((error) => Effect.sync(() => {
-          checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": error._tag });
-          deferredSince.delete(prefixOf(request));
-        })),
-        Effect.mapError((error) => failed(error, `${error.message}; its snapshot is kept, as no sandbox of the container was reached`)),
-        Effect.andThen(taken(askedAt).pipe(
-          // Aborted as it saved, its image written: committed as a live save's, the base its sandbox's next save builds on, as
-          // its sandbox runs on. Its restore's reads are left as they are: a delta saves only the pages it wrote, so the rest may
-          // be loading still, which its sandbox runs on with (as a live save's are, and as a deferred one leaves them).
-          Effect.flatMap(({ manifest, aborted }) =>
-            aborted
-              ? Effect.sync(() => {
-                checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": "ReleaseAborted" });
-                bases.set(request.containerId, manifest);
-              }).pipe(Effect.andThen(Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: manifest.snapshot, reason: "its image was written" }))))
-              : Effect.succeed(manifest)
-          ),
-          Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred | ReleaseAborted> =>
-            error._tag === "ReleaseAborted" ? Effect.fail(error)
-            // Aborted, then failed, what it wrote unstaged, its sandbox running on: its snapshot is kept as it was.
-            : abortedThenFailed(error) ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: error.message }))
-            // Deferred, what it wrote unstaged, its sandbox running on, its restore reading on: its snapshot is the one it builds on still.
-            : deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : forgetNow(request).pipe(
-              Effect.matchEffect({
-                onSuccess: () => Effect.fail(failed(error, `${error.message}; its snapshot is forgotten, ${moved}`)),
-                onFailure: (forgetting) => Effect.fail(failed(error, `${error.message}; forgetting its snapshot, ${moved}, failed too: ${forgetting.message}`)),
+        Effect.tapError(() => Effect.sync(() => deferredSince.delete(prefixOf(request)))),
+        Effect.matchEffect({
+          onFailure: (error) =>
+            (error._tag === "ContainerElsewhere" ? Effect.succeed(null) : current(request).pipe(Effect.orElseSucceed(() => null))).pipe(
+              Effect.flatMap((last) => {
+                const already = last !== null && last.live === undefined && last.pod === request.pod;
+                checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": already ? "already" : error._tag });
+                return already
+                  ? Effect.logInfo(`${prefixOf(request)} was saved already as ${last.snapshot}, by a checkpoint of its pod ${request.pod} before, which ended its sandbox: it is this one's`).pipe(Effect.as({ manifest: last, took: false }))
+                  : Effect.fail(failed(error, `${error.message}; its snapshot is kept, as no sandbox of the container was reached`));
               }),
-            )
+            ),
+          onSuccess: () => taken(askedAt).pipe(
+            // Aborted as it saved, its image written: committed as a live save's, the base its sandbox's next save builds on, as
+            // its sandbox runs on. Its restore's reads are left as they are: a delta saves only the pages it wrote, so the rest may
+            // be loading still, which its sandbox runs on with (as a live save's are, and as a deferred one leaves them).
+            Effect.flatMap(({ manifest, aborted }) =>
+              aborted
+                ? Effect.sync(() => {
+                  checkpoints.add(1, { "alasio.node_agent.checkpoint.outcome": "ReleaseAborted" });
+                  bases.set(request.containerId, manifest);
+                }).pipe(Effect.andThen(Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, snapshot: manifest.snapshot, reason: "its image was written" }))))
+                : Effect.succeed({ manifest, took: true })
+            ),
+            Effect.catch((error): Effect.Effect<never, CheckpointFailed | SandboxUnsaveable | SaveDeferred | ReleaseAborted> =>
+              error._tag === "ReleaseAborted" ? Effect.fail(error)
+              // Aborted, then failed, what it wrote unstaged, its sandbox running on: its snapshot is kept as it was.
+              : abortedThenFailed(error) ? Effect.fail(new ReleaseAborted({ environment: request.environment, workspace: request.workspace, reason: error.message }))
+              // Deferred, what it wrote unstaged, its sandbox running on, its restore reading on: its snapshot is the one it builds on still.
+              : deferredBy(error) ? noteDeferred.pipe(Effect.andThen(Effect.fail(deferredSave(error)))) : Effect.fail(failed(error, `${error.message}; its snapshot before it, if any, is kept`))
+            ),
+            // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, nor one whose release was
+            // aborted, which runs on: one whose image then failed builds its next save on none, as what runsc tracked of its
+            // writes went with the save.
+            Effect.onExit((exit) => {
+              const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+              if (error?._tag === "SaveDeferred") return Effect.void;
+              if (error?._tag === "ReleaseAborted") return error.snapshot === undefined ? Effect.sync(() => void bases.delete(request.containerId)) : Effect.void;
+              return Effect.sync(() => {
+                bases.delete(request.containerId);
+                reads.revoke(prefixOf(request));
+                deferredSince.delete(prefixOf(request));
+              });
+            }),
           ),
-          Effect.onInterrupt(() => forgetNow(request).pipe(Effect.ignore)),
-          // The sandbox it saved ended, and its restore's reads of the bucket with it; not one deferred, nor one whose release was
-          // aborted, which runs on: one whose image then failed builds its next save on none, as what runsc tracked of its
-          // writes went with the save.
-          Effect.onExit((exit) => {
-            const error = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
-            if (error?._tag === "SaveDeferred") return Effect.void;
-            if (error?._tag === "ReleaseAborted") return error.snapshot === undefined ? Effect.sync(() => void bases.delete(request.containerId)) : Effect.void;
-            return Effect.sync(() => {
-              bases.delete(request.containerId);
-              reads.revoke(prefixOf(request));
-              deferredSince.delete(prefixOf(request));
-            });
-          }),
-        )),
+        }),
       )
       : taken(null).pipe(
         Effect.map(({ manifest }) => manifest),
@@ -2562,6 +2648,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         // deferred, before it saved them, its writes since its base still tracked.
         Effect.tapError((error) => (deferredBy(error) ? Effect.void : Effect.sync(() => bases.delete(request.containerId)))),
         Effect.mapError((error) => (deferredBy(error) ? deferredSave(error) : failed(error, `${error.message}; its snapshot is kept, as a live checkpoint that fails changes nothing`))),
+        Effect.map((manifest) => ({ manifest, took: true })),
       );
     // A release's save is bounded while its sandbox loads, as one asked now, its wait for the workspace counted.
     const asked: Effect.Effect<number | null> = request.live === undefined ? Clock.currentTimeMillis : Effect.succeed(null);
@@ -2583,8 +2670,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         return request.live === undefined ? releaseWaiting(prefixOf(request), held) : held;
       }),
       // A release's: compacted once it no longer holds the workspace, where its chain is due.
-      Effect.tap((manifest) => (request.live === undefined ? compactLater(manifest) : Effect.void)),
-      Effect.tap((manifest) =>
+      Effect.tap(({ manifest }) => (request.live === undefined ? compactLater(manifest) : Effect.void)),
+      // Not of one a checkpoint before took, which counted it.
+      Effect.tap(({ manifest, took }) => took ?
         Effect.sync(() => {
           pauses.record(manifest.pauseMs / 1000);
           uploads.record(manifest.uploadMs / 1000);
@@ -2593,8 +2681,9 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         }).pipe(
           Effect.andThen(Effect.annotateCurrentSpan({ "alasio.snapshot.bytes": manifest.bytes, "alasio.snapshot.pause_ms": manifest.pauseMs, "alasio.snapshot.upload_ms": manifest.uploadMs })),
           Effect.andThen(Effect.logInfo(`took the snapshot ${manifest.snapshot} of ${prefixOf(manifest)}${manifest.live === undefined ? "" : ` live, at bayma's generation ${manifest.live.generation}`}: ${manifest.bytes} bytes, paused ${manifest.pauseMs} ms, uploaded in ${manifest.uploadMs} ms`)),
-        )
+        ) : Effect.void
       ),
+      Effect.map(({ manifest }) => manifest),
       Effect.tapError((error) => (error._tag === "LiveSaveDeferred" ? Effect.void : Effect.logWarning(error.message))),
       withAlasioSpan("alasio.node_agent.checkpoint", { attributes: { ...spanAttributes(request), "alasio.snapshot.live": request.live !== undefined } }),
     );
@@ -3285,10 +3374,10 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
 
   /**
    * Collects what of the workspace's no snapshot needs any more, as the module says: the
-   * digests of the images it keeps. The manifests, by their snapshots' ids, sort as they
+   * digests of the images it keeps, `keep` among them. The manifests, by their snapshots' ids, sort as they
    * were taken; each is superseded as the one after it is written.
    */
-  const collectNow = (ref: WorkspaceRef): Effect.Effect<readonly string[], S3Error | SnapshotCorrupt> =>
+  const collectNow = (ref: WorkspaceRef, keep: readonly string[]): Effect.Effect<readonly string[], S3Error | SnapshotCorrupt> =>
     Effect.gen(function*() {
       const prefix = prefixOf(ref);
       const now = yield* Clock.currentTimeMillis;
@@ -3301,7 +3390,7 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
       const kept = manifests.filter((each, index) => each === latest || (origin !== undefined && each.key === manifestKey(ref, origin)) || recent(manifests[index + 1] ?? each));
       const named = yield* Effect.forEach(kept, ({ key }) => manifestAt(ref, key));
       const committed = yield* current(ref);
-      const images = new Set([...named, committed].flatMap((manifest) => manifest?.layers.map(({ digest }) => digest) ?? []));
+      const images = new Set([...keep, ...[...named, committed].flatMap((manifest) => manifest?.layers.map(({ digest }) => digest) ?? [])]);
       const stale = listed.filter((each) => {
         if (each.key.startsWith(`${prefix}/${MANIFESTS_DIR}/`)) return !kept.includes(each);
         const [, digest = ""] = each.key.slice(prefix.length + 1).split("/");
@@ -3747,13 +3836,13 @@ export const makeNodeAgent = Effect.fnUntraced(function*({ node, nodeRoot, runsc
         withLogScope("node-agent"),
       ),
     forget: (ref) =>
-      exclusive([ref], forgetNow(ref)).pipe(
+      Effect.flatMap(Clock.currentTimeMillis, (askedAt) => exclusive([ref], forgetAsOf(ref, askedAt))).pipe(
         Effect.tap(() => Effect.logInfo(`forgot the snapshots of ${prefixOf(ref)}`)),
         withAlasioSpan("alasio.node_agent.forget", { attributes: spanAttributes(ref) }),
         withLogScope("node-agent"),
       ),
-    collect: (ref) =>
-      exclusive([ref], collectNow(ref)).pipe(
+    collect: (ref, keep = []) =>
+      exclusive([ref], collectNow(ref, keep)).pipe(
         withAlasioSpan("alasio.node_agent.collect", { attributes: spanAttributes(ref) }),
         withLogScope("node-agent"),
       ),

@@ -909,6 +909,34 @@ export function neonStack(): void {
         assert.deepEqual(await query("select current_setting('checkpoint_timeout') as timeout, current_setting('max_wal_size') as wal"), [{ timeout: "1h", wal: "2GB" }]);
       });
 
+      test("logs what a write changed of a page, never the whole page, as no page of a compute's is torn, so what the bucket keeps of its WAL is about what was written", async () => {
+        assert.deepEqual(await query("select current_setting('full_page_writes') as pages"), [{ pages: "off" }]);
+        await query("create table pages (id int primary key, said text)");
+        await query("insert into pages select id, repeat('x', 200) from generate_series(1, 5000) as id");
+        // As the compute's own user, as alasio's may not.
+        await kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, neonName("compute")), ["psql", "-h", "127.0.0.1", "-p", String(COMPUTE_PORT), "-U", "cloud_admin", "-d", "postgres", "-Atc", "checkpoint"], { container: "compute" });
+        // The first change to each of a hundred pages after a checkpoint, which would log each whole; a page or two are, whatever the setting.
+        const [explained] = await query<{ "QUERY PLAN": readonly { readonly Plan: { readonly "WAL FPI"?: number; readonly "WAL Bytes"?: number } }[] }>("explain (analyze, wal, format json) update pages set said = repeat('y', 200) where id % 50 = 0");
+        const wal = explained?.["QUERY PLAN"][0]?.Plan ?? {};
+        assert.ok((wal["WAL FPI"] ?? 0) < 20, JSON.stringify(wal));
+        assert.ok((wal["WAL Bytes"] ?? 0) > 0 && (wal["WAL Bytes"] ?? 0) < 200_000, JSON.stringify(wal));
+        await query("drop table pages");
+      });
+
+      test("gives a compute that runs through an upgrade the new release's settings live, its sessions kept", async () => {
+        const pod = await kube.runningPod(NAMESPACE, neonName("compute"));
+        const said = async (sql: string) => (await kube.execOk(NAMESPACE, pod, ["psql", "-h", "127.0.0.1", "-p", String(COMPUTE_PORT), "-U", "cloud_admin", "-d", "postgres", "-Atc", sql], { container: "compute" })).trim();
+        const started = await said("select pg_postmaster_start_time()");
+        // As an earlier release left it: on that release's settings, none recorded of it.
+        const conf = await said("show config_file");
+        await kube.execOk(NAMESPACE, pod, ["sed", "-i", "s/^full_page_writes *=.*/full_page_writes = on/", conf], { container: "compute" });
+        await said("select pg_reload_conf()");
+        for (const deadline = Date.now() + 10_000; await said("show full_page_writes") !== "on"; await sleep(500)) assert.ok(Date.now() < deadline, "the compute did not take the earlier settings");
+        await onRecord(`update neon_control.compute_layouts set layout = layout - 'settings' where id = '${computeId(MAIN)}'`);
+        for (const deadline = Date.now() + 120_000; await said("show full_page_writes") !== "off"; await sleep(2000)) assert.ok(Date.now() < deadline, "the compute was not given its settings anew");
+        assert.equal(await said("select pg_postmaster_start_time()"), started, "it was restarted");
+      });
+
       test("keeps a day of history, as its tenant is configured", async () => {
         const zero = await shardZero();
         const config: TenantConfigAnswered = JSON.parse(await inside(zero.pod, "GET", `http://127.0.0.1:9898/v1/tenant/${zero.id}/config`, "pageserverapi"));
@@ -2337,6 +2365,16 @@ export function neonStack(): void {
         // Main's clients stopped, which would wake it again at once, a terminating one's last reconnection too.
         for (const workload of CLIENTS) await stopped(workload);
         for (const pass of PASSES) await suspend(pass, true);
+        // What Postgres counts of a table, which autovacuum goes by, is kept through a sleep: of
+        // fewer rows than have it vacuum the table, which counts from nothing again.
+        await query("create table counted as select id from generate_series(1, 321) as id");
+        await query("select pg_stat_force_next_flush()");
+        const counted = () => query("select n_tup_ins::int as inserted, n_ins_since_vacuum::int as since from pg_stat_user_tables where relname = 'counted'");
+        assert.deepEqual(await counted(), [{ inserted: 321, since: 321 }]);
+        await asleep();
+        await connected();
+        assert.deepEqual(await counted(), [{ inserted: 321, since: 321 }]);
+        await query("drop table counted");
         const warm: number[] = [];
         for (let wake = 0; wake < 3; wake++) {
           await asleep();

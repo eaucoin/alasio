@@ -27,7 +27,7 @@ const CELLS = {
   go: [`import (\n${GO_PACKAGES.map((name) => `  _ "${name}"`).join("\n")}\n)`, 'import "fmt"\nfmt.Println(1 + 1)'],
 };
 
-const [command, ...args] = process.argv.slice(2);
+const [runtimes, command, ...args] = process.argv.slice(2);
 const server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
 server.on("exit", (code, signal) => {
   if (pending.size > 0) fail(`bayma ended (${signal ?? code})`);
@@ -64,7 +64,9 @@ const call = async (name, input) => {
 
 await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "warm", version: "1" } });
 server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
-for (const [runtime, cells] of Object.entries(CELLS)) {
+for (const runtime of runtimes.split(" ")) {
+  const cells = CELLS[runtime];
+  if (cells === undefined) fail(`no runtime is named ${runtime}`);
   const { session: { session_id } } = await call("session.create", { runtime, title: "warm", cwd: process.cwd(), role: "controller" });
   for (const code of cells) {
     const began = Date.now();

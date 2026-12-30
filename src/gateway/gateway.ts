@@ -188,7 +188,7 @@ export const gateway: Effect.Effect<void, unknown, Scope.Scope> = Effect.gen(fun
     // Of the pools there are as each round begins, the folder instances' and the harnesses' among them, each binding lost told of as its kind's.
     const setRight = Effect.gen(function*() {
       const workspaces = [...(yield* sessions.pools), ...(folders ? [folders.pool] : [])].map((pool) => ({ pool, lost: sessions.lost, recordLost: sessions.recordLost }));
-      const harnessed = (yield* harnesses.pools).map((pool) => ({ pool, lost: harnesses.lost, recordLost: () => Effect.void }));
+      const harnessed = (yield* harnesses.pools).map((pool) => ({ pool, lost: harnesses.lost, recordLost: () => Effect.succeed(true) }));
       return [...workspaces, ...harnessed];
     }).pipe(Effect.flatMap((pools) =>
       Effect.forEach(pools, ({ pool, lost, recordLost }) =>

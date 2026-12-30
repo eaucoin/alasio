@@ -282,6 +282,16 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
       Effect.catch((error) => Effect.as(Effect.logWarning(`could not tell whether ${conversationId} is busy: ${error.message}`), false)),
     );
   /**
+   * Whether a turn alasio drives was left active in the conversation, as its pod was lost, or not
+   * reached, or its alasio stopped, and is yet to be recovered (reattach), though its host says
+   * nothing runs, or does not answer. No other turn is to claim the conversation until it is: a
+   * claim takes the turn's row, and what the turn left would be recovered by nothing, its message
+   * neither answered nor its chat told. One a harness started on its own is its host's, and holds
+   * back none.
+   */
+  const awaitsRecovery = (conversationId: string): Effect.Effect<boolean, StoreError> =>
+    Effect.map(store.getActiveTurn(conversationId), (turn) => turn !== null && turn.prompt !== null);
+  /**
    * Whether the conversation is busy, as isBusy says, asked as a prompt's update is handled
    * under its chat's lock, and so within ADMIT_BUSY_WITHIN: past it, taken as not busy, as
    * where the host cannot say, the prompt's job run as the conversation is free.
@@ -492,7 +502,8 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
           : ahead.end(`${harness.displayName} hit an error.`)
         ),
       );
-      if (!held) {
+      // Told once the conversation is held, as no turn of this alasio's claims it then, and none of another's does under this one's claim.
+      if (!held || (yield* awaitsRecovery(turn.conversationId))) {
         yield* ahead.end(`${harness.displayName} is already working in this conversation; this message waits for it.`);
         return yield* new ConversationBusy({ message: `${harness.displayName} is already working in this conversation.` });
       }
@@ -586,9 +597,9 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
     });
 
   /**
-   * The conversation's prompt jobs, one at a time, for as long as it is free and has any;
-   * once it is free with none, the prompts still held from while a turn ran are asked
-   * about again. Whether it ended as none was left, or as the conversation was busy.
+   * The conversation's prompt jobs, one at a time, for as long as it is free and has any, no
+   * turn left in it awaiting its recovery, which schedules its worker as it is through; once it
+   * is free with none, the prompts still held from while a turn ran are asked about again. Whether it ended as none was left, or as the conversation was busy.
    */
   const drain = Effect.fnUntraced(function*(conversationId: string): Effect.fn.Return<"empty" | "busy", StoreError> {
     /**
@@ -606,7 +617,7 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
         : `${label} hit an error: ${errorText(error)}`;
       yield* outbox.enqueueText({ chatId: job.chat_id, text }).pipe(Effect.ignore);
     });
-    while (!(yield* isBusy(conversationId))) {
+    while (!(yield* isBusy(conversationId)) && !(yield* awaitsRecovery(conversationId))) {
       const job = yield* store.claimNextPromptJob(conversationId);
       if (!job) {
         yield* askAgainOfHeld(conversationId);
@@ -721,7 +732,7 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
    */
   const askAgainOfHeld = (conversationId: string): Effect.Effect<void> =>
     asking.withPermit(Effect.gen(function*() {
-      if (yield* isBusy(conversationId)) return;
+      if ((yield* isBusy(conversationId)) || (yield* awaitsRecovery(conversationId))) return;
       const held = yield* store.listHeldPromptJobs(conversationId);
       const asked = askedAgain.get(conversationId) ?? new Set<string>();
       askedAgain.set(conversationId, new Set(held.flatMap(({ id }) => (asked.has(id) ? [id] : []))));
@@ -880,8 +891,9 @@ const makeTurns = Effect.fnUntraced(function*(claimsOptions: WorkerClaimsOptions
   const recoverLeft = (conversationId: string): Effect.Effect<void, StoreError> =>
     Effect.gen(function*() {
       if (yield* store.recoverLeftPromptJobs(conversationId)) {
+        // Its own, not one its harness started on its own since, which ends with its host.
         const turn = yield* store.getActiveTurn(conversationId);
-        if (turn && (yield* store.endTurn(conversationId, Number(turn.epoch), "completed"))) {
+        if (turn && turn.prompt !== null && (yield* store.endTurn(conversationId, Number(turn.epoch), "completed"))) {
           yield* editLeftStatus(turn, `${harnessDisplayName(turn.harness)} finished this turn as alasio stopped.`);
           // Its reply, complete before its job was (../codex/runtime.ts), delivered now, as no turn
           // attached to again delivers it: not left for the next look for replies undelivered.

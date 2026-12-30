@@ -139,14 +139,18 @@ const handlePress = Effect.fnUntraced(function*(callbackQuery: CallbackQuery, ac
     const label = harnessLabelOf(mount);
     const gone = Effect.asVoid(client.answerCallbackQuery(callbackQuery.id, "That message is no longer held."));
     if (action.kind === "steer") {
-      const steered = yield* steerWithHeld(conversationId, jobId);
-      if (steered.outcome === "gone") return yield* gone;
+      // Answered at once where the steer waits for a claim, as a press is answered within seconds or not at all, and answered once.
+      let answered = false;
+      const waiting = Effect.andThen(Effect.sync(() => void (answered = true)), client.answerCallbackQuery(callbackQuery.id, "Working...")).pipe(Effect.ignore);
+      const steered = yield* steerWithHeld(conversationId, jobId, waiting);
+      const answer = (text: string) => answered ? Effect.void : Effect.asVoid(client.answerCallbackQuery(callbackQuery.id, text));
+      if (steered.outcome === "gone") return yield* answer("That message is no longer held.");
       if (steered.outcome === "steered") {
-        yield* client.answerCallbackQuery(callbackQuery.id, "Steered.");
+        yield* answer("Steered.");
         yield* client.editMessageText(chatId, messageId, `Sent as guidance to the active ${label} turn.`);
         return;
       }
-      yield* client.answerCallbackQuery(callbackQuery.id, "Queued.");
+      yield* answer("Queued.");
       // No turn runs to take it, or the one running cannot yet (a Codex turn not yet started upstream), or the steer failed.
       if (steered.reason === "idle") {
         yield* client.editMessageText(chatId, messageId, `${label} is not running a turn to steer. Queued to run next.`);

@@ -159,6 +159,8 @@ export interface FakeKube {
   readonly unserved: Set<string>;
   /** What each node's kubelet says of its configuration (/configz), by node; one it says nothing of answers 404. */
   readonly kubeletConfigs: Map<string, object>;
+  /** What each node's kubelet measures of it (/stats/summary), by node; one it says nothing of answers 404. */
+  readonly nodeStats: Map<string, object>;
   /** The nodes whose kubelet's configuration was read, in order. */
   readonly kubeletConfigReads: string[];
   readonly execs: KubeExec[];
@@ -304,6 +306,7 @@ export async function serveFakeKube(): Promise<FakeKube> {
   const unanswered = new Set<string>();
   const unserved = new Set<string>();
   const kubeletConfigs = new Map<string, object>();
+  const nodeStats = new Map<string, object>();
   const kubeletConfigReads: string[] = [];
   const execs: KubeExec[] = [];
   const forwards: KubeForward[] = [];
@@ -515,6 +518,11 @@ export async function serveFakeKube(): Promise<FakeKube> {
       const config = kubeletConfigs.get(configz[1] ?? "");
       return config === undefined ? refuse(response, 404, "the server could not find the requested resource") : json(response, 200, { kubeletconfig: config });
     }
+    const summary = /^\/api\/v1\/nodes\/([^/]+)\/proxy\/stats\/summary$/u.exec(path);
+    if (method === "GET" && summary) {
+      const stats = nodeStats.get(summary[1] ?? "");
+      return stats === undefined ? refuse(response, 404, "the server could not find the requested resource") : json(response, 200, stats);
+    }
     if (method === "GET" && kubelet) {
       const items = [...objects.values()].filter((object) =>
         object.kind === "Pod" && (object.spec?.["nodeName"] as string | undefined) === kubelet[1] && !unserved.has(`${object.metadata.namespace}/${object.metadata.name}`)
@@ -718,6 +726,7 @@ export async function serveFakeKube(): Promise<FakeKube> {
     unanswered,
     unserved,
     kubeletConfigs,
+    nodeStats,
     kubeletConfigReads,
     policyLag,
     probes,

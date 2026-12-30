@@ -30,7 +30,6 @@ import { selectorOf } from "../../cli/src/kube/rollout.ts";
 import { componentName, NAMESPACE, neonName, RELEASE, selectorLabels } from "../../cli/src/manifests/common.ts";
 import { GATEWAY, GATEWAY_COMPONENT, GATEWAY_PORT, WORKSPACE_MOUNT } from "../../cli/src/manifests/sandbox-gateway.ts";
 import { pageserverName } from "../../cli/src/manifests/neon.ts";
-import { HOST_BAYMA_IMAGE } from "../../cli/src/manifests/config.ts";
 import { environmentAccess } from "../../cli/src/manifests/log.ts";
 import type { ScaledObject } from "../../cli/src/manifests/scalers.ts";
 import { WEBHOOK, WEBHOOK_HEALTH_PORT } from "../../cli/src/manifests/webhook.ts";
@@ -83,7 +82,7 @@ import { bindBranchSession, bindInBranch, mainSandboxService, sandboxService, se
 import type { ReleaseSeen } from "./claude-mcp-release.ts";
 import type { FolderBaymaSeen } from "./folder-bayma.ts";
 import type { FolderRestartSeen } from "./folder-gateway-restart.ts";
-import type { FolderReplsRead, FolderReplsSet, FolderRunaway } from "./folder-repl.ts";
+import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes } from "./folder-repl.ts";
 import {
   AGENTS,
   alasio,
@@ -316,7 +315,7 @@ if (inShard("upgrade")) {
     const recorded = async () => (await inCutOverRecord("ls -1")).split("\n").filter(Boolean);
 
     /** The folder chat's folder instance, on the release before: its pod's name, its binding's key, its state directory, and the bayma it ran. */
-    let folderInstance: { readonly name: string; readonly key: string; readonly state: string; readonly image: string };
+    let folderInstance: { readonly name: string; readonly key: string; readonly state: string; readonly bayma: string };
     /** The folder chat's REPL sessions in its folder instance. */
     let folderRepls: FolderReplsSet;
     /** Main's session workspace, made on the release before, which holds a file. */
@@ -395,6 +394,8 @@ if (inShard("upgrade")) {
     const folderInstances = async () =>
       (await kube.list<V1Pod>("Pod", { namespace: HOST_NAMESPACE, labelSelector: "alasio.dev/pool=folder" }))
         .filter((pod) => pod.metadata?.annotations?.["alasio.dev/binding-key"]?.endsWith(`:telegram:${FOLDER_CHAT}`));
+    /** The version of the bayma the folder instance `pod` runs, of whichever image. */
+    const baymaOf = async (pod: V1Pod) => (await kube.execOk(HOST_NAMESPACE, pod.metadata?.name ?? "", ["node", "/opt/bayma/bayma.js", "--version"], { container: "bayma" })).trim();
     /** A session of main's released into its snapshot on the release before, its record of it that release's, and its REPL there. */
     const RELEASED_SESSION = "fs-e2eupgradereleased";
     let releasedRepl: string;
@@ -598,13 +599,13 @@ if (inShard("upgrade")) {
             name: instance.metadata?.name ?? "",
             key: instance.metadata?.annotations?.["alasio.dev/binding-key"] ?? "",
             state: args[args.indexOf("--state-dir") + 1] ?? "",
-            image: bayma?.image ?? "",
+            bayma: await baymaOf(instance),
           };
           assert.match(folderInstance.key, new RegExp(`^folder:[a-z]+:telegram:${FOLDER_CHAT}$`, "u"));
           folderRepls = await inAlasio<FolderReplsSet>("./folder-repl.ts", "set", GATEWAY_MCP, await mainKeyToken(folderInstance.key), `kept by ${folderInstance.name}`);
           assert.ok(folderRepls.count > 0, JSON.stringify(folderRepls));
         },
-        keeps: "the folder conversation's REPL sessions in its folder instance, on its state directory: whole where this release's folders run the bayma the release before's did, else back from their checkpoints",
+        keeps: "the folder conversation's REPL sessions in its folder instance, on its state directory: whole where this release's bayma has their runtimes as the release before's had, else back from their checkpoints",
         check: async () => {
           const seen = await inAlasio<FolderReplsRead>("./folder-repl.ts", "read", GATEWAY_MCP, await mainKeyToken(folderInstance.key), folderRepls.python, folderRepls.bun);
           const [instance, ...others] = await folderInstances();
@@ -612,12 +613,13 @@ if (inShard("upgrade")) {
           const bayma = instance.spec?.containers.find(({ name }) => name === "bayma");
           assert.equal(bayma?.args?.[bayma.args.indexOf("--state-dir") + 1], folderInstance.state);
           const kept = `kept by ${folderInstance.name}`;
-          if (bayma?.image === folderInstance.image) {
+          // Of 0.15.19, whose runtimes this release's bayma has as they were, or one after it, each of whose snapshots says its runtime's digest.
+          if ((await baymaOf(instance)) === folderInstance.bayma || folderInstance.bayma.localeCompare("0.15.19", undefined, { numeric: true }) >= 0) {
             // Live, or saved whole as its instance stopped and restored so.
             assert.deepEqual([seen.python.live, seen.python.checkpointed, seen.python.counting, seen.bun.live, seen.bun.checkpointed], [kept, kept, true, kept, kept], JSON.stringify(seen));
             for (const notice of [seen.python.notice, seen.bun.notice]) assert.doesNotMatch(notice ?? "", CAME_BACK_FROM_CHECKPOINT);
           } else {
-            // A snapshot holds its bayma's version, which another refuses.
+            // Of a bayma whose snapshots say no runtime's digest, and whose runtimes are not known, which another refuses.
             assert.deepEqual([seen.python.live, seen.python.checkpointed, seen.python.counting, seen.bun.live, seen.bun.checkpointed], [null, kept, false, null, kept], JSON.stringify(seen));
             for (const notice of [seen.python.notice, seen.bun.notice]) assert.match(notice ?? "", CAME_BACK_FROM_CHECKPOINT);
           }
@@ -889,6 +891,18 @@ if (inShard("upgrade")) {
       assert.equal(standbyBefore.runtimeClassName, gvisorRuntimeClass(current ?? ""));
     });
 
+    /** An image of a release before any the shard upgrades from, 10.0.20's webhook intake's, as an upgrade before this one would have left it. */
+    const LEFT_IMAGE = "ghcr.io/eaucoin/alasio-webhook@sha256:9c672368ffa466024a3a1c6fa9d0a6cc7601d9a9a6d33f507c74b5a9ec86bb26";
+    /** The images the machine's k3s holds, each by the names it holds it by. */
+    const imagesHeld = async () =>
+      (JSON.parse(await onNode("", "k3s crictl images --output json")) as { images: { repoDigests?: string[] }[] }).images.flatMap(({ repoDigests }) => repoDigests ?? []);
+    let imagesBefore: readonly string[] = [];
+    test(`on ${PREVIOUS}: an image an earlier release left on the machine`, { timeout: 10 * 60_000 }, async () => {
+      await onNode("", `k3s crictl pull ${LEFT_IMAGE}`);
+      imagesBefore = await imagesHeld();
+      assert.ok(imagesBefore.includes(LEFT_IMAGE), imagesBefore.join("\n"));
+    });
+
     test(`the cut-over from ${PREVIOUS}, failing before its point of no return, once every step before it has run, changes nothing, and a run again starts over`, { timeout: 60 * 60_000 }, async () => {
       const applied = await alasioApplied();
       const [secrets, stack] = [await namespaceSecrets(), await stackSecrets()];
@@ -946,6 +960,15 @@ if (inShard("upgrade")) {
 
     // The release before's class of the StatefulSets their claims hold to a node pruned with the rest of what this release no
     // longer has, the platform's pods made again under the platform's class.
+    test(`upgraded from ${PREVIOUS}, main's compute, which the upgrade leaves running, is given this release's settings`, { timeout: 5 * 60_000 }, async () => {
+      const compute = ref("Deployment", neonName("compute"), NAMESPACE);
+      await until("main's compute on this release's settings", async () => {
+        // Asleep, it fetches them as it is woken.
+        if ((await kube.get<V1Deployment>(compute))?.spec?.replicas === 0) return true;
+        return (await onDatabase(NAMESPACE, "show full_page_writes").catch(() => "")) === "off" ? true : undefined;
+      }, 180_000);
+    });
+
     test(`upgraded from ${PREVIOUS}, the installation's PriorityClasses are this release's alone, every platform pod running under the platform's`, async () => {
       const classes = await kube.list<KubernetesObject>("PriorityClass", { labelSelector: "alasio.dev/installation=alasio" });
       assert.deepEqual(classes.map(({ metadata }) => metadata?.name).sort(), ["alasio-component", "alasio-floor", "alasio-headroom", "alasio-platform", "alasio-turn"]);
@@ -954,6 +977,33 @@ if (inShard("upgrade")) {
       for (const pod of platform) assert.equal(pod.spec?.priorityClassName, "alasio-platform", pod.metadata?.name);
       const stale = (await kube.list<V1Pod>("Pod")).filter(({ spec }) => spec?.priorityClassName === "alasio-bound").map(({ metadata }) => `${metadata?.namespace}/${metadata?.name}`);
       assert.deepEqual(stale, []);
+    });
+
+    test(`the cut-over from ${PREVIOUS} deletes the image an earlier release left on the machine, and none ${PREVIOUS} or this release runs`, async () => {
+      const said = await inCutOverRecord("cat upgrade.log");
+      assert.ok(said.includes(`deleted ${LEFT_IMAGE}`), said);
+      const held = await imagesHeld();
+      assert.deepEqual(imagesBefore.filter((image) => !held.includes(image)), [LEFT_IMAGE]);
+    });
+
+    test(`no container of Neon's image holds a copy of what the image has at the volume it declares, but one ended, of a Job ${PREVIOUS}'s CronJob made, kept in its history`, async (t) => {
+      const containers = "/var/lib/rancher/k3s/agent/containerd/io.containerd.grpc.v1.cri/containers";
+      const copies = (await onNode("", `find ${containers} -name postgres_install.tar.gz`)).split("\n").filter(Boolean);
+      for (const id of new Set(copies.map((path) => path.slice(containers.length + 1).split("/")[0] ?? ""))) {
+        const { status } = JSON.parse(await onNode("", `k3s crictl inspect --output json ${id}`)) as { status: { state: string; createdAt: string; labels: Record<string, string> } };
+        const pod = `${status.labels["io.kubernetes.pod.namespace"]}/${status.labels["io.kubernetes.pod.name"]}`;
+        const said = `${pod} ${status.labels["io.kubernetes.container.name"]}, made at ${status.createdAt}, ${status.state}`;
+        t.diagnostic(said);
+        // A Job keeps the template it was made with, the pods it tries again with included: one made before the upgrade applied its
+        // CronJob anew mounts nothing over the volume, whenever its pod ran.
+        const of = await kube.get<V1Pod>(ref("Pod", pod.split("/")[1] ?? "", NAMESPACE));
+        // Its pod gone from its CronJob's history, kubelet deletes the ended container shortly.
+        if (of === null && status.state === "CONTAINER_EXITED") continue;
+        const container = [...(of?.spec?.initContainers ?? []), ...(of?.spec?.containers ?? [])].find(({ name }) => name === status.labels["io.kubernetes.container.name"]);
+        const templateBefore = container !== undefined && !(container.volumeMounts ?? []).some(({ mountPath }) => mountPath === "/data");
+        const ofJob = (of?.metadata?.ownerReferences ?? []).some(({ kind }) => kind === "Job");
+        assert.ok(status.state === "CONTAINER_EXITED" && ofJob && templateBefore, said);
+      }
     });
 
     // The upgrade restarted the cluster for the gVisor releases this release pins, the release before's sandbox gateway running
@@ -1000,10 +1050,17 @@ if (inShard("upgrade")) {
 
     for (const { keeps, check } of scenarios) test(`upgraded: ${keeps}`, check);
 
+    // The release before's FUSE manager runs with its own settings, which it cannot be given anew: this release's daemon has another
+    // started in its place, the one before serving what still runs on it, as the scenarios' sessions did.
+    test("upgraded: the agent image's layers are served by a FUSE manager of this release's settings", { skip: TARGET !== "host" && "a node's container is made anew, its manager with it" }, async () => {
+      const said = await onNode(`${CLUSTER}-server-0`, `for p in $(pgrep -x stargz-fuse-man); do echo "$(tr '\\0' '\\n' <"/proc/$p/environ" | grep '^GO' | xargs) $(ls -l "/proc/$p/fd" | grep -c /dev/fuse)"; done; true`);
+      assert.match(said, /^GOGC=50 [1-9]\d*$/mu, said);
+    });
+
     // On this release's bayma, the folder conversation's REPL sessions, its instance let go, as
     // an idle one is, come back whole: the box's path once its folders run what this release pins.
     // Its instance made on the release before keeps its pod, and that pod's bayma, across the
-    // upgrade until it is let go, and a bayma refuses another's snapshot of its processes: so it is
+    // upgrade until it is let go, and a bayma may refuse another's snapshot of its processes: so it is
     // let go first, and the sessions set in the instance made anew, on this release's bayma.
     test("upgraded, on this release's bayma: the folder conversation's REPL sessions, its instance let go, come back whole, its thread counting on", { timeout: 30 * 60_000 }, async (t) => {
       /** Each of the folder chat's instances still running, and the bayma image it runs, as kubelet says it. */
@@ -1017,10 +1074,10 @@ if (inShard("upgrade")) {
       const set = await inAlasio<FolderReplsSet>("./folder-repl.ts", "set", GATEWAY_MCP, await mainKeyToken(folderInstance.key), value);
       const setOn = await folderImages();
       t.diagnostic(`the sessions set as ${setOn}`);
-      // The one instance the sessions are set in, made anew, runs the bayma this release pins.
+      // The one instance the sessions are set in, made anew, runs the sandboxes' own image, of the bayma this release pins.
       const running = (await folderInstances()).filter((pod) => !pod.metadata?.deletionTimestamp);
       assert.equal(running.length, 1, setOn);
-      assert.match(running[0]?.spec?.containers.find(({ name }) => name === "bayma")?.image ?? "", new RegExp(`@${HOST_BAYMA_IMAGE.digest}$`, "u"), setOn);
+      assert.match(running[0]?.spec?.containers.find(({ name }) => name === "bayma")?.image ?? "", /\/alasio-agent[:@]/u, setOn);
       assert.match(await alasioOk("folder", "restart", conversation), restarted);
       const seen = await inAlasio<FolderReplsRead>("./folder-repl.ts", "read", GATEWAY_MCP, await mainKeyToken(folderInstance.key), set.python, set.bun);
       const readOn = await folderImages();
@@ -1034,8 +1091,8 @@ if (inShard("upgrade")) {
       for (const notice of [seen.python.notice, seen.bun.notice]) assert.match(notice ?? "", FOLDER_CAME_BACK_WHOLE);
     });
 
-    // A later bump of the folders' bayma, a release of its own: a snapshot holds its bayma's
-    // version, which another refuses, so the folder's REPLs come back from their checkpoints.
+    // The folders' bayma changed to one of other runtimes: a snapshot is of its bayma's runtimes,
+    // which another without them refuses, so the folder's REPLs come back from their checkpoints.
     test("upgraded: the folders' bayma changed and the folder's instance restarted, its REPLs come back from their checkpoints, what those keep intact", { timeout: 30 * 60_000 }, async () => {
       const { configFile } = paths();
       const config = JSON.parse(readFileSync(configFile, "utf8"));
@@ -1142,6 +1199,25 @@ if (inShard("upgrade")) {
       const again = await repl.read(current, sessionId);
       assert.deepEqual([again.live, again.checkpointed], [`restored into a standby by ${current}`, `restored into a standby by ${current}`]);
       assert.match(again.notice ?? "", CAME_BACK_WHOLE);
+    });
+
+    // The release before's FUSE manager, where this release's settings had another started in its place, serves its pods until each
+    // has been replaced, as all have by now; its caches, gigabytes, are no other manager's to delete.
+    test("upgraded: one FUSE manager is left, and nothing in the caches of those before it", { skip: TARGET !== "host" && "a node's container is made anew, its manager with it", timeout: 20 * 60_000 }, async (t) => {
+      let said = "";
+      await until("the release before's FUSE manager and its caches gone", async () => {
+        said = await onNode(`${CLUSTER}-server-0`, [
+          "for p in $(pgrep -x stargz-fuse-man); do echo \"manager $p $(ls -l /proc/$p/fd | grep -c /dev/fuse)\"; done",
+          "since=$(stat -c %Y /run/containerd-stargz-grpc/fuse-manager.sock)",
+          "for d in /var/lib/containerd-stargz-grpc/stargz/*cache/*; do if [ \"$(stat -c %W $d)\" -lt \"$since\" ]; then find $d -type f; fi; done | wc -l",
+        ].join("; "));
+        return /^manager \d+ [1-9]\d*\n0\s*$/u.test(said) ? true : undefined;
+      }, 15 * 60_000).catch((error: unknown) => {
+        throw new Error(`${String(error)}: ${said}`);
+      });
+      const logs = await Promise.all([...(await nodeAgents()).values()].map((agent) => kube.logs(NAMESPACE, agent, "node-agent")));
+      const cleared = logs.flatMap((log) => log.split("\n")).filter((line) => line.includes("left in its caches on the node"));
+      t.diagnostic(cleared.join("; ") || "nothing was left, as the release before's manager serves on");
     });
   });
 }
@@ -1276,10 +1352,10 @@ if (inShard("sessions")) {
       const ended = await until("the lake's holder to end on its SIGTERM", async () =>
         (await kube.get<V1Pod>(ref("Pod", holderName, NAMESPACE)))?.status?.containerStatuses?.[0]?.lastState?.terminated, 60_000);
       assert.deepEqual([ended.exitCode, ended.signal ?? null], [0, null]);
-      // Its FUSE manager under Go's soft memory limit, inherited from the daemon.
+      // Its FUSE manager's garbage bounded by what lives, as inherited from the daemon, and by no limit in bytes, past which Go collects without pause.
       const node = session.spec?.nodeName ?? "";
-      const limits = await onNode(node, `for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = stargz-fuse-man ] && tr '\\0' '\\n' <"$p/environ" | grep '^GOMEMLIMIT='; done; true`);
-      assert.match(limits, /^GOMEMLIMIT=128MiB$/mu);
+      const collected = await onNode(node, `for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = stargz-fuse-man ] && tr '\\0' '\\n' <"$p/environ" | grep '^GO'; done; true`);
+      assert.equal(collected.trim(), "GOGC=50");
       // The release before's agent image, on no node yet, pulled alone, once alasio is up: its
       // pools' pods pulled this release's as alasio came up, beside every other image of
       // alasio's, which some pulls waited behind, 12 to 36 s. kubelet says how long it took,
@@ -1311,6 +1387,38 @@ if (inShard("sessions")) {
       } finally {
         await kube.remove(ref("Namespace", PULLING)).catch(() => {});
       }
+    });
+
+    test("lets go of a language once no session used it for sessions.languages.unusedFor, under a session that read it, which reads it again as it was, and keeps what every session reads whole", { skip: !ESTARGZ && "the run's own images are built whole" }, async () => {
+      const node = (await sessionPod(none)).spec?.nodeName ?? "";
+      interface Layer { readonly kind: string; readonly whole: boolean; readonly cache: string | null }
+      const layers = async (kind: string) => Object.values((JSON.parse(await onNode(node, "cat /run/alasio/node-agent/languages.json")) as { readonly layers: Record<string, Layer> }).layers).filter((layer) => layer.kind === kind);
+      const holding = async (caches: readonly string[]) => Number(await onNode(node, `cd /var/lib/containerd-stargz-grpc/stargz/fscache && find ${caches.join(" ")} -type f ! -path '*/wip/*' | wc -l`));
+      await until("what every session reads whole on the node", async () => {
+        const every = await layers("every");
+        return every.length > 0 && every.every(({ whole }) => whole) ? true : undefined;
+      }, 600_000);
+      // Lean run, and a hundred files of its library, from the `from`th on.
+      const read = (from: number) => inSession(none, `
+        const { readdirSync, readFileSync } = require("node:fs");
+        const lean = "/opt/bayma/payload/lean";
+        const files = readdirSync(lean, { recursive: true, withFileTypes: true }).filter((each) => each.isFile()).map((each) => each.parentPath + "/" + each.name).sort();
+        const hash = require("node:crypto").createHash("sha256");
+        for (const file of files.slice(${from}, ${from + 100})) hash.update(readFileSync(file));
+        const binary = files.find((file) => file.endsWith("/bin/lean"));
+        console.log(files.length, hash.digest("hex"), require("node:child_process").execFileSync(binary, ["--version"], { encoding: "utf8" }).trim());`);
+      const first = await read(0);
+      assert.match(first, /^\d{3,} [0-9a-f]{64} Lean \(version /u);
+      const caches = await until("Lean's files on the node found", async () => {
+        const found = (await layers("lean")).flatMap(({ cache }) => cache ?? []);
+        return found.length > 0 ? found : undefined;
+      }, 240_000);
+      await until("Lean's files let go, unused", async () => ((await holding(caches)) === 0 ? true : undefined), 480_000);
+      // Those its sandbox holds open since, and others, fetched again.
+      assert.equal(await read(0), first);
+      assert.match(await read(100), /^\d{3,} [0-9a-f]{64} Lean \(version /u);
+      assert.ok((await holding(caches)) > 0, "what was read again is kept again");
+      assert.ok((await layers("every")).every(({ whole }) => whole));
     });
 
     test("pins the pods' sandbox image, k3s's own, by the name containerd's CRI pulls it by, so neither a prune of the node's images nor kubelet's collection deletes it", async () => {
@@ -1401,6 +1509,11 @@ if (inShard("sessions")) {
       // The operator's home is the machine's, shared between alasio and the folder's bayma.
       assert.equal(readFileSync(`${home}/e2e-folder-proof`, "utf8"), `written by ${HOST_USER}`);
       assert.equal(await inAlasioContainer(["cat", `${home}/e2e-folder-proof`]), `written by ${HOST_USER}`);
+    });
+
+    test("a folder conversation's bayma runs code in each of its runtimes as the operator, whose user is none the image has", { skip: !HOST_PROFILE && "folder workspaces are for a single node", timeout: 30 * 60_000 }, async () => {
+      const printed = await inAlasio<FolderRuntimes>("./folder-repl.ts", "runtimes", GATEWAY_MCP, await mainKeyToken("folder:claude:e2e:folder"));
+      assert.deepEqual(printed, { bun: "3", python: "3", "dotnet-script": "3", rust: "3", c: "3", cpp: "3", lean: "3", go: "3" });
     });
 
     test("a folder conversation's instance restarted saves its REPL sessions whole as it stops, and the next bind's restores them", { skip: !HOST_PROFILE && "folder workspaces are for a single node", timeout: 20 * 60_000 }, async () => {
@@ -2970,7 +3083,7 @@ if (inShard("snapshots")) {
       for (const { pod, store } of throttled) await store.undone().catch((error: unknown) => console.error(`# could not undo the throttle and cut of the store of ${pod}'s node: ${error instanceof Error ? error.message : String(error)}`));
     }
 
-    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's loading ended, its save failing, its pod gone; it comes back from bayma's checkpoints`, async (t) => {
+    test(`a session holding ${BIG_REPL_MEBIBYTES} MiB restored from the bucket, whose store goes away from its node as its sandbox loads, is released within the agent's bound on a save of it still loading given no time to wait for its pages: its restore's loading ended, its save failing, its pod gone once a node that reads the store says nothing is saved of it, its own once its store is back where it is the only one; it comes back from bayma's checkpoints`, async (t) => {
       // Its node's agent bounding a release's save of a sandbox still loading by timings shorter than an installation may
       // set, for this test alone, rolled out on every node, so that its revocation comes before bayma's hook bounds itself,
       // and its latest so soon that runsc is given no load wait.
@@ -2989,16 +3102,21 @@ if (inShard("snapshots")) {
         // Released as its caller asks, as alasio does (a sweep's look at whether it idles asks its bayma, which may touch pages
         // that no longer load), its save waiting on pages its restore cannot read, as bayma's hook, which readies the sandbox
         // for it, has the REPL that holds the bytes collect its garbage: no byte served for the stall window once the save has
-        // run its floor, its restore's loading ended (its token revoked, through the proxy; by runsc, by URLs), the save
-        // failed, and the session released well within what alasio
-        // waits for a save.
+        // run its floor, its restore's loading ended (its token revoked, through the proxy; by runsc, by URLs), and the save
+        // failed, well within what alasio waits for a save. Its release is through only once a node's agent reads in the store
+        // whether it holds a snapshot of it, which another node's does while its own is cut off.
         const askedAt = Date.now();
         const asked = await gatewayCall(await mainToken(big), "POST", "/release");
         const released = Date.now() - askedAt;
         t.diagnostic(`its release answered ${asked.status} ${asked.said.trim()} ${released} ms after it was asked`);
         t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
-        await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 120_000);
-        const agentLog = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
+        // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
+        // its hook's, where the hook, whose pages could load no more, failed first.
+        const { agentLog, failed } = await until(`${node}'s agent saying ${big}'s save failed`, async () => {
+          const said = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
+          const failing = said.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
+          return failing === undefined ? undefined : { agentLog: said, failed: failing };
+        }, 120_000);
         // Given no load wait, as its latest left it none.
         assert.ok(agentLog.some((line) => line.includes(`the release save of ${SESSIONS}/${big}, asked `) && line.includes(" has no time left to wait for its pages still loading")), `${node}'s agent gave ${big}'s save a load wait`);
         const ended = agentLog.find((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
@@ -3007,18 +3125,15 @@ if (inShard("snapshots")) {
         // Its bytes as runsc said them, where it has by then.
         const [, served, expected] = / while its release's save, running \d+ s, waits, (\d+)(?: of (\d+))? bytes of its pages (?:served|read): /u.exec(ended) ?? [];
         assert.ok(served !== undefined && (expected === undefined || Number(served) < Number(expected)), ended);
-        // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
-        // its hook's, where the hook, whose pages could load no more, failed first.
-        const failed = agentLog.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
-        assert.ok(failed, `${node}'s agent said nothing of ${big}'s save failing`);
         t.diagnostic(failed.slice(failed.indexOf(failed.includes("can be saved no more") ? "the sandbox" : "checkpointing")));
-        // Its snapshot then forgotten, as the workspace has moved on from it: a request the store, cut off, refuses, sent again
-        // for as long as the bucket sends one again (RESEND_WITHIN_MS).
+        // Whatever it then asked of its store, cut off, is refused, sent again for as long as the bucket sends one again (RESEND_WITHIN_MS).
         assert.ok(released < LOADING_TEST_TIMINGS.stallMs + RESEND_WITHIN_MS + 120_000, `its release answered ${released} ms after it was asked`);
+        if (throttled.length > 1) await until(`no pod bound to ${big}, its own node alone cut off its store`, async () => ((await boundPodOf(big)) === null ? true : undefined), 180_000);
       } finally {
         await undoThrottles(throttled);
       }
-      // Back from bayma's checkpoints, no snapshot of it left.
+      // Its store back, released where it was not; then back from bayma's checkpoints, no snapshot of it left.
+      await until(`no pod bound to ${big}`, async () => ((await boundPodOf(big)) === null ? true : undefined), 300_000);
       assert.equal(await snapshotOf(big), null);
       const seen = await repl.read(big, kept);
       assert.deepEqual([seen.live, seen.checkpointed], [null, `checkpointed by ${big}`]);
@@ -3637,10 +3752,11 @@ if (inShard("tiers")) {
 
     test("a frozen session's sandbox reclaimed by its node's agent moves its memory but what it used last to alasio's swap, whether it compresses or not: what the device's file holds of it is encrypted, no other pod of alasio's holds memory there, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn reads it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
       session = await newSession("none");
-      // Random pages, which do not compress; and a text to look for on the disk, used before the rest was used again.
+      // Random pages, which do not compress; and a text to look for on the disk, used before the rest was used again, and
+      // more of it than a reclaim keeps in memory (RECLAIM_KEEP_BYTES), so that some moves whichever pages the kernel picks.
       const MARKER = `parked-${randomUUID()}`;
-      filled = await repl.fill(session, 384);
-      await repl.run(session, filled.sessionId, `globalThis.marked = Buffer.alloc(128 * 1024 * 1024, ${JSON.stringify(`${MARKER}\n`)}); 1`);
+      filled = await repl.fill(session, 256);
+      await repl.run(session, filled.sessionId, `globalThis.marked = Buffer.alloc(${RECLAIM_KEEP_BYTES + 64 * 1024 ** 2}, ${JSON.stringify(`${MARKER}\n`)}); 1`);
       await repl.sum(session, filled.sessionId);
       const key = sessionKey(session);
       const pod = await sessionPod(session);
@@ -3675,7 +3791,8 @@ if (inShard("tiers")) {
       t.diagnostic(`its slice holds ${held} bytes in memory after`);
       assert.ok(held < RECLAIM_KEEP_BYTES + 32 * 1024 ** 2, `${held} bytes`);
       // The text is there through the mapping, which decrypts it, and nowhere in the file under it.
-      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M count=2048 iflag=direct status=none | LC_ALL=C grep -a -c ${MARKER} || true`)).trim());
+      // What was never written, zeros, as lines, as grep holds a line whole; its failure, unlike its finding nothing, failing the test.
+      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M iflag=direct status=none | tr '\\000' '\\012' | LC_ALL=C grep -a -c ${MARKER} || [ $? -eq 1 ]`)).trim());
       assert.ok((await marks("/dev/mapper/alasio-swap")) > 0, "the session's text is not on the swap, so its absence from the file proves nothing");
       assert.equal(await marks("/var/lib/alasio/swap"), 0);
       // No other pod of alasio's holds a page on the swap, as its node's agent keeps each off it. Pods outside alasio's

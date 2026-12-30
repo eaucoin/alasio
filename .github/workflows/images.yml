@@ -101,8 +101,13 @@ jobs:
                 # Whole, as the release pushes them, but the agent's, lazily pulled: the stand-ins on alasio's among them,
                 # which the runs install as alasio's.
                 push=tooling/push-whole.sh
-                if [ "$name" = alasio-agent ]; then push=tooling/push-estargz.sh; fi
-                "$push" "$PUSH_TO/$name:e2e" "${image#*:}" "${revision[@]}" --label "org.opencontainers.image.source=$SOURCE" &&
+                cache=()
+                if [ "$name" = alasio-agent ]; then
+                  push=tooling/push-estargz.sh
+                  # Its layers those of the last release's where nothing they are made of has changed, so a node upgraded fetches none of them again.
+                  cache=(--cache-from "type=registry,ref=ghcr.io/eaucoin/alasio-agent:$(npm view alasio version)" --cache-to type=inline)
+                fi
+                "$push" "$PUSH_TO/$name:e2e" "${image#*:}" "${revision[@]}" "${cache[@]}" --label "org.opencontainers.image.source=$SOURCE" &&
                   if [ "$name" = alasio ]; then
                     tooling/push-whole.sh "$PUSH_TO/alasio-harness-stand-ins:e2e" test --file test/e2e/harness-stand-ins.Dockerfile \
                       --build-arg "ALASIO=$PUSH_TO/alasio:e2e" --label "org.opencontainers.image.source=$SOURCE"

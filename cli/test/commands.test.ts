@@ -931,7 +931,7 @@ test("status with rights in alasio's namespace alone says what it sees there, an
   assert.ok(run.printed.includes("  Deployment alasio/alasio: ready"));
   assert.ok(!run.printed.some((line) => line.includes("kube-system")), "nothing of kube-system's is listed");
   // The object store's, in alasio's namespace, it sees; its volume server's metrics, here, say nothing; Telegram it asks, and alasio's pod.
-  assert.deepEqual(run.printed.slice(-8), [
+  assert.deepEqual(run.printed.slice(-9), [
     "  alasio's workloads outside its namespace, alasio: not seen, as this kubeconfig may list them there alone",
     "the object store: each object kept once (replication 000)",
     "  alasio-seaweedfs-volume-0: not measured, as its metrics do not say its disk",
@@ -939,6 +939,7 @@ test("status with rights in alasio's namespace alone says what it sees there, an
     `  main's bot @${BOT}: delivered, 0 updates waiting`,
     "Codex's login: kept",
     "memory: not seen, as this kubeconfig may not list the cluster's nodes and pods",
+    "the nodes' disks: not seen, as this kubeconfig may not list their volumes",
     "whether the cluster has a metrics server: not seen, as this kubeconfig may not read its APIServices",
   ]);
 });
@@ -1799,6 +1800,51 @@ test("upgrade installs this version's k3s, its gVisor release beside the one bef
   assert.deepEqual(rootSteps(await runAlasio(["up"], { env, machine, releases: latest })), []);
 });
 
+test("an upgrade to another release deletes, before it pulls any, the images only releases before the one it replaces ran from k3s on this machine, keeping what it replaces runs and what anything on the cluster runs or names; one applied again deletes none, and one that cannot is upgraded all the same", async (t) => {
+  const { env, kube, machine } = await onHost(t);
+  const releases = fakeReleases({ k3s: "v1.99.0+k3s1", gvisor: ["20990101.0"], stargz: "v9.9.0" });
+  const digest = (of: string) => `sha256:${of.repeat(64)}`;
+  const holds = (id: string, of: string, repository = "ghcr.io/eaucoin/alasio") => ({ id, repoDigests: [`${repository}@${digest(of)}`] });
+  /** The installation as the release `version` made it, its alasio of the image of the digest `of`, its webhook intake of another. */
+  const madeBy = (version: string, of: string) => {
+    for (const [name, image] of [["alasio", `ghcr.io/eaucoin/alasio:${version}@${digest(of)}`], ["alasio-webhook", `ghcr.io/eaucoin/alasio-webhook:${version}`]] as const) {
+      const path = `/apis/apps/v1/namespaces/alasio/deployments/${name}`;
+      const deployment = structuredClone(kube.get(path)) as unknown as { metadata: { labels: Record<string, string> }; spec: { template: { spec: { containers: { image: string }[] } } } };
+      deployment.metadata.labels["app.kubernetes.io/version"] = version;
+      for (const container of deployment.spec.template.spec.containers) container.image = image;
+      kube.objects.set(path, deployment as never);
+    }
+  };
+  const upgrade = () => runAlasio(["upgrade"], { env, machine, releases });
+  machine.held.push(holds("older", "a"), holds("replaced", "b"), holds("running", "c"), holds("named", "d"), holds("older-lake", "e", "ghcr.io/eaucoin/alasio-lake"), holds("another's", "f", "docker.io/library/debian"));
+  machine.containersOf.push("running");
+  kube.put("cronjobs", { apiVersion: "batch/v1", kind: "CronJob", metadata: { name: "mine", namespace: "default" }, spec: { jobTemplate: { spec: { template: { spec: { containers: [{ name: "mine", image: `ghcr.io/eaucoin/alasio@${digest("d")}` }] } } } } } });
+  const all = machine.held.map(({ id }) => id);
+
+  // This release applied again tells none older than the one before it.
+  const again = await upgrade();
+  succeeded(again);
+  assert.deepEqual(rootSteps(again), []);
+  assert.deepEqual(machine.held.map(({ id }) => id), all);
+
+  madeBy("6.0.0", "b");
+  machine.undeletable.add("older");
+  const refused = await upgrade();
+  succeeded(refused);
+  assert.match(refused.progress.join("\n"), /ghcr\.io\/eaucoin\/alasio@sha256:a{64} was not deleted \(crictl exited with 1\): the images of earlier releases are left to the next upgrade/u);
+  assert.deepEqual(machine.held.map(({ id }) => id), all);
+
+  machine.undeletable.clear();
+  madeBy("6.0.0", "b");
+  const upgraded = await upgrade();
+  succeeded(upgraded);
+  assert.deepEqual(rootSteps(upgraded), [
+    "have k3s delete the images only releases of alasio before the one installed ran, none that anything on the cluster runs or names",
+    "have k3s pull 1 image its pods run next: ghcr.io/eaucoin/alasio-webhook:0.0.0-development",
+  ]);
+  assert.deepEqual(machine.held.map(({ id }) => id), ["replaced", "running", "named", "another's"]);
+});
+
 test("an upgrade keeps, as it removes the releases it no longer keeps, the one gvisor runs new pods with until it makes it anew, and one a pod made since it first looked runs, read again just before; a later one removes them once neither holds", async (t) => {
   const { env, kube, machine } = await onHost(t);
   const newer = fakeReleases({ k3s: "v1.100.0+k3s1", gvisor: ["21000101.0", "20990101.0"], stargz: "v10.0.0" });
@@ -1889,6 +1935,63 @@ test("an up or upgrade alasio refuses changes nothing of the machine first: no k
   assert.equal(setup.machine.read("/usr/local/bin/k3s"), "k3s v1.99.0+k3s1\n");
   assert.equal(setup.machine.read("/usr/local/lib/alasio/gvisor/20990101.0/runsc"), "runsc 20990101.0\n");
   assert.equal(setup.machine.has("/usr/local/lib/alasio/gvisor/21000101.0"), false);
+});
+
+test("upgrade says what the images it pulls take of the node's disk, and refuses where its kubelet would stop the node's pods for want of it, deleting what releases before left first, unless told not to", async (t) => {
+  const setup = await onHost(t);
+  const GiB = 2 ** 30;
+  setup.configure({ ...(setup.config() as object), install: { ...(setup.config() as { readonly install: object }).install, images: { lake: { tag: "9.9.9" } } } });
+  const registry = (async (input: string | URL | Request) =>
+    Response.json({ config: { digest: "sha256:0" }, layers: String(input).endsWith("/alasio-lake/manifests/9.9.9") ? [{ digest: "sha256:1", size: GiB }] : [] })) as typeof fetch;
+  const run = (...args: string[]) => runAlasio(["upgrade", ...args], { env: setup.env, machine: setup.machine, registry });
+  const free = (gib: number) => setup.kube.nodeStats.set("machine", { node: { runtime: { imageFs: { capacityBytes: 100 * GiB, availableBytes: gib * GiB } } } });
+  free(11);
+  const checked = await run("--check");
+  succeeded(checked);
+  assert.ok(checked.printed.join("\n").includes("the images it pulls take about 4.0 GiB of each node's disk\n  machine: 11.0 GiB free of 100.0 GiB, its pods stopped below 5.0 GiB"), checked.printed.join("\n"));
+  free(9);
+  for (const args of [["--check"], []]) {
+    const refused = await run(...args);
+    assert.match(failure(refused), /^the images this upgrade pulls take about 4\.0 GiB, and machine's disk has 9\.0 GiB free, .* free about 1\.0 GiB more, /u);
+    assert.deepEqual(rootSteps(refused), []);
+  }
+  succeeded(await run("--ignore-disk"));
+});
+
+test("status says what fills each node's disk, and warns where its kubelet is near stopping its pods", async (t) => {
+  const { alasio, kube } = await installed(t);
+  const GiB = 2 ** 30;
+  kube.put("nodes", { apiVersion: "v1", kind: "Node", metadata: { name: "machine" }, status: { allocatable: { memory: "14Gi" } } });
+  kube.nodeStats.set("machine", { node: { runtime: { imageFs: { capacityBytes: 100 * GiB, availableBytes: 8 * GiB } } } });
+  kube.put("persistentvolumes", {
+    apiVersion: "v1",
+    kind: "PersistentVolume",
+    metadata: { name: "pv" },
+    spec: { local: { path: "/volumes/store" }, claimRef: { name: "data-alasio-seaweedfs-volume-0" }, nodeAffinity: { required: { nodeSelectorTerms: [{ matchExpressions: [{ key: "kubernetes.io/hostname", operator: "In", values: ["machine"] }] }] } } },
+  } as never);
+  kube.put("pods", {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: "agent-0", namespace: "alasio", labels: { "app.kubernetes.io/name": "alasio", "app.kubernetes.io/instance": "alasio", "app.kubernetes.io/component": "node-agent" } },
+    spec: { nodeName: "machine", containers: [] },
+    status: { phase: "Running" },
+  });
+  const others = kube.onExec;
+  let script = "";
+  kube.onExec = (exec) => {
+    if (exec.container !== "node-agent" || !exec.command[2]?.includes("du -sx")) return others(exec);
+    script = exec.command[2] ?? "";
+    // The volume is the last of the paths asked.
+    const last = Math.max(...[...script.matchAll(/echo "(\d+) /gu)].map(([, index]) => Number(index)));
+    return { exitCode: 0, stdout: `0 ${10 * GiB}\n${last} ${30 * GiB}\nbucket neon_7.dat ${(24 * GiB) / 512}\n` };
+  };
+  const run = await alasio(["status"]);
+  succeeded(run);
+  const at = run.printed.indexOf("machine's disk: 8.0 GiB free of 100.0 GiB, its pods stopped below 5.0 GiB");
+  assert.ok(at > 0, run.printed.join("\n"));
+  assert.match(run.printed[at + 1] ?? "", /^ {2}Warning: 3\.0 GiB more and kubelet stops /u);
+  assert.deepEqual(run.printed.slice(at + 2, at + 6), ["  30.0 GiB the object store", "    24.0 GiB the database and its history", "  10.0 GiB images", "  52.0 GiB everything else on it, not the cluster's"]);
+  assert.match(script, /'\/proc\/1\/root\/volumes\/store'/u);
 });
 
 test("upgrade refuses to change the machine for a cluster it made that does not answer, where up starts it", async (t) => {
@@ -2598,7 +2701,7 @@ test("branch create's help says how far back Neon keeps its history, and so a br
   const { alasio } = await rig(t);
   const run = await alasio(["branch", "create", "--help"]);
   succeeded(run);
-  assert.match(run.printed.join(" ").replaceAll(/\s+/gu, " "), /Neon keeps a day of its history, so a branch point can be at most a day back\./u);
+  assert.match(run.printed.join(" ").replaceAll(/\s+/gu, " "), /Neon keeps a day of its history, or as the setting neon\.history says, so a branch point can be at most that far back\./u);
 });
 
 test("branch create branches Neon at main's latest commit, runs the branch's alasio, compute and lake on it with Secrets of its own, and refuses main's bot", async (t) => {

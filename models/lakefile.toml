@@ -1,0 +1,29 @@
+name = "models"
+defaultTargets = ["ownership", "freezing", "turns", "saving", "loading", "store"]
+
+[[lean_lib]]
+name = "Search"
+
+[[lean_exe]]
+name = "ownership"
+root = "Ownership"
+
+[[lean_exe]]
+name = "freezing"
+root = "Freezing"
+
+[[lean_exe]]
+name = "turns"
+root = "Turns"
+
+[[lean_exe]]
+name = "saving"
+root = "Saving"
+
+[[lean_exe]]
+name = "loading"
+root = "Loading"
+
+[[lean_exe]]
+name = "store"
+root = "Store"

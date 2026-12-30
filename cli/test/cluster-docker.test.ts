@@ -143,7 +143,7 @@ test("up makes the cluster: its image, network, volumes and server, waits for it
       "--pause-image=docker.io/rancher/mirrored-pause:3.10.2",
     ],
     // kine's compaction given 2 minutes, which k3s v1.37's ends k3s past (cli/src/cluster/k3s.ts's K3S_SERVER_ENV).
-    Env: ["KINE_COMPACT_TIMEOUT=2m", `ALASIO_STARGZ_CONFIG=${stargzConfig(undefined, true)}`, "ALASIO_STARGZ_MEMORY_LIMIT=128MiB"],
+    Env: ["KINE_COMPACT_TIMEOUT=2m", `ALASIO_STARGZ_CONFIG=${stargzConfig(undefined, true)}`, "ALASIO_STARGZ_GOGC=50"],
     ExposedPorts: { "6443/tcp": {} },
     HostConfig: {
       Privileged: true,
@@ -289,7 +289,7 @@ test("agents join the server with the token it made, at the addresses after it, 
     NetworkingConfig: unknown;
   };
   assert.equal(agent.Cmd[0], "agent");
-  assert.deepEqual(agent.Env, ["K3S_URL=https://dev-server-0:6443", `K3S_TOKEN=${K3S_TOKEN}`, `ALASIO_STARGZ_CONFIG=${stargzConfig(undefined, true)}`, "ALASIO_STARGZ_MEMORY_LIMIT=128MiB"]);
+  assert.deepEqual(agent.Env, ["K3S_URL=https://dev-server-0:6443", `K3S_TOKEN=${K3S_TOKEN}`, `ALASIO_STARGZ_CONFIG=${stargzConfig(undefined, true)}`, "ALASIO_STARGZ_GOGC=50"]);
   assert.equal(agent.Labels["alasio.role"], "agent");
   assert.equal(agent.ExposedPorts, undefined);
   assert.equal(agent.HostConfig.PortBindings, undefined);

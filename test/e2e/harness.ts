@@ -125,8 +125,6 @@ const OPERATOR = "1001";
 export const OTHER_OPERATOR = 1002;
 /** The users of the soak shard's conversations, each in a chat of their own, whom the bot is for there besides. */
 export const SOAK_OPERATORS: readonly number[] = Array.from({ length: 10 }, (_, index) => 2001 + index);
-/** The user folder workspaces run as. */
-export const HOST_USER = 1000;
 
 /** The target `value` names: the cluster in Docker unless it names the host. */
 export function targetOf(value: string | undefined): "host" | "docker" {
@@ -175,6 +173,13 @@ export function shardOf(value: string | undefined): Shard | undefined {
  * Each shard runs the command line's suite, and uninstall's, as well.
  */
 export const SHARD = shardOf(process.env["ALASIO_E2E_SHARD"]);
+
+/**
+ * The user folder workspaces run as: none any image has, as an installation's may be any. An
+ * upgrade's is the images' own, as the folder instances of 10.0.43, which it may be from, ran no
+ * code as another.
+ */
+export const HOST_USER = SHARD === "upgrade" ? 1000 : 1234;
 
 /** Whether `value`, BENCH_COW's, asks for copy-on-write saves: on, or off, as unset or empty is. */
 export function copyOnWriteOf(value: string | undefined): boolean {
@@ -912,12 +917,13 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       ...(of === "previous" ? { releaseAfter: "4h" } : {}),
     },
     // Conversations' harnesses' pools, of this checkout's configuration alone, as the release before has none:
-    // released within the run in the agents and wake shards alone, as the other suites' turns are not written to wait on a pool's
+    // released within the run in the agents, wake and upgrade shards alone, in the last as an installation's are by default, for what
+    // the release before's images still serve to end; as the other suites' turns are not written to wait on a pool's
     // pod: the wake shard's alasio sleeps only once nothing the command line's suite left keeps it awake.
     ...(of === "release"
       ? {
         harness: {
-          pools: { scaling: { min: 1, max: 2 }, releaseAfter: SHARD === "agents" || SHARD === "wake" ? `${HARNESS_RELEASE_AFTER_SECONDS}s` : "24h" },
+          pools: { scaling: { min: 1, max: 2 }, releaseAfter: SHARD === "agents" || SHARD === "wake" ? `${HARNESS_RELEASE_AFTER_SECONDS}s` : SHARD === "upgrade" ? "5m" : "24h" },
           session: { resources: { requests: { cpu: "20m", memory: "128Mi" } } },
           folder: { resources: { requests: { cpu: "20m", memory: "128Mi" } } },
         },
@@ -955,6 +961,8 @@ function installation(of: "previous" | "release"): Record<string, unknown> {
       ...(SHARD === "snapshots" ? {} : on("agent-0")),
       // Frozen as they idle, held so FROZEN_HOLD_MAX_SECONDS at most, and promoted as their chat's messages come, in the tiers shard.
       ...(SHARD === "tiers" ? { freeze: true, promote: true, frozenHoldMax: `${FROZEN_HOLD_MAX_SECONDS}s` } : {}),
+      // A language unused let go within the run in the sessions shard, whose test of it waits on that.
+      ...(of === "release" && SHARD === "sessions" ? { languages: { unusedFor: "2m" } } : {}),
       // Frozen in the hold shard; frozen and promoted, frozenHoldMax its default, in the soak shard.
       ...(SHARD === "hold" ? { freeze: true } : {}),
       ...(SHARD === "soak" ? { freeze: true, promote: true } : {}),

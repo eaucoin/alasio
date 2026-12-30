@@ -28,6 +28,7 @@ import { BRANCH_LABEL, type Environment } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { lakeObjects } from "./lake.ts";
 import { harnessPoolObjects } from "./harness-pools.ts";
+import { withoutImageCopies } from "./image-volumes.ts";
 import { compute, computeScaling } from "./neon.ts";
 import { networkPolicyObjects } from "./network-policies.ts";
 import { nodeAgentPodReaders } from "./node-agent.ts";
@@ -48,7 +49,7 @@ function branchLabelled(object: KubernetesObject, name: string): KubernetesObjec
  */
 export function branchObjects(config: InstallConfig, name: string, cpuBaseline: CpuBaseline): KubernetesObject[] {
   const environment = branchEnvironment(name);
-  return [
+  return withoutImageCopies(config, [
     ...alasioObjects(config, environment),
     ...compute(config, environment),
     ...computeScaling(environment.namespace),
@@ -59,5 +60,5 @@ export function branchObjects(config: InstallConfig, name: string, cpuBaseline: 
     // That the node agents may read the pods of the branch's namespaces they attach into, its harness pools' and its sessions'.
     ...nodeAgentPodReaders(environment.namespace, false),
     ...nodeAgentPodReaders(branchSessionsNamespace(name), config.sessions.freeze),
-  ].map((object) => branchLabelled(object, name));
+  ]).map((object) => branchLabelled(object, name));
 }

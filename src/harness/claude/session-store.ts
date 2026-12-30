@@ -57,6 +57,17 @@ create table if not exists ${SCHEMA}.summaries (
   data json not null,
   primary key (project_key, session_id)
 );
+-- How far each local transcript is known to be stored: its first bytes, the last of which
+-- have the digest in tail, in its entries up to seq.
+create table if not exists ${SCHEMA}.reconciled (
+  project_key text not null,
+  session_id text not null,
+  subpath text not null default '',
+  bytes bigint not null,
+  tail text not null,
+  seq bigint not null,
+  primary key (project_key, session_id, subpath)
+);
 
 -- JSON text as jsonb, or null where Postgres will not take it, such as past
 -- jsonb's size limit: a doc that cannot be made never fails its entry.
@@ -83,6 +94,13 @@ export interface StoredSession {
 
 /** A session's transcripts, main and subagents alike, as `listSubkeys()` takes it. */
 export type SessionTranscripts = Omit<SessionKey, "subpath">;
+
+/** How far a local transcript is known to be stored: its first `bytes` bytes, whose last have the digest `tail`, in its entries up to `seq`. */
+export interface Reconciled {
+  readonly bytes: number;
+  readonly tail: string;
+  readonly seq: number;
+}
 
 export interface NeonSessionStoreOptions {
   readonly schema?: string;
@@ -227,7 +245,8 @@ export class NeonSessionStore implements SessionStore {
   async delete(key: SessionKey): Promise<void> {
     if (key.subpath === undefined) {
       await this.#pool.query(
-        `with gone as (delete from ${this.#schema}.entries where project_key = $1 and session_id = $2)
+        `with gone as (delete from ${this.#schema}.entries where project_key = $1 and session_id = $2),
+         unknown as (delete from ${this.#schema}.reconciled where project_key = $1 and session_id = $2)
          delete from ${this.#schema}.summaries where project_key = $1 and session_id = $2`,
         [key.projectKey, key.sessionId],
       );
@@ -235,7 +254,8 @@ export class NeonSessionStore implements SessionStore {
       return;
     }
     await this.#pool.query(
-      `delete from ${this.#schema}.entries where project_key = $1 and session_id = $2 and subpath = $3`,
+      `with unknown as (delete from ${this.#schema}.reconciled where project_key = $1 and session_id = $2 and subpath = $3)
+       delete from ${this.#schema}.entries where project_key = $1 and session_id = $2 and subpath = $3`,
       [key.projectKey, key.sessionId, key.subpath],
     );
     this.#written();
@@ -259,26 +279,54 @@ export class NeonSessionStore implements SessionStore {
     return rows[0]?.project_key ?? null;
   }
 
-  /** The uuids of a transcript's entries that have one. */
-  async uuidsOf(key: SessionKey): Promise<Set<string>> {
+  /** How far each of a session's local transcripts is known to be stored, by subpath, the main one's empty. */
+  async reconciledOf(key: SessionTranscripts): Promise<Map<string, Reconciled>> {
+    const { rows } = await this.#pool.query<{ subpath: string; bytes: string; tail: string; seq: string }>(
+      `select subpath, bytes, tail, seq from ${this.#schema}.reconciled where project_key = $1 and session_id = $2`,
+      [key.projectKey, key.sessionId],
+    );
+    return new Map(rows.map(({ subpath, bytes, tail, seq }) => [subpath, { bytes: Number(bytes), tail, seq: Number(seq) }]));
+  }
+
+  /** Records how far a local transcript is known to be stored. */
+  async recordReconciled(key: SessionKey, { bytes, tail, seq }: Reconciled): Promise<void> {
+    await this.#pool.query(
+      `insert into ${this.#schema}.reconciled (project_key, session_id, subpath, bytes, tail, seq) values ($1, $2, $3, $4, $5, $6)
+       on conflict (project_key, session_id, subpath) do update set bytes = excluded.bytes, tail = excluded.tail, seq = excluded.seq`,
+      [key.projectKey, key.sessionId, subpathOf(key), bytes, tail, seq],
+    );
+  }
+
+  /** The place of a transcript's latest entry, 0 if it has none. */
+  async lastSeqOf(key: SessionKey): Promise<number> {
+    const { rows } = await this.#pool.query<{ seq: string | null }>(
+      `select max(seq) as seq from ${this.#schema}.entries where project_key = $1 and session_id = $2 and subpath = $3`,
+      [key.projectKey, key.sessionId, subpathOf(key)],
+    );
+    return Number(rows[0]?.seq ?? 0);
+  }
+
+  /** Those of `uuids` that a transcript's entries have. */
+  async storedOf(key: SessionKey, uuids: readonly string[]): Promise<Set<string>> {
+    if (uuids.length === 0) return new Set();
     const { rows } = await this.#pool.query<{ uuid: string }>(
       `select uuid from ${this.#schema}.entries
-       where project_key = $1 and session_id = $2 and subpath = $3 and uuid is not null`,
-      [key.projectKey, key.sessionId, subpathOf(key)],
+       where project_key = $1 and session_id = $2 and subpath = $3 and uuid = any($4)`,
+      [key.projectKey, key.sessionId, subpathOf(key), uuids],
     );
     return new Set(rows.map((row) => row.uuid));
   }
 
   /**
-   * The digests of a transcript's entries that have no uuid (entryDigest), made by Postgres:
+   * The digests of a transcript's entries past `seq` that have no uuid (entryDigest), made by Postgres:
    * those entries, the metadata Claude Code writes again on each turn, come to many MB in a
    * long session's transcript, which its digests are a small part of.
    */
-  async uuidlessDigestsOf(key: SessionKey): Promise<string[]> {
+  async uuidlessDigestsOf(key: SessionKey, seq: number): Promise<string[]> {
     const { rows } = await this.#pool.query<{ digest: string }>(
       `select encode(sha256(convert_to(entry::text, 'UTF8')), 'hex') as digest from ${this.#schema}.entries
-       where project_key = $1 and session_id = $2 and subpath = $3 and uuid is null`,
-      [key.projectKey, key.sessionId, subpathOf(key)],
+       where project_key = $1 and session_id = $2 and subpath = $3 and seq > $4 and uuid is null`,
+      [key.projectKey, key.sessionId, subpathOf(key), seq],
     );
     return rows.map((row) => row.digest);
   }

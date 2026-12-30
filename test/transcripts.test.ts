@@ -198,6 +198,84 @@ describe("claude transcripts against the store", () => {
     assert.deepEqual(stored.slice(-unstored - 2).map((e) => e.uuid ?? e.type), [...turns.slice(0, unstored).map((n) => turn(n).uuid), "99999999-9999-4999-8999-999999999999", "cost-state"]);
   });
 
+  test("a reconcile matches only what was written since the last, of each transcript, and the whole of one written anew", async () => {
+    const store = await makeStore();
+    const dir = join(home, "work");
+    const sessionId = randomUUID();
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const mode = { type: "mode", mode: "default" };
+    const { projectKey, main } = writeLocal(dir, sessionId, [message(uuid(1), "one"), mode], { "agent-a": [message(uuid(2), "sub")] });
+    // The uuids it asks the store for, and the entries it adds.
+    const asked: string[] = [];
+    const storedOf = store.storedOf.bind(store);
+    store.storedOf = (key, uuids) => {
+      asked.push(...uuids);
+      return storedOf(key, uuids);
+    };
+    const adopt = async () => {
+      asked.length = 0;
+      await Effect.runPromise(adoptTranscripts({ store, sessions: [{ sessionId, workingDirectory: dir }] }));
+      return [...asked];
+    };
+    const stored = async () => (await store.load({ projectKey, sessionId }))?.map((e) => e.uuid ?? e.type);
+    await adopt();
+    assert.deepEqual(await adopt(), [uuid(1), uuid(2)], "after the import, each is matched whole, once");
+    assert.deepEqual(await adopt(), [], "then none of them");
+
+    // The same metadata again, which the store holds once so far, and an entry the mirror kept.
+    writeFileSync(main, [message(uuid(3), "three"), mode].map((e) => `${JSON.stringify(e)}\n`).join(""), { flag: "a" });
+    await store.append({ projectKey, sessionId }, [message(uuid(3), "three")]);
+    assert.deepEqual(await adopt(), [uuid(3)]);
+    assert.deepEqual(await stored(), [uuid(1), "mode", uuid(3), "mode"]);
+    assert.deepEqual(await adopt(), []);
+
+    // Written anew, and longer than it was: nothing of what was recorded holds.
+    writeFileSync(main, [message(uuid(1), "one"), message(uuid(4), "four".repeat(200)), mode].map((e) => `${JSON.stringify(e)}\n`).join(""));
+    assert.deepEqual(await adopt(), [uuid(1), uuid(4)]);
+    assert.deepEqual(await stored(), [uuid(1), "mode", uuid(3), "mode", uuid(4)]);
+  });
+
+  test("a reconcile cut short leaves the next one the transcripts it was not through alone", async () => {
+    const store = await makeStore();
+    const dir = join(home, "work");
+    const sessionId = randomUUID();
+    const { projectKey } = writeLocal(dir, sessionId, [message("u1", "one")], { "agent-a": [message("s1", "sub")] });
+    await store.append({ projectKey, sessionId }, [message("u1", "one")]);
+    const asked: string[][] = [];
+    const storedOf = store.storedOf.bind(store);
+    let cut = true;
+    store.storedOf = async (key, uuids) => {
+      asked.push([...uuids]);
+      if (key.subpath !== undefined && cut) throw new Error("the database went away");
+      return storedOf(key, uuids);
+    };
+    const adopt = () => Effect.runPromise(adoptTranscripts({ store, sessions: [{ sessionId, workingDirectory: dir }] }));
+    await adopt();
+    cut = false;
+    await adopt();
+    assert.deepEqual(asked, [["u1"], ["s1"], ["s1"]]);
+    assert.equal((await store.load({ projectKey, sessionId, subpath: "subagents/agent-a" }))?.length, 1);
+  });
+
+  test("a transcript written back from the store is not matched against it again", async () => {
+    const store = await makeStore();
+    const sessionId = randomUUID();
+    const key = { projectKey: "-work", sessionId };
+    await store.append(key, [message("u1", "ünd"), { type: "mode", mode: "default" }]);
+    await store.append({ ...key, subpath: "subagents/agent-a" }, [message("s1", "sub"), { type: "agent_metadata", agentType: "Explore" }]);
+    await Effect.runPromise(ensureLocalTranscript(store, sessionId));
+    const asked: string[] = [];
+    const storedOf = store.storedOf.bind(store);
+    store.storedOf = (of, uuids) => {
+      asked.push(...uuids);
+      return storedOf(of, uuids);
+    };
+    writeFileSync(join(home, "projects", "-work", `${sessionId}.jsonl`), `${JSON.stringify(message("u2", "two"))}\n`, { flag: "a" });
+    await Effect.runPromise(adoptTranscripts({ store, sessions: [{ sessionId, workingDirectory: "/work" }] }));
+    assert.deepEqual(asked, ["u2"]);
+    assert.deepEqual((await store.load(key))?.map((e) => e.uuid ?? e.type), ["u1", "mode", "u2"]);
+  });
+
   test("a session with no local transcript is left to the store", async () => {
     const store = await makeStore();
     await Effect.runPromise(adoptTranscripts({ store, sessions: [{ sessionId: randomUUID(), workingDirectory: "/nowhere" }] }));

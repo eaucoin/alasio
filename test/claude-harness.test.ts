@@ -669,6 +669,8 @@ test("Claude session api reads the session store, and falls back to local transc
     append: unread,
     load: unread,
     listSubkeys: unread,
+    lastSeqOf: unread,
+    recordReconciled: unread,
   };
   const api = createClaudeSessionApi({
     workingDirectory: "/work",
