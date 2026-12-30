@@ -25,6 +25,10 @@
     "copiesOnWriteSince": "20261102.0-eaucoin.13",
     "releases": [
       {
+        "release": "20261230.0-eaucoin.1",
+        "sha512": "a25b73e5779a7b2af27350be0f77624e0c31c055cddcc0d872561a4d546266b0614197294f11a4a334abe851d5979b131528e7b21e08f170ae2b7d058746f9bb"
+      },
+      {
         "release": "20261102.0-eaucoin.20",
         "sha512": "6587a828505709caf084a138e333458e68d032f739be34f954748e7290a6e4bccf637d6a8b82cedea429c250883e5ac6da1e76b1d52f65fa96bf33e57394cad3"
       },
