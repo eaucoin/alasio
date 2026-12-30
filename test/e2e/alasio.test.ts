@@ -3752,10 +3752,11 @@ if (inShard("tiers")) {
 
     test("a frozen session's sandbox reclaimed by its node's agent moves its memory but what it used last to alasio's swap, whether it compresses or not: what the device's file holds of it is encrypted, no other pod of alasio's holds memory there, under memory pressure past what the host holds free; runsc cannot dump a core of it; its next turn reads it back whole, its cgroups closed to swap again", { timeout: 40 * 60_000 }, async (t) => {
       session = await newSession("none");
-      // Random pages, which do not compress; and a text to look for on the disk, used before the rest was used again.
+      // Random pages, which do not compress; and a text to look for on the disk, used before the rest was used again, and
+      // more of it than a reclaim keeps in memory (RECLAIM_KEEP_BYTES), so that some moves whichever pages the kernel picks.
       const MARKER = `parked-${randomUUID()}`;
-      filled = await repl.fill(session, 384);
-      await repl.run(session, filled.sessionId, `globalThis.marked = Buffer.alloc(128 * 1024 * 1024, ${JSON.stringify(`${MARKER}\n`)}); 1`);
+      filled = await repl.fill(session, 256);
+      await repl.run(session, filled.sessionId, `globalThis.marked = Buffer.alloc(${RECLAIM_KEEP_BYTES + 64 * 1024 ** 2}, ${JSON.stringify(`${MARKER}\n`)}); 1`);
       await repl.sum(session, filled.sessionId);
       const key = sessionKey(session);
       const pod = await sessionPod(session);
@@ -3791,7 +3792,7 @@ if (inShard("tiers")) {
       assert.ok(held < RECLAIM_KEEP_BYTES + 32 * 1024 ** 2, `${held} bytes`);
       // The text is there through the mapping, which decrypts it, and nowhere in the file under it.
       // What was never written, zeros, as lines, as grep holds a line whole; its failure, unlike its finding nothing, failing the test.
-      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M count=2048 iflag=direct status=none | tr '\\000' '\\012' | LC_ALL=C grep -a -c ${MARKER} || [ $? -eq 1 ]`)).trim());
+      const marks = async (path: string) => Number((await onNode("", `dd if=${path} bs=1M iflag=direct status=none | tr '\\000' '\\012' | LC_ALL=C grep -a -c ${MARKER} || [ $? -eq 1 ]`)).trim());
       assert.ok((await marks("/dev/mapper/alasio-swap")) > 0, "the session's text is not on the swap, so its absence from the file proves nothing");
       assert.equal(await marks("/var/lib/alasio/swap"), 0);
       // No other pod of alasio's holds a page on the swap, as its node's agent keeps each off it. Pods outside alasio's
