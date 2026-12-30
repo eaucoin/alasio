@@ -14,7 +14,7 @@
  * empty) and BENCH_RUNS. Writes one line per run and phase to BENCH_DIR/results.jsonl, and
  * each run's runsc and rclone logs under BENCH_DIR/logs.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -35,8 +35,8 @@ const DOWNLOAD = ["--at-once", "16", "--range-bytes", String(16 << 20)];
 
 const RUNSC = "/usr/local/bin/runsc";
 const RCLONE = "/usr/local/bin/rclone";
-/** The release this job runs, as install.sh installs the variant's. */
-const GVISOR_RELEASE = `release-${{ fork: "20261102.0-eaucoin.18", base: "20261102.0" }[process.env["BENCH_VARIANT"] ?? ""] ?? "20261223.0"}`;
+/** The release this job runs, as its runsc says it, or where none is installed, as in a test, none. */
+const GVISOR_RELEASE = /version (\S+)/u.exec(existsSync(RUNSC) ? spawnSync(RUNSC, ["--version"], { encoding: "utf8" }).stdout : "")?.[1] ?? "not installed";
 export const RCLONE_VERSION = "v1.76.1";
 const IMAGE = "ghcr.io/eaucoin/alasio-agent:10.0.37@sha256:82c90bf72b5d2dfa656afada5392d376696dfed64f764a578bea08443f1937af";
 
