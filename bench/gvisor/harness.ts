@@ -215,7 +215,7 @@ const FORK: Setup = {
   layered: true,
   flags: [
     "--dirty-tracking=wp", "--app-huge-pages=false", "--restore-validate-files=all", "--working-set-window=3s", "--working-set-after-save=off",
-    "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false",
+    "--save-dentry-eviction=running", "--restore-file-parallelism=8", "--allow-live-tcp-migration=false", "--cow=on",
   ],
   hostSettings: "adjust",
   checkpoint: ["--compression=none"],
