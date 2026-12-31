@@ -11,7 +11,7 @@ mkdir -p "$work/bundle/rootfs/out"; gcc -O2 -static -o "$work/bundle/rootfs/deco
 fetch() { mkdir -p "$work/$1"; curl -fsSL "$2" | tar --zstd -xf - -C "$work/$1" || exit 1; "$work/$1/runsc" --version | head -n 1; }
 fetch gvisor "$upstream/20261223.0/x86_64/gvisor.tar.zstd"
 fetch gvisor-base "$upstream/20261102.0/x86_64/gvisor.tar.zstd"
-fetch gvisor-fork https://github.com/eaucoin/gvisor/releases/download/release-20261102.0-eaucoin.16/gvisor-x86_64.tar.zstd
+fetch gvisor-fork https://github.com/eaucoin/gvisor/releases/download/release-20261230.0-eaucoin.2/gvisor-x86_64.tar.zstd
 (cd "$work/bundle" && "$work/gvisor/runsc" spec -- /decommit 1024 /out/said && jq '.root.readonly = false | .process.terminal = false' config.json >c && mv c config.json)
 
 once() { # <release> <way: loaded or background> <try>
