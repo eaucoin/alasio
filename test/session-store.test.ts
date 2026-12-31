@@ -141,6 +141,36 @@ describe("alasio's session store", () => {
     assert.deepEqual((await store.uuidlessDigestsOf(KEY, 0)).sort(), [entryDigest(E("summary")), entryDigest(odd)].sort());
   });
 
+  test("the digests of a transcript's entries without a uuid are read of those entries alone, as the harness's role reaches them, however many its session has", async () => {
+    await makeStore();
+    const schema = `test_${process.pid}_${schemas}`;
+    const role = `${schema}_harness`;
+    await pool.query(`
+      insert into ${schema}.entries (project_key, session_id, subpath, uuid, entry, mtime)
+        select 'proj', 'sess', case when n % 4 = 0 then '' else 'subagents/agent-' || n % 40 end, case when n % 8 = 0 then null else 'u' || n end, json_build_object('n', n, 'text', repeat('x', 500)), 0
+        from generate_series(1, 40000) as n;
+      analyze ${schema}.entries;
+      create role ${role};
+      grant usage on schema ${schema} to ${role};
+      grant select on ${schema}.entries to ${role};
+      create policy every_role on ${schema}.entries using (true);
+      create policy harness_rows on ${schema}.entries as restrictive to ${role} using (session_id = any ((select array['sess'])::text[]));
+      alter table ${schema}.entries enable row level security`);
+    // One connection, whose statistics are its own to flush.
+    const harness = new pg.Pool({ connectionString: database!.url, max: 1 });
+    try {
+      await harness.query(`set role ${role}`);
+      assert.equal((await new NeonSessionStore(harness, { schema }).uuidlessDigestsOf(KEY, 0)).length, 5000);
+      await harness.query("select pg_stat_force_next_flush()");
+      // Not the one entry the planner reads to learn how far seq goes.
+      const { rows } = await harness.query<{ name: string; read: string }>("select indexrelname as name, idx_tup_read as read from pg_stat_user_indexes where schemaname = $1 and idx_tup_read > 1", [schema]);
+      assert.deepEqual(rows, [{ name: "entries_uuidless", read: "5000" }]);
+    } finally {
+      await harness.end();
+      await pool.query(`drop owned by ${role}; drop role ${role}`);
+    }
+  });
+
   test("a query's view mirrors every write but offers nothing to resume from", async () => {
     const store = await makeStore();
     const view = mirrorOnly(store);

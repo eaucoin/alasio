@@ -50,6 +50,9 @@ create unique index if not exists entries_uuid
   on ${SCHEMA}.entries (project_key, session_id, subpath, uuid) where uuid is not null;
 create index if not exists entries_key on ${SCHEMA}.entries (project_key, session_id, subpath, seq);
 create index if not exists entries_session on ${SCHEMA}.entries (session_id);
+-- What uuidlessDigestsOf reads, alone: else it reads every entry of the session, its subagents' too.
+create index if not exists entries_uuidless
+  on ${SCHEMA}.entries (project_key, session_id, subpath, seq) where uuid is null;
 create table if not exists ${SCHEMA}.summaries (
   project_key text not null,
   session_id text not null,
