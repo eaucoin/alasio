@@ -511,6 +511,7 @@ async function restore(
   name: string,
   prepare: () => Promise<{ readonly imagePath: string; readonly direct: boolean; readonly helpers: () => readonly number[]; readonly details: Row; readonly helperPeakBytes?: number; readonly layers?: readonly string[] }>,
   keep = false,
+  unchecked = false,
 ): Promise<{ ok: boolean; failure: string | null; metrics: Row; correctness?: Row; details: Row }> {
   const logDir = join(p.logs, name);
   mkdirSync(logDir, { recursive: true });
@@ -520,7 +521,7 @@ async function restore(
     let helperPeak = 0;
     let sampler: ReturnType<typeof peakSampler> | undefined;
     const t0 = now();
-    const probe = background(process.execPath, [DRIVER, "probe", ...endpointArgs, "--session", sessionId, "--fixture", fixture, "--run-id", runId, "--t0-ns", String(t0)], { timeoutMs: RESTORE_DEADLINE_MS + VERIFY_ALLOWANCE_MS });
+    const probe = background(process.execPath, [DRIVER, "probe", ...endpointArgs, "--session", sessionId, "--fixture", fixture, "--run-id", runId, "--t0-ns", String(t0), ...(unchecked ? ["--unchecked"] : [])], { timeoutMs: RESTORE_DEADLINE_MS + VERIFY_ALLOWANCE_MS });
     try {
       const prepared = await prepare();
       helperPeak += prepared.helperPeakBytes ?? 0;
@@ -637,14 +638,15 @@ function wholeDue({ images }: Chain): boolean {
  */
 async function save(setup: Setup, logDir: string, p: Paths, chain: Chain, n: number, nth: number, live: boolean, mark?: () => Promise<unknown>, gaps?: () => Promise<Gaps>) {
   const image = p.image(n);
-  const parent = setup.layered && !wholeDue(chain) ? chain.images.at(-1) : undefined;
+  // BENCH_DELTAS=off: every save whole, to tell what a delta saves.
+  const parent = setup.layered && process.env["BENCH_DELTAS"] !== "off" && !wholeDue(chain) ? chain.images.at(-1) : undefined;
   if (parent === undefined) chain.images.length = 0;
   const summaryFile = join(p.logs, `save-${n}.json`);
   await mark?.();
   const t0 = now();
   await runsc(setup, logDir, [
     "checkpoint", `--image-path=${image}`, ...(live ? ["--leave-running"] : []), ...setup.checkpoint, `--save-restore-exec-argv=${HOOK.join(" ")}${setup.layered && live ? " --leave-running" : ""}`,
-    ...(setup.layered ? [`--summary-file=${summaryFile}`, ...(live ? ["--precopy=auto", `--precopy-throttle=${process.env["BENCH_THROTTLE"] ?? "on"}`, "--direct"] : []), ...(parent === undefined ? [] : [`--parent-image-path=${parent.path}`])] : []),
+    ...(setup.layered ? [`--summary-file=${summaryFile}`, ...(live ? [`--precopy=${process.env["BENCH_PRECOPY"] ?? "auto"}`, `--precopy-throttle=${process.env["BENCH_THROTTLE"] ?? "on"}`, "--direct"] : []), ...(parent === undefined ? [] : [`--parent-image-path=${parent.path}`])] : []),
     p.id,
   ]);
   const saved = now();
@@ -811,6 +813,26 @@ async function oneRun(job: Job, setup: Setup, asked: Case, runNo: number, pauseC
     await cleanRun(p);
     return;
   }
+  // BENCH_RETURNED=on: the restores are of a sandbox that was restored and answered once before, whose image holds what it touched then (--working-set-window).
+  if (process.env["BENCH_RETURNED"] === "on") {
+    try {
+      await dropCaches();
+      const back = await restore(setup, p, fixture, runId, sessionId, "returned", async () => staged(setup, p, chain, taken), true, true);
+      emit(job, rowOf(job.common, at, variant, "restore-warm", { ...back, details: { ...back.details, returned: true } }));
+      if (!back.ok) throw new Error(back.failure ?? "the first return failed");
+      await sleep(RETURNED_MS);
+      taken += 1;
+      const again = saved(await save(setup, join(p.logs, "returned"), p, chain, taken, 0, false));
+      emit(job, rowOf(job.common, at, variant, "save-stop", { ...again, details: { ...again.details, returned: true } }));
+    } catch (error) {
+      emit(job, rowOf(job.common, at, variant, "save-stop", { ...failed(error), details: { returned: true } }));
+      await cleanRun(p);
+      return;
+    } finally {
+      await endInstance(setup, join(p.logs, "returned"), p.id);
+      await netDown();
+    }
+  }
   await run("cp", ["-a", "--reflink=auto", p.attach, p.attachSaved]);
   for (const [index, each] of restores.entries()) {
     try {
@@ -823,6 +845,9 @@ async function oneRun(job: Job, setup: Setup, asked: Case, runNo: number, pauseC
   }
   await cleanRun(p);
 }
+
+/** How long a sandbox restored under BENCH_RETURNED is left before it is saved again: past the window its working set is recorded in. */
+const RETURNED_MS = 4_000;
 
 /** The image the save staged, and those it reads from, on the runner's disk. */
 const staged = (setup: Setup, p: Paths, chain: Chain, n: number) => ({
