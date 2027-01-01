@@ -1,0 +1,14 @@
+{
+  "name": "@alasio/static",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@alasio/core": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alasio/testing": "workspace:*"
+  }
+}

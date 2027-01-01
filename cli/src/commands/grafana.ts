@@ -69,7 +69,7 @@ const password = Effect.gen(function*() {
 export const grafana = Command.make(
   "grafana",
   {
-    port: Flag.Int("port").pipe(Flag.withDefault(3000), Flag.withDescription("The port of this machine Grafana is reached on: 3000 unless given, any free one for 0")),
+    port: Flag.Int("port").pipe(Flag.withDefault(3000), Flag.withDescription("The port of this machine Grafana is reached on, any free one for 0")),
     password: Flag.Boolean("password").pipe(Flag.withDefault(false), Flag.withDescription("Print Grafana's admin's password, and do nothing else")),
   },
   ({ port, password: printPassword }) =>

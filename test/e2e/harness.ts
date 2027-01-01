@@ -253,7 +253,10 @@ export const BIG_REPL_MEBIBYTES = 1024;
  * the run as alasio-harness-stand-ins, alasio's with the stand-ins for its harnesses in
  * it (./harness-stand-ins.Dockerfile), built on it.
  */
-const IMAGES = { "alasio": ".", "alasio-agent": "sandbox/agent", "alasio-lake": "neon/lake", "alasio-grafana": "neon/grafana", "alasio-log": "neon/log", "alasio-collector": "neon/collector", "alasio-webhook": "webhook", "alasio-node": "cluster/node", "alasio-harness-stand-ins": "test" } as const;
+const IMAGES = { "alasio": ".", "alasio-agent": "sandbox/agent", "alasio-lake": ".", "alasio-grafana": "neon/grafana", "alasio-log": "neon/log", "alasio-collector": "neon/collector", "alasio-webhook": ".", "alasio-node": "cluster/node", "alasio-harness-stand-ins": "test" } as const;
+
+/** Those built from the repository's root, whose bun.lock pins their packages, by a Dockerfile of their own. */
+const DOCKERFILES: Partial<Record<keyof typeof IMAGES, string>> = { "alasio-lake": "neon/lake/Dockerfile", "alasio-webhook": "webhook/Dockerfile" };
 
 /** Where alasio runs the stand-ins for Codex and Claude Code from, in alasio-harness-stand-ins. */
 const CODEX_STAND_IN = "/opt/alasio/test/e2e/codex-stand-in.ts";
@@ -798,7 +801,8 @@ export async function onNode(node: string, script: string): Promise<string> {
 /** Builds the image `name`, tagged `tag`, with `args` for docker build besides. */
 async function build(name: keyof typeof IMAGES, tag: string, args: readonly string[] = []): Promise<void> {
   console.error(`# building ${tag} from ${IMAGES[name]}`);
-  await docker("build", "--quiet", ...(name === "alasio-node" ? NODE_BUILD_ARGS : []), ...args, "--tag", tag, IMAGES[name]);
+  const dockerfile = DOCKERFILES[name];
+  await docker("build", "--quiet", ...(dockerfile ? ["--file", dockerfile] : []), ...(name === "alasio-node" ? NODE_BUILD_ARGS : []), ...args, "--tag", tag, IMAGES[name]);
 }
 
 /**

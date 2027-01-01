@@ -7,6 +7,13 @@
 # container: Codex runs its shell commands here, so the commands an agent runs should
 # behave as they do on an ordinary Ubuntu host. Published as ghcr.io/eaucoin/alasio by
 # .github/workflows/release.yml.
+
+# The packages it runs with, as bun.lock pins them, all in one node_modules: Node runs them.
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS packages
+WORKDIR /packages
+COPY --parents package.json bun.lock bunfig.toml cli/package.json neon/lake/package.json webhook/package.json packages-*/*/package.json ./
+RUN bun install --frozen-lockfile --production --linker hoisted --filter alasio-server && rm -f node_modules/alasio-*
+
 FROM ubuntu:24.04@sha256:a853f94d226358a79c740cfc7bce0c289748f3fe3488d921d038ccd752c61b60
 LABEL org.opencontainers.image.source=https://github.com/eaucoin/alasio \
       org.opencontainers.image.description="alasio: the bot, neon-control and the Neon setup job"
@@ -43,8 +50,8 @@ RUN curl -fsSLo /tmp/juicefs.tar.gz "https://github.com/juicedata/juicefs/releas
  && HOME=/tmp juicefs version | grep -F "juicefs version ${JUICEFS_VERSION}+"
 
 WORKDIR /opt/alasio
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY package.json ./
+COPY --from=packages /packages/node_modules node_modules
 COPY src src
 COPY neon/control neon/control
 

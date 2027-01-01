@@ -3553,20 +3553,3 @@ test("query results print as a table, CSV, or JSON lines", () => {
     "(2 rows)",
   ].join("\n"));
 });
-
-/** A package.json, as far as this test reads it. */
-interface PackageManifest {
-  readonly dependencies?: Readonly<Record<string, string>>;
-  readonly devDependencies?: Readonly<Record<string, string>>;
-}
-
-test("the lake's image pins the DuckDB and the protobuf decoder alasio tests it with", () => {
-  const lake: PackageManifest = JSON.parse(readFileSync(new URL("../neon/lake/package.json", import.meta.url), "utf8"));
-  const alasio: PackageManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  for (const dependency of ["@duckdb/node-api", "protobufjs"]) {
-    const pinned = lake.dependencies?.[dependency];
-    assert.ok(pinned, dependency);
-    assert.equal(alasio.devDependencies?.[dependency], pinned, dependency);
-    assert.match(pinned, /^\d+\.\d+\.\d+/, dependency); // exact, not a range
-  }
-});

@@ -1,9 +1,12 @@
 /**
- * alasio's npm package, `alasio`, as npm packs it from cli/ once it is built: checked to
+ * alasio's npm package, `alasio`, as Bun packs it from cli/ once it is built, the catalog's
+ * versions in place of their names: checked to
  * hold the compiled command line and nothing else, installed into a prefix of its own,
  * and run from there, as `npx alasio` runs it. CI's package job runs it whole:
  *
  *   node tooling/cli-package.ts
+ *
+ * and the release's, which publishes what it checked, with the directory to leave it in.
  *
  * The end-to-end run (test/e2e) installs the package as this does, and runs alasio from it.
  */
@@ -18,7 +21,7 @@ import { VERSION } from "../cli/src/release.ts";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("..", import.meta.url));
-/** npm's answers can be long: a pack's lists every file. */
+/** What npm, Bun and tar answer can be long: tar lists every file. */
 const MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
@@ -44,12 +47,6 @@ export interface PackedCli {
   readonly files: readonly string[];
 }
 
-/** What `npm pack --json` says of each package it packed, as far as this reads it. */
-interface PackReport {
-  readonly filename: string;
-  readonly files: readonly { readonly path: string }[];
-}
-
 /** What is wrong with a package of `files`: a file it must not hold (sources, tests, anything not built), or one it lacks. */
 export function packageProblems(files: readonly string[]): string[] {
   const stray = files.filter((file) => file !== "package.json" && !REQUIRED.some((required) => required === file) && !(file.startsWith("dist/") && /\.(js|js\.map|json)$/u.test(file)));
@@ -64,12 +61,13 @@ export function packageProblems(files: readonly string[]): string[] {
 
 /** Builds the command line and packs its package into `destination`. */
 export async function packCli(destination: string): Promise<PackedCli> {
-  await run("npm", ["run", "build", "--workspace", "cli"], { cwd: root, maxBuffer: MAX_BUFFER });
-  const { stdout } = await run("npm", ["pack", "--workspace", "cli", "--pack-destination", destination, "--json"], { cwd: root, maxBuffer: MAX_BUFFER });
-  // npm answers a pack with a report of each package it packed, here the one.
-  const [report] = JSON.parse(stdout) as readonly PackReport[];
-  if (!report) throw new Error("npm packed nothing");
-  return { tarball: join(destination, report.filename), files: report.files.map(({ path }) => path) };
+  const cli = join(root, "cli");
+  await run("bun", ["run", "build"], { cwd: cli, maxBuffer: MAX_BUFFER });
+  const { stdout } = await run("bun", ["pm", "pack", "--quiet", "--destination", destination], { cwd: cli, maxBuffer: MAX_BUFFER });
+  // Alone, the tarball's path.
+  const tarball = stdout.trim();
+  const { stdout: listed } = await run("tar", ["-tzf", tarball], { maxBuffer: MAX_BUFFER });
+  return { tarball, files: listed.trim().split("\n").map((path) => path.replace(/^package\//u, "")) };
 }
 
 /** Installs the package `spec` names, a tarball or a published release (`alasio@<version>`), into `prefix`, as npm installs a command: the path of its `alasio`. */
@@ -81,7 +79,7 @@ export async function installCli(spec: string, prefix: string): Promise<string> 
 if (import.meta.main) {
   const work = mkdtempSync(join(tmpdir(), "alasio-package-"));
   try {
-    const { tarball, files } = await packCli(work);
+    const { tarball, files } = await packCli(process.argv[2] ?? work);
     const problems = packageProblems(files);
     if (problems.length > 0) throw new Error(`the package is not as it should be:\n${problems.map((problem) => `  ${problem}`).join("\n")}`);
     console.log(`${tarball}: ${files.length} files, the built command line alone`);

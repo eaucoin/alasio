@@ -105,7 +105,7 @@ export const logs = Command.make(
   {
     component: Argument.String("component").pipe(
       Argument.withDefault("alasio"),
-      Argument.withDescription("The component: alasio (the default), or another, such as lake or neon-compute; alasio status lists them"),
+      Argument.withDescription("The component: alasio, or another, such as lake or neon-compute; alasio status lists them"),
     ),
     follow: Flag.Boolean("follow").pipe(Flag.withAlias("f"), Flag.withDefault(false), Flag.withDescription("Keep following what it logs")),
     since: sinceFlag,

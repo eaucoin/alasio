@@ -1,0 +1,126 @@
+[install]
+linker = "isolated"
+exact = true
+
+# Every rule, for every package in a packages-* directory, from its first
+# line. The folders they are moved out of are not linted: packages-build/static
+# sees that those only shrink. A rule is never turned off for now; what a line
+# must do otherwise says why, in the directive that allows it.
+[lint]
+typeAware = true
+tsconfig = "./tsconfig.packages.json"
+denyWarnings = true
+reportUnusedDisableDirectives = "error"
+plugins = ["./packages-build/lint-rules/src/index.ts"]
+ignorePatterns = [
+  "/bench/",
+  "/cli/",
+  "/neon/",
+  "/sandbox/",
+  "/src/",
+  "/test/",
+  "/tooling/",
+  "/webhook/",
+  "/.types/",
+]
+categories = { correctness = "error", suspicious = "error", perf = "error" }
+
+[lint.rules]
+curly = "error"
+eqeqeq = "error"
+no-console = "error"
+no-empty = "error"
+no-shadow = "error"
+object-shorthand = "error"
+prefer-const = "error"
+"import/consistent-type-specifier-style" = ["error", "prefer-inline"]
+"import/no-cycle" = "error"
+"import/no-duplicates" = "error"
+"typescript/array-type" = ["error", { default = "generic" }]
+"typescript/consistent-type-imports" = [
+  "error",
+  { fixStyle = "inline-type-imports" },
+]
+"typescript/no-confusing-void-expression" = "error"
+"typescript/no-deprecated" = "error"
+"typescript/no-explicit-any" = "error"
+"typescript/no-floating-promises" = "error"
+"typescript/no-misused-promises" = "error"
+"typescript/no-non-null-assertion" = "error"
+"typescript/no-unnecessary-condition" = "error"
+"typescript/no-unsafe-argument" = "error"
+"typescript/no-unsafe-assignment" = "error"
+"typescript/no-unsafe-call" = "error"
+"typescript/no-unsafe-member-access" = "error"
+"typescript/no-unsafe-return" = "error"
+"typescript/no-unsafe-type-assertion" = "error"
+"typescript/restrict-plus-operands" = "error"
+"typescript/restrict-template-expressions" = ["error", { allowNumber = true }]
+"typescript/switch-exhaustiveness-check" = "error"
+"unicorn/catch-error-name" = "error"
+"unicorn/no-abusive-eslint-disable" = "error"
+"unicorn/numeric-separators-style" = "error"
+"unicorn/prefer-set-has" = "error"
+"unicorn/prefer-string-replace-all" = "error"
+# A copy is what is wanted of a value nothing else may see change.
+"oxc/no-map-spread" = "off"
+# It takes Effect.catch for a promise's.
+"promise/valid-params" = "off"
+"alasio/directive-reason" = "error"
+"alasio/no-chained-assertion" = "error"
+"alasio/no-conditional-empty-spread" = "error"
+"alasio/no-filter-then-map" = "error"
+"alasio/no-known-value-widening" = "error"
+"alasio/no-object-parameter" = "error"
+"alasio/no-unknown-dictionary" = "error"
+"alasio/no-unknown-return" = "error"
+# Time, randomness, the environment, files, the network and processes come from
+# Effect's services, so that a test gives its own.
+no-restricted-globals = [
+  "error",
+  "fetch",
+  "process",
+  "setInterval",
+  "setTimeout",
+]
+# A test is declared with @alasio/testing, and asks what a package's index gives.
+no-restricted-imports = [
+  "error",
+  { patterns = [
+    "node:*",
+    "bun",
+    "bun:*",
+    "effect/testing/Spy",
+    "../src/*",
+    "!../src/index.ts",
+  ] },
+]
+no-restricted-properties = [
+  "error",
+  { object = "Date", property = "now" },
+  { object = "JSON", property = "parse" },
+  { object = "Math", property = "random" },
+  { object = "Reflect", property = "get" },
+  { object = "performance", property = "now" },
+  # What is started has an owner that waits for it: a program's run, or a scope.
+  { object = "Effect", property = "forkDetach" },
+  { object = "Effect", property = "runCallback" },
+  { object = "Effect", property = "runFork" },
+  { object = "Effect", property = "runPromise" },
+  { object = "Effect", property = "runPromiseExit" },
+  { object = "Effect", property = "runSync" },
+  { object = "Effect", property = "runSyncExit" },
+  # What a test expects is a value, in the test.
+  { property = "toMatchSnapshot" },
+  { property = "toThrowErrorMatchingSnapshot" },
+  { property = "toHaveBeenCalled" },
+  { property = "toHaveBeenCalledTimes" },
+  { property = "toHaveBeenCalledWith" },
+]
+no-restricted-syntax = [
+  "error",
+  { selector = "ThrowStatement", message = "Fail with a tagged error." },
+  { selector = "BinaryExpression[operator='instanceof']", message = "Match a tag, or decode." },
+  { selector = "NewExpression[callee.name='Date'][arguments.length=0]", message = "Ask the Clock." },
+  { selector = "ImportExpression", message = "Import at the top." },
+]

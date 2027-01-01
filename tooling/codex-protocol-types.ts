@@ -7,7 +7,7 @@
  * alasio's client turns on the app-server's experimental API, so its methods and fields
  * are included. Codex writes its protocol as TypeScript whose imports name no extension; they are
  * kept here, under .types/codex, as declarations that import each other by the names
- * Node's module resolution expects. npm run typecheck runs this first.
+ * Node's module resolution expects. bun run generate runs this, and bun run static before its checks.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

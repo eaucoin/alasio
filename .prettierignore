@@ -1,0 +1,15 @@
+# The folders being moved out of (packages-build/static/src/moving.ts), and what is no package's.
+/.github/
+/.types/
+/bench/
+/cli/
+/cluster/
+/models/
+/neon/
+/sandbox/
+/src/
+/test/
+/tooling/
+/upgrades/
+/webhook/
+bun.lock

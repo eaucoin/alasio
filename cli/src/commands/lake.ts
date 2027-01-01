@@ -67,7 +67,7 @@ export const lake = Command.make(
     sql: Argument.String("sql").pipe(Argument.withDescription("The query, in DuckDB's SQL, such as \"SELECT count(*) FROM claude.entries\"")),
     format: Flag.Literals("format", ["table", "csv", "json"]).pipe(
       Flag.withDefault("table"),
-      Flag.withDescription("How its rows are printed: a table (the default), CSV, or a JSON object a line"),
+      Flag.withDescription("How its rows are printed: a table, CSV, or a JSON object a line"),
     ),
   },
   ({ sql, format }) =>

@@ -37,6 +37,11 @@ export function fakeTerminal(answers: ReadonlyArray<readonly Terminal.UserInput[
   const terminal = Terminal.make({
     columns: Effect.succeed(120),
     rows: Effect.succeed(40),
+    size: Effect.gen(function*() {
+      const queue = yield* Queue.make<Terminal.Size, Cause.Done>();
+      Queue.offerUnsafe(queue, { columns: 120, rows: 40 });
+      return queue;
+    }),
     readInput: Effect.gen(function*() {
       const queue = yield* Queue.make<Terminal.UserInput, Cause.Done>();
       Queue.offerAllUnsafe(queue, pending.shift() ?? []);

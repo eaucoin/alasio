@@ -26,5 +26,16 @@
 
     "skipLibCheck": true
   },
-  "include": ["src", "test", "cli/src", "cli/test", "neon/control", "neon/lake/src", "neon/test", "tooling", "webhook/src", "bench/alasio"]
+  "include": [
+    "src",
+    "test",
+    "cli/src",
+    "cli/test",
+    "neon/control",
+    "neon/lake/src",
+    "neon/test",
+    "tooling",
+    "webhook/src",
+    "bench/alasio"
+  ]
 }

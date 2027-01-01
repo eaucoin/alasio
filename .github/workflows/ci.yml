@@ -41,13 +41,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
-      - run: npm ci
-      # The lake's package installed too, as a checkout that builds its image has it: its
-      # modules then resolve its own copies, which the root's tests must work beside.
-      - run: npm ci --prefix neon/lake
-      - run: npm run typecheck
-      - run: npm test
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run static
+      - run: bun run test
 
   # The models of what alasio, its gateways, its node agents and its runtime do between them (models/), each searched whole: right as the code is,
   # and wrong without each part that makes it so. Lean's release as models/lean-toolchain names it, checked by its digest.
@@ -89,8 +86,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
-      - run: npm ci
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
       - run: node --test --test-reporter=spec cli/test/systemd-live.test.ts
         env:
           ALASIO_SYSTEMD_LIVE: "1"
@@ -109,14 +106,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
-      - run: npm ci
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
       # The store's own program, of its image, whose writes as of an ETag two gateways take at once (test/store-promises.test.ts).
       - run: |
           image=$(node --input-type=module -e 'import { decodeInstallConfig } from "./cli/src/manifests/index.ts"; import { imageReference } from "./cli/src/images.ts"; import { Result } from "effect"; console.log(imageReference(Result.getOrThrow(decodeInstallConfig({ alasio: { telegram: { existingSecret: "telegram" } } })).objectStore.bundled.image))')
           store=$(docker create "$image") && docker cp "$store:/usr/bin/weed" "$RUNNER_TEMP/weed" && docker rm "$store"
           ALASIO_WEED="$RUNNER_TEMP/weed" node --test --test-reporter=spec test/store-promises.test.ts
-      - run: npm run test:gateway-memory
+      - run: bun run test:gateway-memory
         env:
           ALASIO_GATEWAY_LOAD: "1"
 
@@ -128,8 +125,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
-      - run: npm ci
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
       # Builds the command line and packs its npm package; checks that the package holds
       # the built command line alone, with the CRD it applies; and runs alasio --version
       # and --help from an install of it.
@@ -243,8 +240,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
-      - run: npm ci
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
       - name: Wait for the disk space
         run: |
           until [ -f "$RUNNER_TEMP/disk-freed" ]; do sleep 1; done
@@ -266,7 +263,7 @@ jobs:
       # alasio's package installed, alasio init and up on a cluster of this runner from the
       # images job's images, the shard's end-to-end tests, and alasio uninstall --purge,
       # which leaves nothing of the cluster on the runner (test/e2e/harness.ts).
-      - run: npm run test:e2e
+      - run: bun run test:e2e
         env:
           ALASIO_E2E_TARGET: ${{ matrix.target }}
           ALASIO_E2E_AGENTS: ${{ matrix.agents }}

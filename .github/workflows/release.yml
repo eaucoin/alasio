@@ -80,7 +80,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
-          cache: npm
           # Writes an .npmrc that authenticates to npm with NODE_AUTH_TOKEN.
           registry-url: https://registry.npmjs.org
       # Trusted publishing needs npm 11.5.1 or later.
@@ -98,7 +97,8 @@ jobs:
         run: |
           prerelease=$(gh api "repos/eaucoin/gvisor/releases/tags/release-$(node -p 'require("./cluster/node/pins.json").gvisor.releases[0].release')" --jq .prerelease)
           [ "$prerelease" = false ] || { echo "::error::The gVisor release pinned is a prerelease still"; exit 1; }
-      - run: npm ci
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
       - name: Wait for the disk space
         if: ${{ !inputs.ci-run }}
         run: |
@@ -140,7 +140,7 @@ jobs:
             exit 0
           fi
           declare -A pids
-          for image in "alasio:." "alasio-agent:sandbox/agent" "alasio-lake:neon/lake" "alasio-grafana:neon/grafana" "alasio-log:neon/log" "alasio-collector:neon/collector" "alasio-webhook:webhook" "alasio-node:cluster/node"; do
+          for image in "alasio:." "alasio-agent:sandbox/agent" "alasio-lake:." "alasio-grafana:neon/grafana" "alasio-log:neon/log" "alasio-collector:neon/collector" "alasio-webhook:." "alasio-node:cluster/node"; do
             name=${image%%:*}
             labels=(--label "org.opencontainers.image.source=$SOURCE" --label "org.opencontainers.image.version=$VERSION")
             {
@@ -153,9 +153,15 @@ jobs:
                 # alasio's own, with the commit it is built from, which its telemetry says.
                 revision=()
                 if [ "$name" = alasio ]; then revision=(--build-arg "REVISION=$GITHUB_SHA"); fi
+                # The lake's and the webhook's from the root, whose bun.lock pins their packages.
+                file=()
+                case $name in
+                  alasio-lake) file=(--file neon/lake/Dockerfile) ;;
+                  alasio-webhook) file=(--file webhook/Dockerfile) ;;
+                esac
                 push=tooling/push-whole.sh
                 if [ "$name" = alasio-agent ]; then push=tooling/push-estargz.sh; fi
-                METADATA="$RUNNER_TEMP/$name.json" "$push" "$REGISTRY/$name:$VERSION" "${image#*:}" "${revision[@]}" "${labels[@]}"
+                METADATA="$RUNNER_TEMP/$name.json" "$push" "$REGISTRY/$name:$VERSION" "${image#*:}" "${file[@]}" "${revision[@]}" "${labels[@]}"
               fi
             } 2>&1 | sed -u "s/^/$name: /" &
             pids[$name]=$!
@@ -248,7 +254,7 @@ jobs:
           node tooling/pin-release.ts "$VERSION" "alasio=$ALASIO" "alasio-agent=$AGENT" "alasio-lake=$LAKE" "alasio-grafana=$GRAFANA" "alasio-log=$LOG" "alasio-collector=$COLLECTOR" "alasio-webhook=$WEBHOOK" "alasio-node=$NODE"
           git diff cli/src/release.ts
       # Builds the command line, packs and checks its package, and runs it from an install of it.
-      - run: node tooling/cli-package.ts
+      - run: node tooling/cli-package.ts "$RUNNER_TEMP"
       # Tolerates a re-run over a version npm has already.
       - name: Publish the command line to npm
         env:
@@ -257,7 +263,7 @@ jobs:
           if npm view "alasio@$VERSION" version >/dev/null 2>&1; then
             echo "alasio $VERSION is on npm already"
           else
-            npm publish --workspace cli --provenance --access public
+            npm publish "$RUNNER_TEMP/alasio-$VERSION.tgz" --provenance --access public
           fi
       # Tolerates a re-run over an existing release.
       - run: |

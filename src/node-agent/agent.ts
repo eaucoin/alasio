@@ -1374,7 +1374,8 @@ const hasher = (() => {
       const to = started();
       // It holds the agent open while it hashes, its channel with it.
       to.ref();
-      to.channel?.ref();
+      // Bun's channel has no ref of its own: its child's is the channel's too.
+      to.channel?.ref?.();
       // One whose channel is gone already, as it fails, fails its hashes as it ends.
       if (to.connected) to.send({ id, path });
     },

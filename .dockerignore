@@ -1,5 +1,10 @@
 *
 !package.json
-!package-lock.json
+!bun.lock
+!bunfig.toml
+!cli/package.json
+!neon/lake/package.json
+!webhook/package.json
+!packages-*/*/package.json
 !src/
 !neon/control/

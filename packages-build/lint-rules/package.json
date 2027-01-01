@@ -1,0 +1,11 @@
+{
+  "name": "@alasio/lint-rules",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "devDependencies": {
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:",
+    "@alasio/testing": "workspace:*"
+  }
+}

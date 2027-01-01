@@ -15,11 +15,12 @@ upgrades it.
 
 ## Development
 
-alasio is TypeScript that Node 24 runs as it is:
+alasio is TypeScript that Node 24 runs as it is, and Bun 1.5 installs, checks
+and formats:
 
 ```sh
-npm ci
-npm run typecheck && npm test
+bun install
+bun run static && bun run test
 ```
 
-`npm run test:e2e` runs it end to end, in Docker.
+`bun run test:e2e` runs it end to end, in Docker.

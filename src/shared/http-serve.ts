@@ -27,7 +27,7 @@
  * under way then is said, by its route and how long it has run, and left, so that the process
  * stops within its grace rather than at its end.
  */
-import type { Server, ServerResponse } from "node:http";
+import type { Server } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import { Effect, Fiber, Scope } from "effect";
@@ -81,7 +81,7 @@ export const serveBounded = <E, R>(
         readonly kind: RequestKind;
         readonly at: number;
         readonly fiber: Fiber.Fiber<unknown, unknown>;
-        readonly response: ServerResponse;
+        readonly response: ReturnType<typeof NodeHttpServerRequest.toServerResponse>;
         handled: boolean;
         streams: boolean;
       }

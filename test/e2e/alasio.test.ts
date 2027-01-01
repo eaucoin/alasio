@@ -9,7 +9,7 @@
  * installation of the release before upgraded to it with what it holds, by the cut-over the
  * box runs (upgrades/), and removed, with all it keeps, by its command line at the end.
  *
- *   ALASIO_E2E_AGENTS=2 npm run test:e2e
+ *   ALASIO_E2E_AGENTS=2 bun run test:e2e
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
