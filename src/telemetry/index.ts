@@ -18,8 +18,9 @@ import {
 } from "@opentelemetry/api";
 // By module: the package's index also loads its browser SDK, which alasio has not.
 import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
-import * as Resource from "@effect/opentelemetry/Resource";
 import { Cause, Context, Effect, Exit, type Fiber, Layer, Tracer } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
 
 export type { Attributes } from "@opentelemetry/api";
 export { SpanKind } from "@opentelemetry/api";
@@ -67,12 +68,15 @@ const alasioTracer = Effect.map(OtelTracer.make, (otel) => {
  * Effects' spans as OpenTelemetry spans of the SDK ./start.ts registers (none, when it
  * registers none): they nest under the active span and become it, so the
  * instrumented modules' spans nest under theirs. Their tracer is alasio's, named "alasio":
- * the resource given here names only the tracer (the SDK has its own), and a tracer
- * without a name is one OTLP cannot encode, which drops the batch its spans are in.
+ * a tracer without a name is one OTLP cannot encode, which drops the batch its spans are in.
+ * Effect's own spans of requests are named as alasio's always were, by which they are looked for.
  */
 export const TracingLayer: Layer.Layer<OtelTracer.OtelTracer> = Layer.effect(Tracer.Tracer, alasioTracer).pipe(
-  Layer.provideMerge(OtelTracer.layerGlobalTracer),
-  Layer.provide(Resource.layer({ serviceName: "alasio" })),
+  Layer.provideMerge(Layer.sync(OtelTracer.OtelTracer, () => trace.getTracer("alasio"))),
+  Layer.provideMerge(Layer.mergeAll(
+    Layer.succeed(HttpMiddleware.SpanNameGenerator, (request) => `http.server ${request.method}`),
+    Layer.succeed(HttpClient.SpanNameGenerator, (request) => `http.client ${request.method}`),
+  )),
 );
 
 /** Where withAlasioSpan puts a span, and what it records on it at the start. */

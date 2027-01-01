@@ -9,8 +9,8 @@ export const MOVING: Readonly<Record<string, number>> = {
   bench: 4874,
   cli: 40_910,
   neon: 13_192,
-  src: 56_166,
-  test: 76_526,
+  src: 56_170,
+  test: 76_540,
   tooling: 289,
   webhook: 505,
 };

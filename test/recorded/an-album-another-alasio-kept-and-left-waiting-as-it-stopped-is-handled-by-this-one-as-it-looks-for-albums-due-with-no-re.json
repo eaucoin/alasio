@@ -381,7 +381,7 @@
   "telegram_outbox": [
    {
     "id": "<id 21>",
-    "seq": 1,
+    "seq": "status 1",
     "kind": "status",
     "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -400,7 +400,7 @@
    },
    {
     "id": "<id 22>",
-    "seq": 2,
+    "seq": "status 2",
     "kind": "edit",
     "text": "alasio is restarting; Codex goes on with this turn, and its reply follows the restart.",
     "edits": "<id 21>",

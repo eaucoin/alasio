@@ -389,26 +389,7 @@
   "telegram_outbox": [
    {
     "id": "<id 22>",
-    "seq": 1,
-    "kind": "text",
-    "text": "What the last alasio left.",
-    "edits": null,
-    "state": "sent",
-    "chat_id": "1001",
-    "options": {"format":"rich"},
-    "sent_at": "<time>",
-    "attempts": 0,
-    "created_at": "<time>",
-    "last_error": null,
-    "traceparent": null,
-    "available_at": "<time>",
-    "conversation_id": "telegram:1001",
-    "pending_response_id": "left",
-    "telegram_message_id": null
-   },
-   {
-    "id": "<id 23>",
-    "seq": 2,
+    "seq": "status 1",
     "kind": "status",
     "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -426,11 +407,11 @@
     "telegram_message_id": "<message>"
    },
    {
-    "id": "<id 24>",
-    "seq": 3,
+    "id": "<id 23>",
+    "seq": "status 2",
     "kind": "edit",
     "text": "alasio is restarting; Codex goes on with this turn, and its reply follows the restart.",
-    "edits": "<id 23>",
+    "edits": "<id 22>",
     "state": "sent",
     "chat_id": "1001",
     "options": {},
@@ -442,6 +423,25 @@
     "available_at": "<time>",
     "conversation_id": "telegram:1001",
     "pending_response_id": null,
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 24>",
+    "seq": "text 1",
+    "kind": "text",
+    "text": "What the last alasio left.",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"format":"rich"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": "left",
     "telegram_message_id": null
    }
   ],
@@ -512,7 +512,7 @@
     "waiting_on": null,
     "completed_at": null,
     "conversation_id": "telegram:1001",
-    "status_outbox_id": "<id 23>",
+    "status_outbox_id": "<id 22>",
     "pending_response_id": "<id 21>"
    }
   ]

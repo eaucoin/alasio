@@ -319,7 +319,7 @@
   "telegram_outbox": [
    {
     "id": "<id 22>",
-    "seq": 1,
+    "seq": "text 1",
     "kind": "text",
     "text": "Refreshed.",
     "edits": null,

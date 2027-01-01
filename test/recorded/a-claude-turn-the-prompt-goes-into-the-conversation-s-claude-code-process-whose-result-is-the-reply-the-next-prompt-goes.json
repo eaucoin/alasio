@@ -412,7 +412,7 @@
   "telegram_outbox": [
    {
     "id": "<id 27>",
-    "seq": 1,
+    "seq": "status 1",
     "kind": "status",
     "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -431,7 +431,7 @@
    },
    {
     "id": "<id 28>",
-    "seq": 2,
+    "seq": "status 2",
     "kind": "edit",
     "text": "Claude worked for <while>.",
     "edits": "<id 27>",
@@ -450,26 +450,7 @@
    },
    {
     "id": "<id 29>",
-    "seq": 3,
-    "kind": "text",
-    "text": "Fixed: the lockfile was stale.",
-    "edits": null,
-    "state": "sent",
-    "chat_id": "1001",
-    "options": {"format":"rich"},
-    "sent_at": "<time>",
-    "attempts": 0,
-    "created_at": "<time>",
-    "last_error": null,
-    "traceparent": null,
-    "available_at": "<time>",
-    "conversation_id": "telegram:1001",
-    "pending_response_id": "<id 25>",
-    "telegram_message_id": null
-   },
-   {
-    "id": "<id 30>",
-    "seq": 4,
+    "seq": "status 3",
     "kind": "status",
     "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -487,11 +468,11 @@
     "telegram_message_id": "<message>"
    },
    {
-    "id": "<id 31>",
-    "seq": 5,
+    "id": "<id 30>",
+    "seq": "status 4",
     "kind": "edit",
     "text": "Claude worked for <while>.",
-    "edits": "<id 30>",
+    "edits": "<id 29>",
     "state": "sent",
     "chat_id": "1001",
     "options": {},
@@ -506,8 +487,27 @@
     "telegram_message_id": null
    },
    {
+    "id": "<id 31>",
+    "seq": "text 1",
+    "kind": "text",
+    "text": "Fixed: the lockfile was stale.",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"format":"rich"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": "<id 25>",
+    "telegram_message_id": null
+   },
+   {
     "id": "<id 32>",
-    "seq": 6,
+    "seq": "text 2",
     "kind": "text",
     "text": "Docs updated.",
     "edits": null,
@@ -607,7 +607,7 @@
     "waiting_on": null,
     "completed_at": "<time>",
     "conversation_id": "telegram:1001",
-    "status_outbox_id": "<id 30>",
+    "status_outbox_id": "<id 29>",
     "pending_response_id": "<id 26>"
    }
   ]

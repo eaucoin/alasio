@@ -466,7 +466,7 @@
   "telegram_outbox": [
    {
     "id": "<id 28>",
-    "seq": 1,
+    "seq": "status 1",
     "kind": "status",
     "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -485,7 +485,7 @@
    },
    {
     "id": "<id 29>",
-    "seq": 2,
+    "seq": "status 2",
     "kind": "edit",
     "text": "Codex worked for <while>.",
     "edits": "<id 28>",
@@ -504,7 +504,7 @@
    },
    {
     "id": "<id 30>",
-    "seq": 3,
+    "seq": "text 1",
     "kind": "text",
     "text": "Release shipped.",
     "edits": null,

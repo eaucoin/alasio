@@ -79,6 +79,19 @@ function lose(table: string, row: Json): void {
   if (table === "prompt_jobs" && kept["state"] === "cancelled") for (const column of ["upstream_turn_id", "upstream_session_id", "upstream_started_at"]) kept[column] = "<if said>";
 }
 
+/**
+ * Writes the place of each of `rows`, the outbox's, as its place among the replies, or among the
+ * statuses and what edits them: alasio leaves open which comes first of a reply and the status of
+ * the turn after it.
+ */
+function placed(rows: readonly Json[]): void {
+  const placeable = rows as readonly Record<string, Json>[];
+  for (const [group, kinds] of [["text", ["text"]], ["status", ["status", "edit"]]] as const) {
+    const ofGroup = placeable.filter(({ kind }) => kinds.some((each) => each === kind)).toSorted((a, b) => Number(a["seq"]) - Number(b["seq"]));
+    for (const [place, row] of ofGroup.entries()) row["seq"] = `${group} ${place + 1}`;
+  }
+}
+
 /** Every row of every table of `schema`, those of a table in an order that is the same each run. */
 async function rowsOf(pool: pg.Pool, schema: string): Promise<Json> {
   const { rows: tables } = await pool.query<{ name: string }>("select table_name as name from information_schema.tables where table_schema = $1 and table_type = 'BASE TABLE' order by 1", [schema]);
@@ -87,6 +100,7 @@ async function rowsOf(pool: pg.Pool, schema: string): Promise<Json> {
     const { rows } = await pool.query<{ row: unknown }>(`select to_jsonb(t) as row from "${schema}"."${name}" t`);
     const each = rows.map(({ row }) => steadied(row));
     for (const row of each) lose(name, row);
+    if (name === "telegram_outbox") placed(each);
     if (each.length > 0) kept[name] = name === "events_handled" ? once(each) : inOneOrder(each);
   }
   return kept;

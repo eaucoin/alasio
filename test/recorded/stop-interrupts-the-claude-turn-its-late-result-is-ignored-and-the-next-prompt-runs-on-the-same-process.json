@@ -431,7 +431,7 @@
   "telegram_outbox": [
    {
     "id": "<id 28>",
-    "seq": 1,
+    "seq": "status 1",
     "kind": "status",
     "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -450,7 +450,7 @@
    },
    {
     "id": "<id 29>",
-    "seq": 2,
+    "seq": "status 2",
     "kind": "edit",
     "text": "Claude interrupted.",
     "edits": "<id 28>",
@@ -469,7 +469,7 @@
    },
    {
     "id": "<id 30>",
-    "seq": 3,
+    "seq": "status 3",
     "kind": "status",
     "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -488,7 +488,7 @@
    },
    {
     "id": "<id 31>",
-    "seq": 4,
+    "seq": "status 4",
     "kind": "edit",
     "text": "Claude worked for <while>.",
     "edits": "<id 30>",
@@ -507,7 +507,7 @@
    },
    {
     "id": "<id 32>",
-    "seq": 5,
+    "seq": "text 1",
     "kind": "text",
     "text": "Done.",
     "edits": null,

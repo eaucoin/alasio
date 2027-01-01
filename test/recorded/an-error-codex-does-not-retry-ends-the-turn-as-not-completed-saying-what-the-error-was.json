@@ -468,7 +468,7 @@
   "telegram_outbox": [
    {
     "id": "<id 25>",
-    "seq": 1,
+    "seq": "status 1",
     "kind": "status",
     "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -487,7 +487,7 @@
    },
    {
     "id": "<id 26>",
-    "seq": 2,
+    "seq": "status 2",
     "kind": "edit",
     "text": "Codex did not complete: Rate limit reached",
     "edits": "<id 25>",
@@ -506,7 +506,7 @@
    },
    {
     "id": "<id 27>",
-    "seq": 3,
+    "seq": "status 3",
     "kind": "status",
     "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
     "edits": null,
@@ -525,7 +525,7 @@
    },
    {
     "id": "<id 28>",
-    "seq": 4,
+    "seq": "status 4",
     "kind": "edit",
     "text": "Codex worked for <while>.",
     "edits": "<id 27>",
@@ -544,7 +544,7 @@
    },
    {
     "id": "<id 29>",
-    "seq": 5,
+    "seq": "text 1",
     "kind": "text",
     "text": "Done.",
     "edits": null,
