@@ -3113,15 +3113,15 @@ if (inShard("snapshots")) {
         t.diagnostic(`what its node's rules dropped or refused of its store: ${await throttled.find((each) => each.node === node)?.store.counted()}`);
         // Its save failed after it: as one of a sandbox saved no more, where runsc's wait for the pages failed first, or as
         // its hook's, where the hook, whose pages could load no more, failed first.
-        const { agentLog, failed } = await until(`${node}'s agent saying ${big}'s save failed`, async () => {
+        // Its loading ended is said as the command that ended it returns, which may be after the save it failed has.
+        const { agentLog, failed, ended } = await until(`${node}'s agent saying ${big}'s save failed, and its restore's loading ended for a stall`, async () => {
           const said = (await kube.logs(NAMESPACE, agent, "node-agent")).split("\n");
           const failing = said.find((line) => line.includes(`the sandbox of ${SESSIONS}/${big} can be saved no more, `) || line.includes(`checkpointing ${SESSIONS}/${big} failed: `));
-          return failing === undefined ? undefined : { agentLog: said, failed: failing };
+          const ending = said.find((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
+          return failing === undefined || ending === undefined ? undefined : { agentLog: said, failed: failing, ended: ending };
         }, 120_000);
         // Given no load wait, as its latest left it none.
         assert.ok(agentLog.some((line) => line.includes(`the release save of ${SESSIONS}/${big}, asked `) && line.includes(" has no time left to wait for its pages still loading")), `${node}'s agent gave ${big}'s save a load wait`);
-        const ended = agentLog.find((line) => line.includes(`${LOADING_ENDED} ${SESSIONS}/${big} from the bucket, as no byte of its pages has been served for `));
-        assert.ok(ended, `${node}'s agent did not end ${big}'s restore's loading for a stall`);
         t.diagnostic(ended.slice(ended.indexOf(LOADING_ENDED)));
         // Its bytes as runsc said them, where it has by then.
         const [, served, expected] = / while its release's save, running \d+ s, waits, (\d+)(?: of (\d+))? bytes of its pages (?:served|read): /u.exec(ended) ?? [];
