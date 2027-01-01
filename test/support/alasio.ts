@@ -34,6 +34,7 @@ import { serveTopic } from "./topics.ts";
 import { eventually } from "./wait.ts";
 
 const ALASIO_MAIN = fileURLToPath(new URL("./alasio-main.ts", import.meta.url));
+const TELEMETRY_STARTED = new URL("./telemetry-started.ts", import.meta.url).href;
 
 /** The environment of the test's own that alasio would read, and so does not inherit. */
 const WITHHELD_ENV = [
@@ -55,6 +56,8 @@ export interface AlasioOptions {
    * gateway through a proxy of the test's then.
    */
   readonly workspacesListed?: Promise<void> | undefined;
+  /** The OTLP endpoint alasio exports its telemetry to, as JSON; it exports none unless given. */
+  readonly telemetry?: string | undefined;
 }
 
 /** How an alasio process ended. */
@@ -69,12 +72,16 @@ export interface RunningAlasio {
   readonly claude: FakeClaude;
   /** The harness pools alasio's conversations' harnesses run in, which outlast it. */
   readonly pools: StandInPools["pools"];
+  /** Every event told on the environment's topic, in order, as its record's value. */
+  told(): readonly string[];
   /** The directory every folder workspace is under. */
   readonly workspaceRoot: string;
   /** The path of the folder `name` under the workspace root, as alasio names it. */
   folder(name: string): string;
   /** Stops alasio as SIGTERM does in production; the stand-ins, and the pools' pods, stay up. How its process ended. */
   stop(): Promise<AlasioExit>;
+  /** Stops alasio if it runs: once it has, it does no more. */
+  stopped(): Promise<void>;
   /** Starts alasio again, on the same state. */
   start(): Promise<void>;
   /** Resolves once alasio has logged `text` since it last started. */
@@ -89,7 +96,7 @@ export interface RunningAlasio {
 }
 
 /** alasio, started with stand-ins at its boundaries, answering the operator in chat OPERATOR_ID. */
-export async function startAlasio({ folders = [], workspacesListed }: AlasioOptions = {}): Promise<RunningAlasio> {
+export async function startAlasio({ folders = [], workspacesListed, telemetry }: AlasioOptions = {}): Promise<RunningAlasio> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "alasio-app-")));
   const workspaceRoot = join(root, "workspaces");
   const stateDir = join(root, "state");
@@ -117,6 +124,7 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
     ALASIO_CODEX_BIN: codex.bin,
     CODEX_HOME: join(root, "codex-home"),
     CLAUDE_CONFIG_DIR: join(root, "claude-config"),
+    ...(telemetry === undefined ? {} : { OTEL_EXPORTER_OTLP_ENDPOINT: telemetry, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json", OTEL_METRIC_EXPORT_INTERVAL: "500", OTEL_METRIC_EXPORT_TIMEOUT: "500" }),
   });
   const stateSchema = POOLED_SCHEMA;
   const config: AlasioProcessConfig = {
@@ -147,7 +155,7 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
   async function start(): Promise<void> {
     if (child) throw new Error("alasio is already running");
     startedAt = output.length;
-    const started = fork(ALASIO_MAIN, [JSON.stringify(config)], { env, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    const started = fork(ALASIO_MAIN, [JSON.stringify(config)], { env, execArgv: telemetry === undefined ? [] : ["--import", TELEMETRY_STARTED], stdio: ["ignore", "pipe", "pipe", "ipc"] });
     child = started;
     for (const stream of [started.stdout, started.stderr]) {
       stream?.on("data", (chunk: Buffer) => {
@@ -175,15 +183,24 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
     return await exited;
   }
 
+  async function stopped(): Promise<void> {
+    if (crashed) throw new Error(`alasio exited on its own (code ${crashed.code}, signal ${crashed.signal}):\n${output.slice(-4000)}`);
+    if (!child) return;
+    const exit = await stop();
+    if (exit.code !== 0) throw new Error(`alasio exited with code ${exit.code} as it stopped:\n${output.slice(-4000)}`);
+  }
+
   await start();
   return {
     telegram,
     codex,
     claude,
     pools: standIn.pools,
+    told: () => standIn.events.written(),
     workspaceRoot,
     folder: (name) => join(workspaceRoot, name),
     stop,
+    stopped,
     start,
     logged: async (text) => void await eventually(`alasio to log "${text}"`, () => (output.includes(text, startedAt) || undefined), { timeoutMs: 30_000 }),
     readStore: (read) => run(read(store)),
@@ -191,11 +208,7 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
     pool: database.pool,
     async close() {
       try {
-        if (crashed) throw new Error(`alasio exited on its own (code ${crashed.code}, signal ${crashed.signal}):\n${output.slice(-4000)}`);
-        if (child) {
-          const exit = await stop();
-          if (exit.code !== 0) throw new Error(`alasio exited with code ${exit.code} as it stopped:\n${output.slice(-4000)}`);
-        }
+        await stopped();
       } finally {
         // Codex's stand-in first, so a turn still running in a pod, as its pod ends, finds its app-server gone, and waits on no answer it will not get.
         await codex.close();

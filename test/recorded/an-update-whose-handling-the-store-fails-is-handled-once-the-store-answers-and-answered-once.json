@@ -1,0 +1,145 @@
+{
+ "telegram": {
+  "replies": [],
+  "messages": [
+   [["sendMessage",{"chat_id":1001,"text":"No active query to stop.","disable_web_page_preview":true,"parse_mode":"HTML"},200]],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Service\n\nActive: none\nStatus: idle\n\nMounted sessions\n  Codex: no mounted session\n  Claude: no mounted session\n\nNothing runs until a service is chosen. Each service keeps its own sessions and uses its own local login.\n\nNo service is mounted. Choose Codex or Claude to start; your message was not queued.",
+      "disable_web_page_preview": true,
+      "reply_markup": {"inline_keyboard":[[{"text":"Use Codex","callback_data":"<id 1>"},{"text":"Use Claude","callback_data":"<id 2>"}],[{"text":"Close","callback_data":"<id 3>"}]]}
+     },
+     200
+    ]
+   ]
+  ],
+  "others": {"getMe":[["getMe",{},200]]}
+ },
+ "codex": {"started":[],"written":[]},
+ "claude": [],
+ "told": [],
+ "rows": {
+  "bot_state": [{"key":"pruned","value":"pruned","updated_at":"<time>"}],
+  "callback_actions": [
+   {"id":"<id 3>","kind":"service:close","payload":{},"created_at":"<time>","conversation_id":"telegram:1001","expected_harness":null,"expected_session_id":null},
+   {
+    "id": "<id 2>",
+    "kind": "service:use",
+    "payload": {"harness":"claude"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": null,
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 1>",
+    "kind": "service:use",
+    "payload": {"harness":"codex"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": null,
+    "expected_session_id": null
+   }
+  ],
+  "conversations": [
+   {
+    "id": "telegram:1001",
+    "chat_id": "1001",
+    "user_id": "1001",
+    "username": "operator",
+    "last_name": null,
+    "transport": "telegram",
+    "created_at": "<time>",
+    "first_name": "Operator",
+    "updated_at": "<time>",
+    "codex_model": null,
+    "claude_model": null,
+    "codex_effort": null,
+    "claude_effort": null,
+    "active_harness": null,
+    "codex_session_id": null,
+    "claude_session_id": null,
+    "working_directory": null
+   }
+  ],
+  "messages": [
+   {
+    "id": "<id 4>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/start",
+     "entities": [{"type":"bot_command","length":6,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/start",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 5>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/stop",
+     "entities": [{"type":"bot_command","length":5,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/stop",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   }
+  ],
+  "telegram_updates": [
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/start",
+      "entities": [{"type":"bot_command","length":6,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 1
+    },
+    "update_id": 1,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/stop",
+      "entities": [{"type":"bot_command","length":5,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 2
+    },
+    "update_id": 2,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   }
+  ]
+ }
+}

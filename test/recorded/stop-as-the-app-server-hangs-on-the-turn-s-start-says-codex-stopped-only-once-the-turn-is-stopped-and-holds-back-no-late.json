@@ -1,0 +1,566 @@
+{
+ "telegram": {
+  "replies": [],
+  "messages": [
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": "1001",
+      "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+      "disable_web_page_preview": true,
+      "parse_mode": "HTML"
+     },
+     200
+    ],
+    ["editMessageText",{"chat_id":"1001","text":"Codex interrupted.","disable_web_page_preview":true,"parse_mode":"HTML","message_id":"<message>"},200]
+   ],
+   [["sendMessage",{"chat_id":1001,"text":"Alasio is ready.","disable_web_page_preview":true,"parse_mode":"HTML"},200]],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Service\n\nActive: Codex\nStatus: idle\n\nMounted sessions\n* Codex: no mounted session\n  Claude: no mounted session\n\nSessions belong to one service. Switching parks the current session and resumes the other service's own session.\n\nMounted Codex. Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {"inline_keyboard":[[{"text":"Use Claude","callback_data":"<id 1>"}],[{"text":"Close","callback_data":"<id 2>"}]]}
+     },
+     200
+    ]
+   ],
+   [
+    ["sendMessage",{"chat_id":1001,"text":"Stopping Codex...","disable_web_page_preview":true,"parse_mode":"HTML"},200],
+    ["editMessageText",{"chat_id":1001,"text":"Codex stopped.","disable_web_page_preview":true,"message_id":"<message>"},200]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: <root>/workspaces/alpha\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nMounted alpha (<root>/workspaces/alpha). Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"* · alpha","callback_data":"<id 3>"}],
+        [{"text":"Restart folder instance","callback_data":"<id 4>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 5>"}],
+        [{"text":"New folder…","callback_data":"<id 6>"},{"text":"Refresh","callback_data":"<id 7>"},{"text":"Close","callback_data":"<id 8>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: none\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nNo folder is mounted. Choose a folder to work in, or create one; your message was not queued.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"· alpha","callback_data":"<id 9>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 10>"}],
+        [{"text":"New folder…","callback_data":"<id 11>"},{"text":"Refresh","callback_data":"<id 12>"},{"text":"Close","callback_data":"<id 13>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ]
+  ],
+  "others": {"getMe":[["getMe",{},200]]}
+ },
+ "codex": {
+  "started": [
+   {
+    "argv": [
+     "app-server",
+     "--disable",
+     "plugins",
+     "--disable",
+     "apps",
+     "-c",
+     "model_provider=\"alasio_login_relay\"",
+     "-c",
+     "model_providers.alasio_login_relay={ name = \"the operator's Codex login, through alasio\", base_url = \"http://127.0.0.1:<port>/v1\", env_key = \"ALASIO_CODEX_LOGIN\", wire_api = \"responses\" }",
+     "--listen",
+     "stdio://"
+    ],
+    "cwd": "<root>/workspaces/alpha"
+   }
+  ],
+  "written": [
+   {
+    "id": 1,
+    "method": "initialize",
+    "params": {"clientInfo":{"name":"alasio_telegram","title":"Alasio Telegram","version":"1.0.0"},"capabilities":{"experimentalApi":true}}
+   },
+   {"method":"initialized","params":null},
+   {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "<root>/workspaces/alpha",
+     "model": "gpt-5.6-sol",
+     "approvalPolicy": "never",
+     "sandbox": "danger-full-access",
+     "config": {
+      "project_doc_max_bytes": 32768,
+      "developer_instructions": "Your replies reach the operator in Telegram through alasio. To show the operator an image or video file, embed it on a line of its own with Markdown image syntax and a local path, `![short caption](path)`, absolute or relative to the working directory: alasio sends the file itself in its place, several embeds in one paragraph as a collage. Naming a path any other way, such as in backticks, only refers to the file. Photos up to 10 MB and videos up to 50 MB, at most 10 per reply.\n\nWhere bayma refuses a call with \"write action requires controller lease\", bayma was lost or started anew since your last call, and its session came back controlled by the connection that last held it: take control with session.acquire_controller, then call again, taking it again if refused again, as your connection to bayma may be made anew more than once as it reconnects. A call that was cut short did not finish, so check what it left before you run it again.",
+      "mcp_servers": {"bayma":{"url":"http://127.0.0.1:<port>/mcp/<id 14>","http_headers":{"Authorization":"Bearer <token>"},"startup_timeout_sec":330}},
+      "model_reasoning_effort": "high"
+     }
+    }
+   },
+   {"id":3,"method":"model/list","params":{"includeHidden":true,"limit":100}},
+   {
+    "id": 4,
+    "method": "turn/start",
+    "params": {
+     "threadId": "thread-1",
+     "input": [{"type":"text","text":"Fix the build","text_elements":[]}],
+     "cwd": "<root>/workspaces/alpha",
+     "model": "gpt-5.6-sol",
+     "effort": "high",
+     "approvalPolicy": "never",
+     "sandboxPolicy": {"type":"dangerFullAccess"}
+    }
+   },
+   {"id":5,"method":"turn/interrupt","params":{"threadId":"thread-1","turnId":"turn-1"}}
+  ]
+ },
+ "claude": [],
+ "told": [],
+ "rows": {
+  "bot_state": [{"key":"pruned","value":"pruned","updated_at":"<time>"}],
+  "callback_actions": [
+   {
+    "id": "<id 2>",
+    "kind": "service:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 1>",
+    "kind": "service:use",
+    "payload": {"harness":"claude"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 13>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 8>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 4>",
+    "kind": "workspace:folder_restart",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 11>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 6>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 12>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 7>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 10>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 5>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 9>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 3>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   }
+  ],
+  "conversation_sessions": [{"claimed_at":"<time>","session_id":"thread-1","conversation_id":"telegram:1001"}],
+  "conversation_workers": [{"holder":"alasio-<root>/<id 15>","generation":"<generation>","held_until":"<time>","conversation_id":"telegram:1001"}],
+  "conversations": [
+   {
+    "id": "telegram:1001",
+    "chat_id": "1001",
+    "user_id": "1001",
+    "username": "operator",
+    "last_name": null,
+    "transport": "telegram",
+    "created_at": "<time>",
+    "first_name": "Operator",
+    "updated_at": "<time>",
+    "codex_model": null,
+    "claude_model": null,
+    "codex_effort": null,
+    "claude_effort": null,
+    "active_harness": "codex",
+    "codex_session_id": "thread-1",
+    "claude_session_id": null,
+    "working_directory": "<root>/workspaces/alpha"
+   }
+  ],
+  "harness_grants": [{"binding":"<id 16>","issued_at":"<time>","secret_sha256":"<hash>","conversation_id":"telegram:1001"}],
+  "messages": [
+   {
+    "id": "<id 17>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/service codex",
+     "entities": [{"type":"bot_command","length":8,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/service codex",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 18>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/start",
+     "entities": [{"type":"bot_command","length":6,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/start",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 19>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/stop",
+     "entities": [{"type":"bot_command","length":5,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/stop",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 20>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/workspace alpha",
+     "entities": [{"type":"bot_command","length":10,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/workspace alpha",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 21>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "Fix the build",
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "Fix the build",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   }
+  ],
+  "prompt_jobs": [
+   {
+    "id": "<id 22>",
+    "seq": 1,
+    "state": "cancelled",
+    "prompt": "Fix the build",
+    "chat_id": "1001",
+    "harness": "codex",
+    "attempts": 1,
+    "file_ids": [],
+    "priority": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "message_id": "<message>",
+    "started_at": "<time>",
+    "traceparent": null,
+    "completed_at": "<time>",
+    "visible_text": "Fix the build",
+    "conversation_id": "telegram:1001",
+    "goal_session_id": null,
+    "upstream_turn_id": "<if said>",
+    "upstream_session_id": "<if said>",
+    "upstream_started_at": "<if said>",
+    "upstream_completed_at": null,
+    "upstream_dispatched_at": "<time>"
+   }
+  ],
+  "responses": [
+   {
+    "id": "<id 23>",
+    "epoch": 1,
+    "posted": true,
+    "chat_id": "1001",
+    "completed": false,
+    "created_at": "<time>",
+    "message_id": "<message>",
+    "session_id": "thread-1",
+    "thread_key": "telegram:1001"
+   }
+  ],
+  "telegram_outbox": [
+   {
+    "id": "<id 24>",
+    "seq": 1,
+    "kind": "status",
+    "text": "Codex is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"parse_mode":"HTML"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": "<message>"
+   },
+   {
+    "id": "<id 25>",
+    "seq": 2,
+    "kind": "edit",
+    "text": "Codex interrupted.",
+    "edits": "<id 24>",
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": null
+   }
+  ],
+  "telegram_updates": [
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/service codex",
+      "entities": [{"type":"bot_command","length":8,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 1
+    },
+    "update_id": 1,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/start",
+      "entities": [{"type":"bot_command","length":6,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 5
+    },
+    "update_id": 5,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/stop",
+      "entities": [{"type":"bot_command","length":5,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 4
+    },
+    "update_id": 4,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/workspace alpha",
+      "entities": [{"type":"bot_command","length":10,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 2
+    },
+    "update_id": 2,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "Fix the build",
+      "message_id": "<message>"
+     },
+     "update_id": 3
+    },
+    "update_id": 3,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   }
+  ],
+  "turns": [
+   {
+    "id": "telegram:1001",
+    "epoch": 1,
+    "state": "completed",
+    "prompt": "Fix the build",
+    "status": "ended",
+    "binding": "<id 16>",
+    "channel": "1001",
+    "harness": "codex",
+    "outcome": "interrupted",
+    "thread_ts": "106",
+    "session_id": "thread-1",
+    "started_at": "<time>",
+    "thread_key": "telegram:1001",
+    "waiting_on": null,
+    "completed_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "status_outbox_id": "<id 24>",
+    "pending_response_id": "<id 23>"
+   }
+  ]
+ }
+}

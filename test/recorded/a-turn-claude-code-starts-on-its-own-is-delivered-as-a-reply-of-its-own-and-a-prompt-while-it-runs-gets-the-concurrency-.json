@@ -1,0 +1,722 @@
+{
+ "telegram": {
+  "replies": [{"markdown":"The build is running in the background."},{"markdown":"Background build passed."},{"markdown":"Yes, it passed."}],
+  "messages": [
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": "1001",
+      "text": "Claude is currently working. What should I do with this message?\n\nIs it done?",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"Steer","callback_data":"<id 1>"},{"text":"Queue","callback_data":"<id 2>"}],
+        [{"text":"Swerve","callback_data":"<id 3>"},{"text":"Discard","callback_data":"<id 4>"}]
+       ]
+      },
+      "parse_mode": "HTML"
+     },
+     200
+    ],
+    [
+     "editMessageText",
+     {"chat_id":1001,"text":"Queued. Claude will process this after the current task.","disable_web_page_preview":true,"parse_mode":"HTML","message_id":"<message>"},
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": "1001",
+      "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+      "disable_web_page_preview": true,
+      "parse_mode": "HTML"
+     },
+     200
+    ],
+    ["editMessageText",{"chat_id":"1001","text":"Claude worked for <while>.","disable_web_page_preview":true,"parse_mode":"HTML","message_id":"<message>"},200]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": "1001",
+      "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+      "disable_web_page_preview": true,
+      "parse_mode": "HTML"
+     },
+     200
+    ],
+    ["editMessageText",{"chat_id":"1001","text":"Claude worked for <while>.","disable_web_page_preview":true,"parse_mode":"HTML","message_id":"<message>"},200]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Service\n\nActive: Claude\nStatus: idle\n\nMounted sessions\n  Codex: no mounted session\n* Claude: no mounted session\n\nSessions belong to one service. Switching parks the current session and resumes the other service's own session.\n\nMounted Claude. Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {"inline_keyboard":[[{"text":"Use Codex","callback_data":"<id 5>"}],[{"text":"Close","callback_data":"<id 6>"}]]}
+     },
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: <root>/workspaces/alpha\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nMounted alpha (<root>/workspaces/alpha). Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"* · alpha","callback_data":"<id 7>"}],
+        [{"text":"Restart folder instance","callback_data":"<id 8>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 9>"}],
+        [{"text":"New folder…","callback_data":"<id 10>"},{"text":"Refresh","callback_data":"<id 11>"},{"text":"Close","callback_data":"<id 12>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: none\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nNo folder is mounted. Choose a folder to work in, or create one; your message was not queued.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"· alpha","callback_data":"<id 13>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 14>"}],
+        [{"text":"New folder…","callback_data":"<id 15>"},{"text":"Refresh","callback_data":"<id 16>"},{"text":"Close","callback_data":"<id 17>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ],
+   [["sendRichMessage",{"chat_id":"1001","rich_message":{"markdown":"Background build passed."}},200]],
+   [["sendRichMessage",{"chat_id":"1001","rich_message":{"markdown":"The build is running in the background."}},200]],
+   [["sendRichMessage",{"chat_id":"1001","rich_message":{"markdown":"Yes, it passed."}},200]]
+  ],
+  "others": {"answerCallbackQuery":[["answerCallbackQuery",{"callback_query_id":"1","text":"Queued."},200]],"getMe":[["getMe",{},200]]}
+ },
+ "codex": {"started":[],"written":[]},
+ "claude": [
+  {
+   "options": {
+    "cwd": "<root>/workspaces/alpha",
+    "model": "claude-opus-5-6[1m]",
+    "effort": "medium",
+    "mcpServers": {"bayma":{"type":"http","url":"http://127.0.0.1:<port>/mcp/<id 18>","headers":{"Authorization":"Bearer <token>"}}},
+    "disallowedTools": ["Bash","Monitor","Grep","Glob"],
+    "permissionMode": "bypassPermissions",
+    "persistSession": true
+   },
+   "prompted": [
+    {"type":"user","uuid":"<id 19>","message":{"role":"user","content":"Run the build in the background"},"parent_tool_use_id":null,"origin":{"kind":"human"}},
+    {"type":"user","uuid":"<id 20>","message":{"role":"user","content":"Is it done?"},"parent_tool_use_id":null,"origin":{"kind":"human"}}
+   ],
+   "interrupts": 0
+  }
+ ],
+ "told": [
+  {
+   "v": 1,
+   "id": "<id>",
+   "at": "<time>",
+   "kind": "harness.background-response",
+   "environment": "main",
+   "source": "harness",
+   "subject": {"kind":"conversation","key":"telegram:1001"}
+  },
+  {"v":1,"id":"<id>","at":"<time>","kind":"harness.idle","environment":"main","source":"harness","subject":{"kind":"conversation","key":"telegram:1001"}}
+ ],
+ "rows": {
+  "bot_state": [{"key":"pruned","value":"pruned","updated_at":"<time>"}],
+  "callback_actions": [
+   {
+    "id": "<id 6>",
+    "kind": "service:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 5>",
+    "kind": "service:use",
+    "payload": {"harness":"codex"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 17>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 12>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 8>",
+    "kind": "workspace:folder_restart",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 15>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 10>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 16>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 11>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 14>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 9>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 13>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 7>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "claude",
+    "expected_session_id": null
+   }
+  ],
+  "conversation_sessions": [{"claimed_at":"<time>","session_id":"session-1","conversation_id":"telegram:1001"}],
+  "conversation_workers": [{"holder":"alasio-<root>/<id 21>","generation":"<generation>","held_until":"<time>","conversation_id":"telegram:1001"}],
+  "conversations": [
+   {
+    "id": "telegram:1001",
+    "chat_id": "1001",
+    "user_id": "1001",
+    "username": "operator",
+    "last_name": null,
+    "transport": "telegram",
+    "created_at": "<time>",
+    "first_name": "Operator",
+    "updated_at": "<time>",
+    "codex_model": null,
+    "claude_model": null,
+    "codex_effort": null,
+    "claude_effort": null,
+    "active_harness": "claude",
+    "codex_session_id": null,
+    "claude_session_id": "session-1",
+    "working_directory": "<root>/workspaces/alpha"
+   }
+  ],
+  "events_handled": [{"id":"<id>","kind":"harness.background-response","handled_at":"<time>"},{"id":"<id>","kind":"harness.idle","handled_at":"<time>"}],
+  "harness_grants": [{"binding":"<id 22>","issued_at":"<time>","secret_sha256":"<hash>","conversation_id":"telegram:1001"}],
+  "messages": [
+   {
+    "id": "<id 23>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/service claude",
+     "entities": [{"type":"bot_command","length":8,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/service claude",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 24>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/workspace alpha",
+     "entities": [{"type":"bot_command","length":10,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/workspace alpha",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 25>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "Is it done?",
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "Is it done?",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 26>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "Run the build in the background",
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "Run the build in the background",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   }
+  ],
+  "prompt_jobs": [
+   {
+    "id": "<id 27>",
+    "seq": 1,
+    "state": "completed",
+    "prompt": "Run the build in the background",
+    "chat_id": "1001",
+    "harness": "claude",
+    "attempts": 1,
+    "file_ids": [],
+    "priority": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "message_id": "<message>",
+    "started_at": "<time>",
+    "traceparent": null,
+    "completed_at": "<time>",
+    "visible_text": "Run the build in the background",
+    "conversation_id": "telegram:1001",
+    "goal_session_id": null,
+    "upstream_turn_id": null,
+    "upstream_session_id": "session-1",
+    "upstream_started_at": "<time>",
+    "upstream_completed_at": "<time>",
+    "upstream_dispatched_at": "<time>"
+   },
+   {
+    "id": "<id 28>",
+    "seq": 2,
+    "state": "completed",
+    "prompt": "Is it done?",
+    "chat_id": "1001",
+    "harness": "claude",
+    "attempts": 1,
+    "file_ids": [],
+    "priority": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "message_id": "<message>",
+    "started_at": "<time>",
+    "traceparent": null,
+    "completed_at": "<time>",
+    "visible_text": "Is it done?",
+    "conversation_id": "telegram:1001",
+    "goal_session_id": null,
+    "upstream_turn_id": null,
+    "upstream_session_id": "session-1",
+    "upstream_started_at": "<time>",
+    "upstream_completed_at": "<time>",
+    "upstream_dispatched_at": "<time>"
+   }
+  ],
+  "response_blocks": [
+   {"seq":1,"block":{"type":"text","phase":"final_answer","content":"The build is running in the background."},"response_id":"<id 29>"},
+   {"seq":2,"block":{"type":"text","phase":"commentary","content":"The build finished."},"response_id":"<id 30>"},
+   {"seq":3,"block":{"type":"text","phase":"final_answer","content":"Background build passed."},"response_id":"<id 30>"},
+   {"seq":4,"block":{"type":"text","phase":"final_answer","content":"Yes, it passed."},"response_id":"<id 31>"}
+  ],
+  "responses": [
+   {
+    "id": "<id 29>",
+    "epoch": 1,
+    "posted": true,
+    "chat_id": "1001",
+    "completed": true,
+    "created_at": "<time>",
+    "message_id": "<message>",
+    "session_id": "session-1",
+    "thread_key": "telegram:1001"
+   },
+   {
+    "id": "<id 30>",
+    "epoch": 2,
+    "posted": true,
+    "chat_id": "1001",
+    "completed": true,
+    "created_at": "<time>",
+    "message_id": "<message>",
+    "session_id": "session-1",
+    "thread_key": "telegram:1001"
+   },
+   {
+    "id": "<id 31>",
+    "epoch": 3,
+    "posted": true,
+    "chat_id": "1001",
+    "completed": true,
+    "created_at": "<time>",
+    "message_id": "<message>",
+    "session_id": "session-1",
+    "thread_key": "telegram:1001"
+   }
+  ],
+  "telegram_outbox": [
+   {
+    "id": "<id 32>",
+    "seq": 1,
+    "kind": "status",
+    "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"parse_mode":"HTML"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": "<message>"
+   },
+   {
+    "id": "<id 33>",
+    "seq": 2,
+    "kind": "edit",
+    "text": "Claude worked for <while>.",
+    "edits": "<id 32>",
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 34>",
+    "seq": 3,
+    "kind": "text",
+    "text": "The build is running in the background.",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"format":"rich"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": "<id 29>",
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 35>",
+    "seq": 4,
+    "kind": "text",
+    "text": "Claude is currently working. What should I do with this message?\n\nIs it done?",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {
+     "reply_markup": {
+      "inline_keyboard": [
+       [{"text":"Steer","callback_data":"<id 1>"},{"text":"Queue","callback_data":"<id 2>"}],
+       [{"text":"Swerve","callback_data":"<id 3>"},{"text":"Discard","callback_data":"<id 4>"}]
+      ]
+     }
+    },
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 36>",
+    "seq": 5,
+    "kind": "text",
+    "text": "Background build passed.",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"format":"rich"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": "<id 30>",
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 37>",
+    "seq": 6,
+    "kind": "status",
+    "text": "Claude is working · started <tg-time unix=\"<time>\" format=\"r\">just now</tg-time>",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"parse_mode":"HTML"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": "<message>"
+   },
+   {
+    "id": "<id 38>",
+    "seq": 7,
+    "kind": "edit",
+    "text": "Claude worked for <while>.",
+    "edits": "<id 37>",
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": null,
+    "telegram_message_id": null
+   },
+   {
+    "id": "<id 39>",
+    "seq": 8,
+    "kind": "text",
+    "text": "Yes, it passed.",
+    "edits": null,
+    "state": "sent",
+    "chat_id": "1001",
+    "options": {"format":"rich"},
+    "sent_at": "<time>",
+    "attempts": 0,
+    "created_at": "<time>",
+    "last_error": null,
+    "traceparent": null,
+    "available_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "pending_response_id": "<id 31>",
+    "telegram_message_id": null
+   }
+  ],
+  "telegram_updates": [
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/service claude",
+      "entities": [{"type":"bot_command","length":8,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 1
+    },
+    "update_id": 1,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/workspace alpha",
+      "entities": [{"type":"bot_command","length":10,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 2
+    },
+    "update_id": 2,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "Is it done?",
+      "message_id": "<message>"
+     },
+     "update_id": 4
+    },
+    "update_id": 4,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "Run the build in the background",
+      "message_id": "<message>"
+     },
+     "update_id": 3
+    },
+    "update_id": 3,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "update_id": 5,
+     "callback_query": {
+      "id": "1",
+      "data": "<id 2>",
+      "from": {"id":1001,"is_bot":false,"first_name":"Operator"},
+      "message": {"chat":{"id":1001,"type":"private"},"date":0,"text":"","message_id":"<message>"},
+      "chat_instance": "1"
+     }
+    },
+    "update_id": 5,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   }
+  ],
+  "turns": [
+   {
+    "id": "telegram:1001",
+    "epoch": 3,
+    "state": "completed",
+    "prompt": "Is it done?",
+    "status": "ended",
+    "binding": "<id 22>",
+    "channel": "1001",
+    "harness": "claude",
+    "outcome": "completed",
+    "thread_ts": "110",
+    "session_id": "session-1",
+    "started_at": "<time>",
+    "thread_key": "telegram:1001",
+    "waiting_on": null,
+    "completed_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "status_outbox_id": "<id 37>",
+    "pending_response_id": "<id 31>"
+   }
+  ]
+ }
+}

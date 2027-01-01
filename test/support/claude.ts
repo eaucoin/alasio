@@ -100,6 +100,8 @@ export class FakeClaudeQuery {
   private emitted = 0;
   private read = 0;
   private readonly socket: Socket;
+  /** Every prompt alasio pushed into the process, in order. */
+  readonly prompted: SDKUserMessage[] = [];
   private readonly prompts: SDKUserMessage[] = [];
 
   constructor(socket: Socket, options: SeenOptions) {
@@ -109,7 +111,10 @@ export class FakeClaudeQuery {
 
   /** Files a report from alasio's side. */
   receive(report: QueryReport): void {
-    if ("prompt" in report) this.prompts.push(report.prompt);
+    if ("prompt" in report) {
+      this.prompts.push(report.prompt);
+      this.prompted.push(report.prompt);
+    }
     else if ("read" in report) this.read += 1;
     else if ("interrupt" in report) this.interrupts += 1;
   }

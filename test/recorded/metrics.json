@@ -1,0 +1,243 @@
+{
+ "alasio.binder.bind.duration": {
+  "is": "Histogram",
+  "description": "How long a binding took, from its bind asked to its pod serving, by its pool and how its pod came: warm, cold or made",
+  "unit": "s"
+ },
+ "alasio.delivery.lag": {"is":"Histogram","description":"Time from a reply entering the outbox to Telegram accepting it, retries included","unit":"s"},
+ "alasio.gateway.attach.duration": {"is":"Histogram","description":"How long a node agent took to attach a workspace into its bound pod","unit":"s"},
+ "alasio.gateway.detach.duration": {"is":"Histogram","description":"How long a node agent took to detach a workspace from its released pod","unit":"s"},
+ "alasio.gateway.folders.failing": {
+  "is": "ObservableGauge",
+  "description": "The folder conversations whose instances' binds failed one after another, so they are bound again only as asked; every gateway replica's count of the same, so read the greatest",
+  "unit": "{folder}"
+ },
+ "alasio.gateway.freezes": {"is":"Counter","description":"Sessions the gateway froze as they idled, and thawed as they were bound again, by what it did (frozen, thawed)"},
+ "alasio.gateway.pod_policy.refusals": {"is":"Counter","description":"Pods the sandbox pods' policy refused to let be made in a pool's namespace"},
+ "alasio.gateway.promotes": {
+  "is": "Counter",
+  "description": "Promotes of chats' sessions and folder instances ahead of their turns, by how each came out: bound, wasted, no-hint, refused-<why> (session, restores, pressure, room, waiting, bound, releasing, held), unrestorable, thawed, kept, failed or gone"
+ },
+ "alasio.gateway.releases": {
+  "is": "Counter",
+  "description": "Bindings released, by pool and why: idle, asked by their caller, lost as their pod went, deleted as their pod was ended by other than the gateway, broken, oom, as its main process was killed for its memory, unclaimed, a promote's that no bind claimed in time, drained, frozen on a node being drained, budget, frozen on a node over its budget of what is held ahead, or room, frozen and released for a bind that found no node with room for its pod"
+ },
+ "alasio.gateway.tier_decisions": {
+  "is": "Counter",
+  "description": "The tier policy's decisions, by the tier of the session decided of (T0, T1) and what it did: freeze or release of T0; hold, reclaim, release, budget or room of T1"
+ },
+ "alasio.harness.recoveries": {
+  "is": "Counter",
+  "description": "Turns whose harness instance was lost under them, by harness, what found them lost (lost: their binding's loss; reattach: alasio attaching again), and outcome (staged: run again; requeued: its job, never sent, run again as itself; completed: their reply delivered; given-up; ended: their host killed for its memory)",
+  "unit": "{turn}"
+ },
+ "alasio.log.rebalances": {
+  "is": "Counter",
+  "description": "Rebalances of a group on the log alasio's member took part in, each generation of the group it joined: as it joined, and as members came and went or the topic grew; by group, topic, and how many of the topic's partitions the member was assigned",
+  "unit": "{rebalance}"
+ },
+ "alasio.node.memory.available": {"is":"ObservableGauge","description":"The node's memory available, as its /proc/meminfo says (MemAvailable)","unit":"By"},
+ "alasio.node.memory.total": {"is":"ObservableGauge","description":"The node's memory, as its /proc/meminfo says (MemTotal)","unit":"By"},
+ "alasio.node_agent.abandons": {
+  "is": "Counter",
+  "description": "Restores alasio refused before their sandboxes resumed, abandoned by the node agent, what runsc ran for their pods killed, by outcome",
+  "unit": "{abandon}"
+ },
+ "alasio.node_agent.attachments.watch_failures": {
+  "is": "Counter",
+  "description": "Watches of a namespace's pods that failed, by which the node agent sweeps nothing of that namespace's until one lists them whole again"
+ },
+ "alasio.node_agent.cache.snapshots": {
+  "is": "ObservableGauge",
+  "description": "The snapshots the node's cache holds, by the gVisor release that took them, none for a release kept on the node that took none",
+  "unit": "{snapshot}"
+ },
+ "alasio.node_agent.checkpoint.layer_checks": {
+  "is": "Counter",
+  "description": "The images a checkpoint taken in one pass refers to, looked at in the bucket once it is committed, by outcome: held, put again from the node's cache, or what failed",
+  "unit": "{image}"
+ },
+ "alasio.node_agent.checkpoint.pause": {"is":"Histogram","description":"How long a checkpoint held its sandbox: from the hook's start to the sandbox saved","unit":"s"},
+ "alasio.node_agent.checkpoint.uncaught": {
+  "is": "Counter",
+  "description": "Release saves whose bayma's last-save.json could not be read once runsc's save had ended the sandbox, each kept recording no generation of bayma's state",
+  "unit": "{checkpoint}"
+ },
+ "alasio.node_agent.checkpoint.upload": {"is":"Histogram","description":"How long a checkpoint's image took to upload to the snapshots bucket","unit":"s"},
+ "alasio.node_agent.checkpoints": {"is":"Counter","description":"Whole-sandbox checkpoints taken by the node agent, by outcome: taken, or what failed","unit":"{checkpoint}"},
+ "alasio.node_agent.compaction.duration": {"is":"Histogram","description":"How long runsc took to compact a snapshot's chain of images into one","unit":"s"},
+ "alasio.node_agent.compactions": {
+  "is": "Counter",
+  "description": "Snapshots whose chains of images the node agent compacted into one, after a release's checkpoint committed them, by outcome: compacted, superseded as the workspace moved on meanwhile, or what failed",
+  "unit": "{compaction}"
+ },
+ "alasio.node_agent.copies": {"is":"Counter","description":"Snapshots copied from one workspace to another by the node agent, by outcome","unit":"{copy}"},
+ "alasio.node_agent.fetches": {
+  "is": "Counter",
+  "description": "Images of a snapshot restored from the bucket fetched into the node's cache once its restore read them, for the next checkpoint's delta, by outcome",
+  "unit": "{image}"
+ },
+ "alasio.node_agent.freezes": {
+  "is": "Counter",
+  "description": "The node agent's freezes and thaws of its node's sandboxes, by what each did (freeze, thaw) and whether containerd's events of each task came within their wait (seen, unseen)"
+ },
+ "alasio.node_agent.languages.evictions": {
+  "is": "Counter",
+  "description": "The languages of the sandboxes' image whose files the node agent deleted from its node, by language and why: unused, for as long as the installation says; or short, the node short of disk",
+  "unit": "{language}"
+ },
+ "alasio.node_agent.languages.freed": {"is":"Counter","description":"What the node agent deleted from its node of the languages of the sandboxes' image, by language","unit":"By"},
+ "alasio.node_agent.memory": {
+  "is": "ObservableGauge",
+  "description": "The node agent's own memory, as its cgroup counts it, by part: all of it (cgroup); of it anonymous (anon), which the kernel reclaims none of without swap, and file-backed (file), its page cache, which the kernel reclaims as the agent nears its limit",
+  "unit": "By"
+ },
+ "alasio.node_agent.memory.budget": {
+  "is": "ObservableGauge",
+  "description": "What of the node's memory may be held ahead of a session's need: half of what kubelet's reservations, its soft eviction threshold and the bound sandboxes leave",
+  "unit": "By"
+ },
+ "alasio.node_agent.memory.budgeted": {
+  "is": "ObservableGauge",
+  "description": "What of the node's memory is held ahead of a session's need: its frozen sandboxes', its standbys' and its free pods'",
+  "unit": "By"
+ },
+ "alasio.node_agent.memory.events": {
+  "is": "ObservableCounter",
+  "description": "How often the kernel has said the node agent's cgroup reached its memory.high (high) or its limit (max), ran out of memory (oom), and killed in it so (oom_kill), as its memory.events says",
+  "unit": "{event}"
+ },
+ "alasio.node_agent.memory.foreign_pressure": {
+  "is": "Counter",
+  "description": "The node agent's looks that found its node's memory near its end with no sandbox grown into it, or other pods having taken the most of it, the want another pod's, which it left to kubelet and the kernel",
+  "unit": "{look}"
+ },
+ "alasio.node_agent.parents": {
+  "is": "Counter",
+  "description": "The pages metadata of a snapshot's image a restore from the bucket keeps in the node's cache, for the next checkpoint's delta, by outcome: kept, changed (found not what it was as a checkpoint was to use it, and removed), or what failed",
+  "unit": "{image}"
+ },
+ "alasio.node_agent.prepares": {"is":"Counter","description":"Snapshots prepared for a restore by the node agent, by where their image came from, or why not","unit":"{prepare}"},
+ "alasio.node_agent.reclaim.bytes": {"is":"Histogram","description":"What a reclaim moved of a frozen sandbox's memory to its node's swap","unit":"By"},
+ "alasio.node_agent.reclaims": {
+  "is": "Counter",
+  "description": "The node agent's reclaims of its node's frozen sandboxes to its swap, by outcome: reclaimed, partial (the kernel took less than was asked of it), thawed (thawed as it ran), refused, failed, or closed (its cgroups closed to swap again, frozen, as its node no longer held what a reclaim needs)"
+ },
+ "alasio.node_agent.releases": {"is":"ObservableGauge","description":"The gVisor releases kept on the node, each of which restores the snapshots it took","unit":"{release}"},
+ "alasio.node_agent.restore_read_path": {
+  "is": "ObservableGauge",
+  "description": "How the installation has the node's restores read the snapshots bucket, as it chose at install time: 1, of the read path proxy (through the node agent) or presigned (straight from the store, by URLs the agent signs, under a gVisor release that reads so)",
+  "unit": "{path}"
+ },
+ "alasio.node_agent.resumes": {"is":"Counter","description":"Restored sandboxes resumed by the node agent once their pods' network policies were in force, by outcome","unit":"{resume}"},
+ "alasio.node_agent.sandboxes": {
+  "is": "ObservableGauge",
+  "description": "The node's gVisor sandboxes that run, or are frozen, by their pods' tier (bound, T0; frozen, T1; standby; free), as their binding's Lease says it",
+  "unit": "{sandbox}"
+ },
+ "alasio.node_agent.sandboxes.ended": {
+  "is": "Counter",
+  "description": "The sandboxes the node agent ended, the one that grew the most on its node, as its node's memory came near its end",
+  "unit": "{sandbox}"
+ },
+ "alasio.node_agent.sandboxes.lease_version": {
+  "is": "ObservableGauge",
+  "description": "The newest version of the binding Leases the tiers of the node's sandboxes were read from, by tier (bound, T0; frozen, T1; standby; free), 0 where none was: a tier the gauges say of a Lease older than one the gateway wrote is one the agent has not read yet",
+  "unit": "{version}"
+ },
+ "alasio.node_agent.sandboxes.memory": {
+  "is": "ObservableGauge",
+  "description": "The memory the node's gVisor sandboxes hold, by their pods' tier (bound, T0; frozen, T1; standby; free), as their binding's Lease says it, and by part: as their pods' cgroups count it (cgroup); of it anonymous (anon) and file-backed (file); their MemoryFiles', their applications' memory with its page cache and tmpfs (memoryfile), and the rest, their Sentries', gofers' and shims' (overhead), of it their gofers' own, as their proportional set size (gofer); and what the node's swap holds of them (swap)",
+  "unit": "By"
+ },
+ "alasio.node_agent.sandboxes.reclaimed": {
+  "is": "ObservableGauge",
+  "description": "The node's frozen sandboxes reclaimed to its swap, as the agent recorded them, by state: reclaimed, partial (the kernel took less than was asked of it), reclaiming",
+  "unit": "{sandbox}"
+ },
+ "alasio.node_agent.sandboxes.reclaimed.memory": {"is":"ObservableGauge","description":"What the node's swap holds of its reclaimed sandboxes, as their reclaims said it","unit":"By"},
+ "alasio.node_agent.sandboxes.unguarded": {"is":"Counter","description":"The sandboxes the node agent left unguarded, as no one cgroup of their pod's held their processes","unit":"{sandbox}"},
+ "alasio.node_agent.snapshot.size": {"is":"Histogram","description":"The size of a checkpoint's image","unit":"By"},
+ "alasio.node_agent.standby_restores": {"is":"Counter","description":"Restores into standby pods on the node, by outcome: restored, or why not","unit":"{restore}"},
+ "alasio.node_agent.swap.limits": {
+  "is": "Counter",
+  "description": "The node agent's limits of its node's pods' cgroups off swap (memory.swap.max and memory.zswap.writeback at 0), by what the cgroup is of its pod (pod, container) and outcome: limited, or failed, its value not 0 as read back after",
+  "unit": "{cgroup}"
+ },
+ "alasio.outbox.pending": {"is":"ObservableGauge","description":"Replies waiting in the outbox for delivery to Telegram","unit":"{reply}"},
+ "alasio.prompt.wait": {"is":"Histogram","description":"Time a queued prompt waited for its conversation to be free, restarts included","unit":"s"},
+ "alasio.sandbox.live_checkpoints": {
+  "is": "Counter",
+  "description": "Snapshots of running sessions taken live, their sandboxes running on, by outcome: taken; failed; deferred, as the sandbox's restore from the bucket read it still; and spent, as the session moved on from one"
+ },
+ "alasio.sandbox.releases": {
+  "is": "Counter",
+  "description": "Session sandboxes released, by outcome: snapshotted; kept, as they run under no gVisor, released unsaved; failed, running on; lost, their sandbox ended unsaved, its REPLs with it; unsaveable, as no save of it will be taken; or error, the release failing beside its save"
+ },
+ "alasio.sandbox.restore.duration": {
+  "is": "Histogram",
+  "description": "How long a session restored from its snapshot took to come back, which the request binding it waits: from its snapshot looked up to its pod ready",
+  "unit": "s"
+ },
+ "alasio.sandbox.restores": {"is":"Counter","description":"Session sandboxes brought up with a snapshot, by outcome: restored, or not, by why"},
+ "alasio.sandbox.stop_releases": {
+  "is": "Counter",
+  "description": "Session sandboxes released as their pods were ended by other than the gateway, as a drain, an eviction or a deletion through the API server ends them, by outcome: snapshotted; unsnapshotted, as their snapshot failed; late, as their turn came once their bayma held its stop no more; unheld, as their bayma holds no stop; or error, the release failing beside its save"
+ },
+ "alasio.sandbox.telemetry.received": {"is":"Counter","description":"OTLP requests received from bayma inside session sandboxes, by outcome","unit":"{request}"},
+ "alasio.starts": {"is":"Counter","description":"alasio's starts, each as it comes up","unit":"{start}"},
+ "alasio.telegram.deliveries.failing": {
+  "is": "ObservableGauge",
+  "description": "1 while Telegram's deliveries of the bot's updates to the webhook intake fail: updates wait, and its last delivery failed lately; 0 while they do not",
+  "unit": "1"
+ },
+ "alasio.turn.active": {"is":"UpDownCounter","description":"Turns running now, by harness","unit":"{turn}"},
+ "alasio.turn.claim_wait": {
+  "is": "Histogram",
+  "description": "How long a turn run outside a worker, a command's or a goal's, waited for its conversation's worker's claim, asked again while another alasio's worker held it, by the pod asking and outcome (ran; refused: still held past the wait)",
+  "unit": "s"
+ },
+ "alasio.turn.duration": {"is":"Histogram","description":"Time from a turn starting to its reply being queued for delivery, by harness and outcome","unit":"s"},
+ "alasio.turn.first_output": {"is":"Histogram","description":"Time from a turn reaching its harness to the first output the harness shows, by harness","unit":"s"},
+ "alasio.wake.latency": {
+  "is": "Histogram",
+  "description": "Time from the first update an alasio handled after it started, as its message's date says (to the second), to the first answer queued or sent to its chat in the update's trace; once a start, none past five minutes",
+  "unit": "s"
+ },
+ "alasio.worker_claim.losses": {
+  "is": "Counter",
+  "description": "Claims of conversations' workers a pod's alasio lost, by the pod and outcome (lost: found taken over by another alasio as it was renewed; lapsed: let go of as the pod's next process started)",
+  "unit": "{claim}"
+ },
+ "alasio.worker_claim.unheld": {
+  "is": "Counter",
+  "description": "Conversations with work left whose worker's claim no alasio held, as their alasio stopped or crashed, taken up by a pod's sweep, by the pod",
+  "unit": "{conversation}"
+ },
+ "alasio.worker_claim.wait": {
+  "is": "Histogram",
+  "description": "How long an ask for a conversation's worker's claim took to be answered, on the conversation's lock in alasio and its claim's row in the store, by the pod asking and outcome (taken: none held it; joined: this alasio held it; held: another alasio does)",
+  "unit": "s"
+ },
+ "alasio.workspace_storage.capacity": {
+  "is": "ObservableGauge",
+  "description": "The bytes workspace storage's file system has, as a node's mount of it counts them; every node's of the one file system, so read the greatest",
+  "unit": "By"
+ },
+ "alasio.workspace_storage.inodes": {
+  "is": "ObservableGauge",
+  "description": "The inodes workspace storage's file system has, as a node's mount of it counts them; every node's of the one file system, so read the greatest",
+  "unit": "{inode}"
+ },
+ "alasio.workspace_storage.inodes.used": {
+  "is": "ObservableGauge",
+  "description": "The inodes workspace storage's file system uses, as a node's mount of it counts them; every node's of the one file system, so read the greatest",
+  "unit": "{inode}"
+ },
+ "alasio.workspace_storage.used": {
+  "is": "ObservableGauge",
+  "description": "The bytes workspace storage's file system uses, as a node's mount of it counts them; every node's of the one file system, so read the greatest",
+  "unit": "By"
+ },
+ "rpc.client.call.duration": {"is":"Histogram","description":"Duration of the calls alasio makes to the Telegram Bot API and the Codex app-server","unit":"s"}
+}

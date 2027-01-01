@@ -1,0 +1,195 @@
+{
+ "resource": {
+  "host.arch": "stringValue",
+  "host.name": "stringValue",
+  "process.command": "stringValue",
+  "process.command_args": "arrayValue",
+  "process.executable.name": "stringValue",
+  "process.executable.path": "stringValue",
+  "process.owner": "stringValue",
+  "process.pid": "intValue",
+  "process.runtime.description": "stringValue",
+  "process.runtime.name": "stringValue",
+  "process.runtime.version": "stringValue",
+  "service.name": "stringValue",
+  "telemetry.sdk.language": "stringValue",
+  "telemetry.sdk.name": "stringValue",
+  "telemetry.sdk.version": "stringValue"
+ },
+ "spans": {
+  "GET": {
+   "kind": 3,
+   "attributes": {
+    "http.request.method": "stringValue",
+    "http.response.status_code": "intValue",
+    "network.peer.address": "stringValue",
+    "network.peer.port": "intValue",
+    "network.protocol.version": "stringValue",
+    "server.address": "stringValue",
+    "server.port": "intValue",
+    "url.full": "stringValue"
+   }
+  },
+  "POST": {
+   "kind": 3,
+   "attributes": {
+    "http.request.method": "stringValue",
+    "http.response.status_code": "intValue",
+    "network.peer.address": "stringValue",
+    "network.peer.port": "intValue",
+    "network.protocol.version": "stringValue",
+    "server.address": "stringValue",
+    "server.port": "intValue",
+    "url.full": "stringValue"
+   }
+  },
+  "alasio.delivery": {
+   "kind": 1,
+   "attributes": {"alasio.delivery.attempt":"intValue","alasio.outbox.id":"stringValue","alasio.outbox.kind":"stringValue","telegram.chat.id":"stringValue"}
+  },
+  "alasio.turn": {
+   "kind": 1,
+   "attributes": {
+    "alasio.conversation.id": "stringValue",
+    "alasio.harness": "stringValue",
+    "alasio.prompt_job.id": "stringValue",
+    "alasio.session.id": "stringValue",
+    "alasio.turn.outcome": "stringValue",
+    "telegram.chat.id": "stringValue"
+   }
+  },
+  "alasio.update": {"kind":5,"attributes":{"telegram.chat.id":"stringValue","telegram.update.id":"intValue","telegram.update.type":"stringValue"}},
+  "alasio.worker_claim.join": {"kind":1,"attributes":{"alasio.conversation.id":"stringValue","alasio.worker_claim.outcome":"stringValue","k8s.pod.name":"stringValue"}},
+  "pg-pool.connect": {
+   "kind": 3,
+   "attributes": {
+    "db.namespace": "stringValue",
+    "db.postgresql.idle.timeout.millis": "intValue",
+    "db.system.name": "stringValue",
+    "server.address": "stringValue",
+    "server.port": "intValue"
+   }
+  },
+  "pg.query:<statement> test_1": {
+   "kind": 3,
+   "attributes": {"db.namespace":"stringValue","db.query.text":"stringValue","db.system.name":"stringValue","server.address":"stringValue","server.port":"intValue"}
+  },
+  "telegram/editMessageText": {"kind":3,"attributes":{"http.response.status_code":"intValue","rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}},
+  "telegram/getMe": {"kind":3,"attributes":{"http.response.status_code":"intValue","rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}},
+  "telegram/sendMessage": {"kind":3,"attributes":{"http.response.status_code":"intValue","rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}},
+  "telegram/sendRichMessage": {"kind":3,"attributes":{"http.response.status_code":"intValue","rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}}
+ },
+ "metrics": {
+  "alasio.delivery.lag": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Time from a reply entering the outbox to Telegram accepting it, retries included",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {}
+  },
+  "alasio.outbox.pending": {"is":"gauge","unit":"{reply}","description":"Replies waiting in the outbox for delivery to Telegram","attributes":{}},
+  "alasio.prompt.wait": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Time a queued prompt waited for its conversation to be free, restarts included",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {"alasio.harness":"stringValue"}
+  },
+  "alasio.starts": {"is":"counter","unit":"{start}","description":"alasio's starts, each as it comes up","attributes":{}},
+  "alasio.turn.active": {"is":"sum","unit":"{turn}","description":"Turns running now, by harness","attributes":{"alasio.harness":"stringValue"}},
+  "alasio.turn.duration": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Time from a turn starting to its reply being queued for delivery, by harness and outcome",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {"alasio.harness":"stringValue","alasio.turn.outcome":"stringValue"}
+  },
+  "alasio.wake.latency": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Time from the first update an alasio handled after it started, as its message's date says (to the second), to the first answer queued or sent to its chat in the update's trace; once a start, none past five minutes",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {}
+  },
+  "alasio.worker_claim.wait": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "How long an ask for a conversation's worker's claim took to be answered, on the conversation's lock in alasio and its claim's row in the store, by the pod asking and outcome (taken: none held it; joined: this alasio held it; held: another alasio does)",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {"alasio.worker_claim.outcome":"stringValue","k8s.pod.name":"stringValue"}
+  },
+  "db.client.connection.count": {
+   "is": "sum",
+   "unit": "{connection}",
+   "description": "The number of connections that are currently in state described by the state attribute.",
+   "attributes": {"db.client.connection.pool.name":"stringValue","db.client.connection.state":"stringValue"}
+  },
+  "db.client.connection.max": {"is":"sum","unit":"{connection}","description":"The maximum number of open connections allowed.","attributes":{"db.client.connection.pool.name":"stringValue"}},
+  "db.client.connection.pending_requests": {
+   "is": "sum",
+   "unit": "{connection}",
+   "description": "The number of current pending requests for an open connection.",
+   "attributes": {"db.client.connection.pool.name":"stringValue"}
+  },
+  "db.client.operation.duration": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Duration of database client operations.",
+   "bounds": [0.001,0.005,0.01,0.05,0.1,0.5,1,5,10],
+   "attributes": {"db.namespace":"stringValue","db.operation.name":"stringValue","db.system.name":"stringValue","server.address":"stringValue","server.port":"intValue"}
+  },
+  "http.client.request.duration": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Duration of HTTP client requests.",
+   "bounds": [0.005,0.01,0.025,0.05,0.075,0.1,0.25,0.5,0.75,1,2.5,5,7.5,10],
+   "attributes": {
+    "error.type": "stringValue",
+    "http.request.method": "stringValue",
+    "http.response.status_code": "intValue",
+    "network.protocol.version": "stringValue",
+    "server.address": "stringValue",
+    "server.port": "intValue"
+   }
+  },
+  "nodejs.eventloop.delay.max": {"is":"gauge","unit":"s","description":"Event loop maximum delay.","attributes":{}},
+  "nodejs.eventloop.delay.mean": {"is":"gauge","unit":"s","description":"Event loop mean delay.","attributes":{}},
+  "nodejs.eventloop.delay.min": {"is":"gauge","unit":"s","description":"Event loop minimum delay.","attributes":{}},
+  "nodejs.eventloop.delay.p50": {"is":"gauge","unit":"s","description":"Event loop 50 percentile delay.","attributes":{}},
+  "nodejs.eventloop.delay.p90": {"is":"gauge","unit":"s","description":"Event loop 90 percentile delay.","attributes":{}},
+  "nodejs.eventloop.delay.p99": {"is":"gauge","unit":"s","description":"Event loop 99 percentile delay.","attributes":{}},
+  "nodejs.eventloop.delay.stddev": {"is":"gauge","unit":"s","description":"Event loop standard deviation delay.","attributes":{}},
+  "nodejs.eventloop.time": {
+   "is": "counter",
+   "unit": "s",
+   "description": "Cumulative duration of time the event loop has been in each state.",
+   "attributes": {"nodejs.eventloop.state":"stringValue"}
+  },
+  "nodejs.eventloop.utilization": {"is":"gauge","unit":"1","description":"Event loop utilization","attributes":{}},
+  "rpc.client.call.duration": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Duration of the calls alasio makes to the Telegram Bot API and the Codex app-server",
+   "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
+   "attributes": {"rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}
+  },
+  "v8js.gc.duration": {
+   "is": "histogram",
+   "unit": "s",
+   "description": "Garbage collection duration by kind, one of major, minor, incremental or weakcb.",
+   "bounds": [0.005,0.01,0.025,0.05,0.075,0.1,0.25,0.5,0.75,1,2.5,5,7.5,10],
+   "attributes": {"v8js.gc.type":"stringValue"}
+  },
+  "v8js.memory.heap.space.available_size": {"is":"gauge","unit":"By","description":"Heap space available size.","attributes":{"v8js.heap.space.name":"stringValue"}},
+  "v8js.memory.heap.space.physical_size": {"is":"gauge","unit":"By","description":"Committed size of a heap space.","attributes":{"v8js.heap.space.name":"stringValue"}},
+  "v8js.memory.heap.space.size": {"is":"sum","unit":"By","description":"Total heap memory size pre-allocated for a heap space.","attributes":{"v8js.heap.space.name":"stringValue"}},
+  "v8js.memory.heap.used": {"is":"gauge","unit":"By","description":"Heap Memory size allocated.","attributes":{"v8js.heap.space.name":"stringValue"}},
+  "v8js.resource.active": {
+   "is": "gauge",
+   "unit": "{resource}",
+   "description": "Count of the active resources that are currently keeping the event loop alive.",
+   "attributes": {"v8js.resource.type":"stringValue"}
+  }
+ },
+ "logs": {"INFO":{},"WARN":{}}
+}

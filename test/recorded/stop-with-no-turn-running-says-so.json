@@ -1,0 +1,316 @@
+{
+ "telegram": {
+  "replies": [],
+  "messages": [
+   [["sendMessage",{"chat_id":1001,"text":"No active query to stop.","disable_web_page_preview":true,"parse_mode":"HTML"},200]],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Service\n\nActive: Codex\nStatus: idle\n\nMounted sessions\n* Codex: no mounted session\n  Claude: no mounted session\n\nSessions belong to one service. Switching parks the current session and resumes the other service's own session.\n\nMounted Codex. Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {"inline_keyboard":[[{"text":"Use Claude","callback_data":"<id 1>"}],[{"text":"Close","callback_data":"<id 2>"}]]}
+     },
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: <root>/workspaces/alpha\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nMounted alpha (<root>/workspaces/alpha). Send a message to start.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"* · alpha","callback_data":"<id 3>"}],
+        [{"text":"Restart folder instance","callback_data":"<id 4>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 5>"}],
+        [{"text":"New folder…","callback_data":"<id 6>"},{"text":"Refresh","callback_data":"<id 7>"},{"text":"Close","callback_data":"<id 8>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ],
+   [
+    [
+     "sendMessage",
+     {
+      "chat_id": 1001,
+      "text": "Workspace\n\nFolder: none\nStatus: idle\nRoot: <root>/workspaces\n\nSessions belong to one service and one folder. Switching folders parks the current sessions and restores the ones from the chosen folder.\n\nType /workspace <name> to mount a folder under the root, or /workspace new <name> to create a git-initialized one.\n\nNo folder is mounted. Choose a folder to work in, or create one; your message was not queued.",
+      "disable_web_page_preview": true,
+      "reply_markup": {
+       "inline_keyboard": [
+        [{"text":"· alpha","callback_data":"<id 9>"}],
+        [{"text":"New empty workspace…","callback_data":"<id 10>"}],
+        [{"text":"New folder…","callback_data":"<id 11>"},{"text":"Refresh","callback_data":"<id 12>"},{"text":"Close","callback_data":"<id 13>"}]
+       ]
+      }
+     },
+     200
+    ]
+   ]
+  ],
+  "others": {"getMe":[["getMe",{},200]]}
+ },
+ "codex": {"started":[],"written":[]},
+ "claude": [],
+ "told": [],
+ "rows": {
+  "bot_state": [{"key":"pruned","value":"pruned","updated_at":"<time>"}],
+  "callback_actions": [
+   {
+    "id": "<id 2>",
+    "kind": "service:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 1>",
+    "kind": "service:use",
+    "payload": {"harness":"claude"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 13>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 8>",
+    "kind": "workspace:close",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 4>",
+    "kind": "workspace:folder_restart",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 11>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 6>",
+    "kind": "workspace:new",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 12>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 7>",
+    "kind": "workspace:refresh",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 10>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 5>",
+    "kind": "workspace:sessionfs",
+    "payload": {},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 9>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   },
+   {
+    "id": "<id 3>",
+    "kind": "workspace:use",
+    "payload": {"path":"<root>/workspaces/alpha"},
+    "created_at": "<time>",
+    "conversation_id": "telegram:1001",
+    "expected_harness": "codex",
+    "expected_session_id": null
+   }
+  ],
+  "conversations": [
+   {
+    "id": "telegram:1001",
+    "chat_id": "1001",
+    "user_id": "1001",
+    "username": "operator",
+    "last_name": null,
+    "transport": "telegram",
+    "created_at": "<time>",
+    "first_name": "Operator",
+    "updated_at": "<time>",
+    "codex_model": null,
+    "claude_model": null,
+    "codex_effort": null,
+    "claude_effort": null,
+    "active_harness": "codex",
+    "codex_session_id": null,
+    "claude_session_id": null,
+    "working_directory": "<root>/workspaces/alpha"
+   }
+  ],
+  "messages": [
+   {
+    "id": "<id 14>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/service codex",
+     "entities": [{"type":"bot_command","length":8,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/service codex",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 15>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/stop",
+     "entities": [{"type":"bot_command","length":5,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/stop",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   },
+   {
+    "id": "<id 16>",
+    "raw": {
+     "chat": {"id":1001,"type":"private","first_name":"Operator"},
+     "date": "<time>",
+     "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+     "text": "/workspace alpha",
+     "entities": [{"type":"bot_command","length":10,"offset":0}],
+     "message_id": "<message>"
+    },
+    "kind": "text",
+    "text": "/workspace alpha",
+    "turn_id": null,
+    "direction": "in",
+    "created_at": "<time>",
+    "session_id": "<if known>",
+    "media_group_id": null,
+    "conversation_id": "telegram:1001",
+    "transport_message_id": "<message>"
+   }
+  ],
+  "telegram_updates": [
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/service codex",
+      "entities": [{"type":"bot_command","length":8,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 1
+    },
+    "update_id": 1,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/stop",
+      "entities": [{"type":"bot_command","length":5,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 3
+    },
+    "update_id": 3,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   },
+   {
+    "payload": {
+     "message": {
+      "chat": {"id":1001,"type":"private","first_name":"Operator"},
+      "date": "<time>",
+      "from": {"id":1001,"is_bot":false,"username":"operator","first_name":"Operator"},
+      "text": "/workspace alpha",
+      "entities": [{"type":"bot_command","length":10,"offset":0}],
+      "message_id": "<message>"
+     },
+     "update_id": 2
+    },
+    "update_id": 2,
+    "received_at": "<time>",
+    "processed_at": "<time>"
+   }
+  ]
+ }
+}

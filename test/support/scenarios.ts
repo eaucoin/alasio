@@ -9,12 +9,19 @@ import type { v2 } from "../../.types/codex/index.js";
 import type { CodexRequest, FakeCodexAppServer } from "./codex.ts";
 import { agentMessage, codexThread, codexTurn, itemCompleted, threadStartResponse, turnCompleted, turnStarted } from "./codex-protocol.ts";
 import { type AlasioOptions, type RunningAlasio, startAlasio } from "./alasio.ts";
+import { held } from "./recorded.ts";
 import type { Shown } from "./telegram.ts";
 
-/** alasio for one test, taken down after it whatever happens. */
+/** alasio for one test, held to what it did when the test was recorded (./recorded.ts), and taken down after it whatever happens. */
 export async function alasioFor(t: TestContext, options: AlasioOptions = {}): Promise<RunningAlasio> {
   const alasio = await startAlasio(options);
-  t.after(() => alasio.close());
+  t.after(async () => {
+    try {
+      await held(t, alasio);
+    } finally {
+      await alasio.close();
+    }
+  });
   return alasio;
 }
 

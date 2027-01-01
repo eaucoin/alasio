@@ -81,6 +81,8 @@ export class FakeCodexAppServer {
   readonly processes: CodexProcess[] = [];
   /** What alasio notified the app-server of, in order. */
   readonly notifications: ClientNotification[] = [];
+  /** Everything alasio wrote to its app-servers, in order. */
+  readonly written: Written[] = [];
   private readonly server: Server;
   private readonly sockets: Socket[] = [];
   private readonly received: Received[] = [];
@@ -132,6 +134,7 @@ export class FakeCodexAppServer {
   }
 
   private receive(process: number, message: Written): void {
+    this.written.push(message);
     if (!isRequest(message)) {
       if ("method" in message) this.notifications.push(message);
       return;
