@@ -1,0 +1,2850 @@
+{
+ "images.alasio.repository": {
+  "-1": "install.images.alasio.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.alasio.repository must not be empty",
+  "null": "install.images.alasio.repository Expected string",
+  "[]": "install.images.alasio.repository Expected string",
+  "{unknown: 1}": "install.images.alasio.repository Expected string"
+ },
+ "images.alasio.tag": {
+  "-1": "install.images.alasio.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.alasio.tag Expected string",
+  "[]": "install.images.alasio.tag Expected string",
+  "{unknown: 1}": "install.images.alasio.tag Expected string"
+ },
+ "images.alasio.digest": {
+  "-1": "install.images.alasio.digest Expected string",
+  "\"?\"": "install.images.alasio.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.alasio.digest Expected string",
+  "[]": "install.images.alasio.digest Expected string",
+  "{unknown: 1}": "install.images.alasio.digest Expected string"
+ },
+ "images.agent.repository": {
+  "-1": "install.images.agent.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.agent.repository must not be empty",
+  "null": "install.images.agent.repository Expected string",
+  "[]": "install.images.agent.repository Expected string",
+  "{unknown: 1}": "install.images.agent.repository Expected string"
+ },
+ "images.agent.tag": {
+  "-1": "install.images.agent.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.agent.tag Expected string",
+  "[]": "install.images.agent.tag Expected string",
+  "{unknown: 1}": "install.images.agent.tag Expected string"
+ },
+ "images.agent.digest": {
+  "-1": "install.images.agent.digest Expected string",
+  "\"?\"": "install.images.agent.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.agent.digest Expected string",
+  "[]": "install.images.agent.digest Expected string",
+  "{unknown: 1}": "install.images.agent.digest Expected string"
+ },
+ "images.lake.repository": {
+  "-1": "install.images.lake.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.lake.repository must not be empty",
+  "null": "install.images.lake.repository Expected string",
+  "[]": "install.images.lake.repository Expected string",
+  "{unknown: 1}": "install.images.lake.repository Expected string"
+ },
+ "images.lake.tag": {
+  "-1": "install.images.lake.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.lake.tag Expected string",
+  "[]": "install.images.lake.tag Expected string",
+  "{unknown: 1}": "install.images.lake.tag Expected string"
+ },
+ "images.lake.digest": {
+  "-1": "install.images.lake.digest Expected string",
+  "\"?\"": "install.images.lake.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.lake.digest Expected string",
+  "[]": "install.images.lake.digest Expected string",
+  "{unknown: 1}": "install.images.lake.digest Expected string"
+ },
+ "images.grafana.repository": {
+  "-1": "install.images.grafana.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.grafana.repository must not be empty",
+  "null": "install.images.grafana.repository Expected string",
+  "[]": "install.images.grafana.repository Expected string",
+  "{unknown: 1}": "install.images.grafana.repository Expected string"
+ },
+ "images.grafana.tag": {
+  "-1": "install.images.grafana.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.grafana.tag Expected string",
+  "[]": "install.images.grafana.tag Expected string",
+  "{unknown: 1}": "install.images.grafana.tag Expected string"
+ },
+ "images.grafana.digest": {
+  "-1": "install.images.grafana.digest Expected string",
+  "\"?\"": "install.images.grafana.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.grafana.digest Expected string",
+  "[]": "install.images.grafana.digest Expected string",
+  "{unknown: 1}": "install.images.grafana.digest Expected string"
+ },
+ "images.log.repository": {
+  "-1": "install.images.log.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.log.repository must not be empty",
+  "null": "install.images.log.repository Expected string",
+  "[]": "install.images.log.repository Expected string",
+  "{unknown: 1}": "install.images.log.repository Expected string"
+ },
+ "images.log.tag": {
+  "-1": "install.images.log.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.log.tag Expected string",
+  "[]": "install.images.log.tag Expected string",
+  "{unknown: 1}": "install.images.log.tag Expected string"
+ },
+ "images.log.digest": {
+  "-1": "install.images.log.digest Expected string",
+  "\"?\"": "install.images.log.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.log.digest Expected string",
+  "[]": "install.images.log.digest Expected string",
+  "{unknown: 1}": "install.images.log.digest Expected string"
+ },
+ "images.collector.repository": {
+  "-1": "install.images.collector.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.collector.repository must not be empty",
+  "null": "install.images.collector.repository Expected string",
+  "[]": "install.images.collector.repository Expected string",
+  "{unknown: 1}": "install.images.collector.repository Expected string"
+ },
+ "images.collector.tag": {
+  "-1": "install.images.collector.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.collector.tag Expected string",
+  "[]": "install.images.collector.tag Expected string",
+  "{unknown: 1}": "install.images.collector.tag Expected string"
+ },
+ "images.collector.digest": {
+  "-1": "install.images.collector.digest Expected string",
+  "\"?\"": "install.images.collector.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.collector.digest Expected string",
+  "[]": "install.images.collector.digest Expected string",
+  "{unknown: 1}": "install.images.collector.digest Expected string"
+ },
+ "images.webhook.repository": {
+  "-1": "install.images.webhook.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.images.webhook.repository must not be empty",
+  "null": "install.images.webhook.repository Expected string",
+  "[]": "install.images.webhook.repository Expected string",
+  "{unknown: 1}": "install.images.webhook.repository Expected string"
+ },
+ "images.webhook.tag": {
+  "-1": "install.images.webhook.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.images.webhook.tag Expected string",
+  "[]": "install.images.webhook.tag Expected string",
+  "{unknown: 1}": "install.images.webhook.tag Expected string"
+ },
+ "images.webhook.digest": {
+  "-1": "install.images.webhook.digest Expected string",
+  "\"?\"": "install.images.webhook.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.images.webhook.digest Expected string",
+  "[]": "install.images.webhook.digest Expected string",
+  "{unknown: 1}": "install.images.webhook.digest Expected string"
+ },
+ "images.pullPolicy": {
+  "-1": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\"",
+  "\"?\"": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\"",
+  "\"\"": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\"",
+  "null": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\"",
+  "[]": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\"",
+  "{unknown: 1}": "install.images.pullPolicy Expected \"Always\" | \"IfNotPresent\" | \"Never\""
+ },
+ "imagePullSecrets": {
+  "-1": "install.imagePullSecrets Expected array",
+  "\"?\"": "install.imagePullSecrets Expected array",
+  "\"\"": "install.imagePullSecrets Expected array",
+  "null": "install.imagePullSecrets Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.imagePullSecrets Expected array"
+ },
+ "alasio.telegram.existingSecret": {
+  "-1": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes",
+  "\"?\"": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes",
+  "\"\"": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes",
+  "null": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes",
+  "[]": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes",
+  "{unknown: 1}": "install.alasio.telegram is alasio's own to say: its Secret is the one alasio init writes"
+ },
+ "alasio.defaultHarness": {
+  "-1": "install.alasio.defaultHarness Expected \"\" | \"claude\" | \"codex\"",
+  "\"?\"": "install.alasio.defaultHarness Expected \"\" | \"claude\" | \"codex\"",
+  "\"\"": "taken",
+  "null": "install.alasio.defaultHarness Expected \"\" | \"claude\" | \"codex\"",
+  "[]": "install.alasio.defaultHarness Expected \"\" | \"claude\" | \"codex\"",
+  "{unknown: 1}": "install.alasio.defaultHarness Expected \"\" | \"claude\" | \"codex\""
+ },
+ "alasio.claude.existingSecret": {
+  "-1": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "\"?\"": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "\"\"": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "null": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "[]": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "{unknown: 1}": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes"
+ },
+ "alasio.claude.key": {
+  "-1": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "\"?\"": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "\"\"": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "null": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "[]": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes",
+  "{unknown: 1}": "install.alasio.claude is alasio's own to say: its Secret is the one alasio init writes"
+ },
+ "alasio.env": {
+  "-1": "install.alasio.env Expected object",
+  "\"?\"": "install.alasio.env Expected object",
+  "\"\"": "install.alasio.env Expected object",
+  "null": "install.alasio.env Expected object",
+  "[]": "install.alasio.env Expected object",
+  "{unknown: 1}": "install.alasio.env.unknown Expected string"
+ },
+ "alasio.envFrom": {
+  "-1": "install.alasio.envFrom Expected array",
+  "\"?\"": "install.alasio.envFrom Expected array",
+  "\"\"": "install.alasio.envFrom Expected array",
+  "null": "install.alasio.envFrom Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.alasio.envFrom Expected array"
+ },
+ "alasio.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.resources.requests.cpu Expected string | number",
+  "[]": "install.alasio.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.alasio.resources.requests.cpu Expected string | number"
+ },
+ "alasio.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.resources.requests.memory Expected string | number",
+  "[]": "install.alasio.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.alasio.resources.requests.memory Expected string | number"
+ },
+ "alasio.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.resources.limits.memory Expected string | number",
+  "[]": "install.alasio.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.alasio.resources.limits.memory Expected string | number"
+ },
+ "alasio.runAsUser": {
+  "-1": "install.alasio.runAsUser must be a user or group id",
+  "\"?\"": "install.alasio.runAsUser Expected number",
+  "\"\"": "install.alasio.runAsUser Expected number",
+  "null": "install.alasio.runAsUser Expected number",
+  "[]": "install.alasio.runAsUser Expected number",
+  "{unknown: 1}": "install.alasio.runAsUser Expected number"
+ },
+ "alasio.runAsGroup": {
+  "-1": "install.alasio.runAsGroup must be a user or group id",
+  "\"?\"": "install.alasio.runAsGroup Expected number",
+  "\"\"": "install.alasio.runAsGroup Expected number",
+  "null": "install.alasio.runAsGroup Expected number",
+  "[]": "install.alasio.runAsGroup Expected number",
+  "{unknown: 1}": "install.alasio.runAsGroup Expected number"
+ },
+ "alasio.supplementalGroups": {
+  "-1": "install.alasio.supplementalGroups Expected array",
+  "\"?\"": "install.alasio.supplementalGroups Expected array",
+  "\"\"": "install.alasio.supplementalGroups Expected array",
+  "null": "install.alasio.supplementalGroups Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.alasio.supplementalGroups Expected array"
+ },
+ "alasio.nodeSelector": {
+  "-1": "install.alasio.nodeSelector Expected object",
+  "\"?\"": "install.alasio.nodeSelector Expected object",
+  "\"\"": "install.alasio.nodeSelector Expected object",
+  "null": "install.alasio.nodeSelector Expected object",
+  "[]": "install.alasio.nodeSelector Expected object",
+  "{unknown: 1}": "install.alasio.nodeSelector.unknown Expected string"
+ },
+ "alasio.tolerations": {
+  "-1": "install.alasio.tolerations Expected array",
+  "\"?\"": "install.alasio.tolerations Expected array",
+  "\"\"": "install.alasio.tolerations Expected array",
+  "null": "install.alasio.tolerations Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.alasio.tolerations Expected array"
+ },
+ "alasio.affinity": {
+  "-1": "install.alasio.affinity must be an object",
+  "\"?\"": "install.alasio.affinity must be an object",
+  "\"\"": "install.alasio.affinity must be an object",
+  "null": "install.alasio.affinity must be an object",
+  "[]": "install.alasio.affinity must be an object",
+  "{unknown: 1}": "taken"
+ },
+ "alasio.scaling.min": {
+  "-1": "install.alasio.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.alasio.scaling.min Expected number",
+  "\"\"": "install.alasio.scaling.min Expected number",
+  "null": "install.alasio.scaling.min Expected number",
+  "[]": "install.alasio.scaling.min Expected number",
+  "{unknown: 1}": "install.alasio.scaling.min Expected number"
+ },
+ "alasio.scaling.max": {
+  "-1": "install.alasio.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.alasio.scaling.max Expected number",
+  "\"\"": "install.alasio.scaling.max Expected number",
+  "null": "install.alasio.scaling.max Expected number",
+  "[]": "install.alasio.scaling.max Expected number",
+  "{unknown: 1}": "install.alasio.scaling.max Expected number"
+ },
+ "alasio.pollingSeconds": {
+  "-1": "install.alasio.pollingSeconds must be at least 1",
+  "\"?\"": "install.alasio.pollingSeconds Expected number",
+  "\"\"": "install.alasio.pollingSeconds Expected number",
+  "null": "install.alasio.pollingSeconds Expected number",
+  "[]": "install.alasio.pollingSeconds Expected number",
+  "{unknown: 1}": "install.alasio.pollingSeconds Expected number"
+ },
+ "alasio.cooldownSeconds": {
+  "-1": "install.alasio.cooldownSeconds must be 0 or more",
+  "\"?\"": "install.alasio.cooldownSeconds Expected number",
+  "\"\"": "install.alasio.cooldownSeconds Expected number",
+  "null": "install.alasio.cooldownSeconds Expected number",
+  "[]": "install.alasio.cooldownSeconds Expected number",
+  "{unknown: 1}": "install.alasio.cooldownSeconds Expected number"
+ },
+ "alasio.codexLogin.scaling.min": {
+  "-1": "install.alasio.codexLogin.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.alasio.codexLogin.scaling.min Expected number",
+  "\"\"": "install.alasio.codexLogin.scaling.min Expected number",
+  "null": "install.alasio.codexLogin.scaling.min Expected number",
+  "[]": "install.alasio.codexLogin.scaling.min Expected number",
+  "{unknown: 1}": "install.alasio.codexLogin.scaling.min Expected number"
+ },
+ "alasio.codexLogin.scaling.max": {
+  "-1": "install.alasio.codexLogin.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.alasio.codexLogin.scaling.max Expected number",
+  "\"\"": "install.alasio.codexLogin.scaling.max Expected number",
+  "null": "install.alasio.codexLogin.scaling.max Expected number",
+  "[]": "install.alasio.codexLogin.scaling.max Expected number",
+  "{unknown: 1}": "install.alasio.codexLogin.scaling.max Expected number"
+ },
+ "alasio.codexLogin.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.codexLogin.resources.requests.cpu Expected string | number",
+  "[]": "install.alasio.codexLogin.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.alasio.codexLogin.resources.requests.cpu Expected string | number"
+ },
+ "alasio.codexLogin.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.codexLogin.resources.requests.memory Expected string | number",
+  "[]": "install.alasio.codexLogin.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.alasio.codexLogin.resources.requests.memory Expected string | number"
+ },
+ "alasio.codexLogin.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.alasio.codexLogin.resources.limits.memory Expected string | number",
+  "[]": "install.alasio.codexLogin.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.alasio.codexLogin.resources.limits.memory Expected string | number"
+ },
+ "telemetry.otlpEndpoint": {
+  "-1": "install.telemetry.otlpEndpoint Expected string",
+  "\"?\"": "install.telemetry.otlpEndpoint must be an http(s) URL, or empty",
+  "\"\"": "taken",
+  "null": "install.telemetry.otlpEndpoint Expected string",
+  "[]": "install.telemetry.otlpEndpoint Expected string",
+  "{unknown: 1}": "install.telemetry.otlpEndpoint Expected string"
+ },
+ "telemetry.otlpProtocol": {
+  "-1": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\"",
+  "\"?\"": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\"",
+  "\"\"": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\"",
+  "null": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\"",
+  "[]": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\"",
+  "{unknown: 1}": "install.telemetry.otlpProtocol Expected \"http/protobuf\" | \"http/json\" | \"grpc\""
+ },
+ "telemetry.headersSecret": {
+  "-1": "install.telemetry.headersSecret Expected string",
+  "\"?\"": "install.telemetry.headersSecret must be a Secret's name, or empty",
+  "\"\"": "taken",
+  "null": "install.telemetry.headersSecret Expected string",
+  "[]": "install.telemetry.headersSecret Expected string",
+  "{unknown: 1}": "install.telemetry.headersSecret Expected string"
+ },
+ "telemetry.headersKey": {
+  "-1": "install.telemetry.headersKey Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.telemetry.headersKey must not be empty",
+  "null": "install.telemetry.headersKey Expected string",
+  "[]": "install.telemetry.headersKey Expected string",
+  "{unknown: 1}": "install.telemetry.headersKey Expected string"
+ },
+ "telemetry.resourceAttributes": {
+  "-1": "install.telemetry.resourceAttributes Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.resourceAttributes Expected string",
+  "[]": "install.telemetry.resourceAttributes Expected string",
+  "{unknown: 1}": "install.telemetry.resourceAttributes Expected string"
+ },
+ "telemetry.receiverPort": {
+  "-1": "install.telemetry.receiverPort must be a port from 1024 to 65535",
+  "\"?\"": "install.telemetry.receiverPort Expected number",
+  "\"\"": "install.telemetry.receiverPort Expected number",
+  "null": "install.telemetry.receiverPort Expected number",
+  "[]": "install.telemetry.receiverPort Expected number",
+  "{unknown: 1}": "install.telemetry.receiverPort Expected number"
+ },
+ "telemetry.retentionDays": {
+  "-1": "install.telemetry.retentionDays must be at least 1",
+  "\"?\"": "install.telemetry.retentionDays Expected number",
+  "\"\"": "install.telemetry.retentionDays Expected number",
+  "null": "install.telemetry.retentionDays Expected number",
+  "[]": "install.telemetry.retentionDays Expected number",
+  "{unknown: 1}": "install.telemetry.retentionDays Expected number"
+ },
+ "telemetry.collector.gateway.scaling.min": {
+  "-1": "install.telemetry.collector.gateway.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.telemetry.collector.gateway.scaling.min Expected number",
+  "\"\"": "install.telemetry.collector.gateway.scaling.min Expected number",
+  "null": "install.telemetry.collector.gateway.scaling.min Expected number",
+  "[]": "install.telemetry.collector.gateway.scaling.min Expected number",
+  "{unknown: 1}": "install.telemetry.collector.gateway.scaling.min Expected number"
+ },
+ "telemetry.collector.gateway.scaling.max": {
+  "-1": "install.telemetry.collector.gateway.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.telemetry.collector.gateway.scaling.max Expected number",
+  "\"\"": "install.telemetry.collector.gateway.scaling.max Expected number",
+  "null": "install.telemetry.collector.gateway.scaling.max Expected number",
+  "[]": "install.telemetry.collector.gateway.scaling.max Expected number",
+  "{unknown: 1}": "install.telemetry.collector.gateway.scaling.max Expected number"
+ },
+ "telemetry.collector.gateway.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.gateway.resources.requests.cpu Expected string | number",
+  "[]": "install.telemetry.collector.gateway.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.gateway.resources.requests.cpu Expected string | number"
+ },
+ "telemetry.collector.gateway.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.gateway.resources.requests.memory Expected string | number",
+  "[]": "install.telemetry.collector.gateway.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.gateway.resources.requests.memory Expected string | number"
+ },
+ "telemetry.collector.gateway.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.gateway.resources.limits.memory Expected string | number",
+  "[]": "install.telemetry.collector.gateway.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.gateway.resources.limits.memory Expected string | number"
+ },
+ "telemetry.collector.scraper.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.scraper.resources.requests.cpu Expected string | number",
+  "[]": "install.telemetry.collector.scraper.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.scraper.resources.requests.cpu Expected string | number"
+ },
+ "telemetry.collector.scraper.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.scraper.resources.requests.memory Expected string | number",
+  "[]": "install.telemetry.collector.scraper.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.scraper.resources.requests.memory Expected string | number"
+ },
+ "telemetry.collector.scraper.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.telemetry.collector.scraper.resources.limits.memory Expected string | number",
+  "[]": "install.telemetry.collector.scraper.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.telemetry.collector.scraper.resources.limits.memory Expected string | number"
+ },
+ "sessions.namespace": {
+  "-1": "install.sessions.namespace Expected string",
+  "\"?\"": "install.sessions.namespace must be a namespace name",
+  "\"\"": "install.sessions.namespace must be a namespace name",
+  "null": "install.sessions.namespace Expected string",
+  "[]": "install.sessions.namespace Expected string",
+  "{unknown: 1}": "install.sessions.namespace Expected string"
+ },
+ "sessions.createNamespace": {
+  "-1": "install.sessions.createNamespace Expected boolean",
+  "\"?\"": "install.sessions.createNamespace Expected boolean",
+  "\"\"": "install.sessions.createNamespace Expected boolean",
+  "null": "install.sessions.createNamespace Expected boolean",
+  "[]": "install.sessions.createNamespace Expected boolean",
+  "{unknown: 1}": "install.sessions.createNamespace Expected boolean"
+ },
+ "sessions.runtimeClassName": {
+  "-1": "install.sessions.runtimeClassName Expected string",
+  "\"?\"": "install.sessions.runtimeClassName must name a RuntimeClass, gVisor's",
+  "\"\"": "install.sessions.runtimeClassName must name a RuntimeClass, gVisor's",
+  "null": "install.sessions.runtimeClassName Expected string",
+  "[]": "install.sessions.runtimeClassName Expected string",
+  "{unknown: 1}": "install.sessions.runtimeClassName Expected string"
+ },
+ "sessions.storage.size": {
+  "-1": "install.sessions.storage.size Expected string",
+  "\"?\"": "install.sessions.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.sessions.storage.size must be a storage size, such as 20Gi",
+  "null": "install.sessions.storage.size Expected string",
+  "[]": "install.sessions.storage.size Expected string",
+  "{unknown: 1}": "install.sessions.storage.size Expected string"
+ },
+ "sessions.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.resources.requests.cpu Expected string | number",
+  "[]": "install.sessions.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.sessions.resources.requests.cpu Expected string | number"
+ },
+ "sessions.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.resources.requests.memory Expected string | number",
+  "[]": "install.sessions.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.resources.requests.memory Expected string | number"
+ },
+ "sessions.resources.limits.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.resources.limits.cpu Expected string | number",
+  "[]": "install.sessions.resources.limits.cpu Expected string | number",
+  "{unknown: 1}": "install.sessions.resources.limits.cpu Expected string | number"
+ },
+ "sessions.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.resources.limits.memory Expected string | number",
+  "[]": "install.sessions.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.resources.limits.memory Expected string | number"
+ },
+ "sessions.fullModeNameservers": {
+  "-1": "install.sessions.fullModeNameservers Expected array",
+  "\"?\"": "install.sessions.fullModeNameservers Expected array",
+  "\"\"": "install.sessions.fullModeNameservers Expected array",
+  "null": "install.sessions.fullModeNameservers Expected array",
+  "[]": "install.sessions.fullModeNameservers must list from one to three resolvers",
+  "{unknown: 1}": "install.sessions.fullModeNameservers Expected array"
+ },
+ "sessions.blockedCidrs": {
+  "-1": "install.sessions.blockedCidrs Expected array",
+  "\"?\"": "install.sessions.blockedCidrs Expected array",
+  "\"\"": "install.sessions.blockedCidrs Expected array",
+  "null": "install.sessions.blockedCidrs Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.sessions.blockedCidrs Expected array"
+ },
+ "sessions.nodeSelector": {
+  "-1": "install.sessions.nodeSelector Expected object",
+  "\"?\"": "install.sessions.nodeSelector Expected object",
+  "\"\"": "install.sessions.nodeSelector Expected object",
+  "null": "install.sessions.nodeSelector Expected object",
+  "[]": "install.sessions.nodeSelector Expected object",
+  "{unknown: 1}": "install.sessions.nodeSelector.unknown Expected string"
+ },
+ "sessions.tolerations": {
+  "-1": "install.sessions.tolerations Expected array",
+  "\"?\"": "install.sessions.tolerations Expected array",
+  "\"\"": "install.sessions.tolerations Expected array",
+  "null": "install.sessions.tolerations Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.sessions.tolerations Expected array"
+ },
+ "sessions.snapshots.releaseAfter": {
+  "-1": "install.sessions.snapshots.releaseAfter Expected string",
+  "\"?\"": "install.sessions.snapshots.releaseAfter must be a duration such as 5m",
+  "\"\"": "install.sessions.snapshots.releaseAfter must be a duration such as 5m",
+  "null": "install.sessions.snapshots.releaseAfter Expected string",
+  "[]": "install.sessions.snapshots.releaseAfter Expected string",
+  "{unknown: 1}": "install.sessions.snapshots.releaseAfter Expected string"
+ },
+ "sessions.snapshots.liveEvery": {
+  "-1": "install.sessions.snapshots.liveEvery Expected string",
+  "\"?\"": "install.sessions.snapshots.liveEvery must be a duration such as 10m",
+  "\"\"": "install.sessions.snapshots.liveEvery must be a duration such as 10m",
+  "null": "install.sessions.snapshots.liveEvery Expected string",
+  "[]": "install.sessions.snapshots.liveEvery Expected string",
+  "{unknown: 1}": "install.sessions.snapshots.liveEvery Expected string"
+ },
+ "sessions.snapshots.stopWait": {
+  "-1": "install.sessions.snapshots.stopWait Expected string",
+  "\"?\"": "install.sessions.snapshots.stopWait must be a duration of more than 15s and at most 90s, as its pod stops within what kubelet gives one it evicts, such as 60s",
+  "\"\"": "install.sessions.snapshots.stopWait must be a duration of more than 15s and at most 90s, as its pod stops within what kubelet gives one it evicts, such as 60s",
+  "null": "install.sessions.snapshots.stopWait Expected string",
+  "[]": "install.sessions.snapshots.stopWait Expected string",
+  "{unknown: 1}": "install.sessions.snapshots.stopWait Expected string"
+ },
+ "sessions.snapshots.loadingStallWait": {
+  "-1": "install.sessions.snapshots.loadingStallWait Expected string",
+  "\"?\"": "install.sessions.snapshots.loadingStallWait must be a duration of 30s to 9m, such as 90s",
+  "\"\"": "install.sessions.snapshots.loadingStallWait must be a duration of 30s to 9m, such as 90s",
+  "null": "install.sessions.snapshots.loadingStallWait Expected string",
+  "[]": "install.sessions.snapshots.loadingStallWait Expected string",
+  "{unknown: 1}": "install.sessions.snapshots.loadingStallWait Expected string"
+ },
+ "sessions.snapshots.nodeCache": {
+  "-1": "install.sessions.snapshots.nodeCache Expected string",
+  "\"?\"": "install.sessions.snapshots.nodeCache must be a storage size, such as 20Gi",
+  "\"\"": "install.sessions.snapshots.nodeCache must be a storage size, such as 20Gi",
+  "null": "install.sessions.snapshots.nodeCache Expected string",
+  "[]": "install.sessions.snapshots.nodeCache Expected string",
+  "{unknown: 1}": "install.sessions.snapshots.nodeCache Expected string"
+ },
+ "sessions.snapshots.onePassSaves": {
+  "-1": "install.sessions.snapshots.onePassSaves Expected boolean",
+  "\"?\"": "install.sessions.snapshots.onePassSaves Expected boolean",
+  "\"\"": "install.sessions.snapshots.onePassSaves Expected boolean",
+  "null": "install.sessions.snapshots.onePassSaves Expected boolean",
+  "[]": "install.sessions.snapshots.onePassSaves Expected boolean",
+  "{unknown: 1}": "install.sessions.snapshots.onePassSaves Expected boolean"
+ },
+ "sessions.snapshots.deltaAfterColdRestore": {
+  "-1": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean",
+  "\"?\"": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean",
+  "\"\"": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean",
+  "null": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean",
+  "[]": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean",
+  "{unknown: 1}": "install.sessions.snapshots.deltaAfterColdRestore Expected boolean"
+ },
+ "sessions.snapshots.restoreWritesCache": {
+  "-1": "install.sessions.snapshots.restoreWritesCache Expected boolean",
+  "\"?\"": "install.sessions.snapshots.restoreWritesCache Expected boolean",
+  "\"\"": "install.sessions.snapshots.restoreWritesCache Expected boolean",
+  "null": "install.sessions.snapshots.restoreWritesCache Expected boolean",
+  "[]": "install.sessions.snapshots.restoreWritesCache Expected boolean",
+  "{unknown: 1}": "install.sessions.snapshots.restoreWritesCache Expected boolean"
+ },
+ "sessions.snapshots.restoreReads": {
+  "-1": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\"",
+  "\"?\"": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\"",
+  "\"\"": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\"",
+  "null": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\"",
+  "[]": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\"",
+  "{unknown: 1}": "install.sessions.snapshots.restoreReads Expected \"proxy\" | \"presigned\""
+ },
+ "sessions.snapshots.nodeAgent.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.snapshots.nodeAgent.resources.requests.cpu Expected string | number",
+  "[]": "install.sessions.snapshots.nodeAgent.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.sessions.snapshots.nodeAgent.resources.requests.cpu Expected string | number"
+ },
+ "sessions.snapshots.nodeAgent.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.snapshots.nodeAgent.resources.requests.memory Expected string | number",
+  "[]": "install.sessions.snapshots.nodeAgent.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.snapshots.nodeAgent.resources.requests.memory Expected string | number"
+ },
+ "sessions.snapshots.nodeAgent.resources.limits.memory": {
+  "-1": "install.sessions.snapshots.nodeAgent.resources.limits.memory must be at least 224 MiB: the node agent's own memory, and what a restore holds written and not yet on the disk",
+  "\"?\"": "install.sessions.snapshots.nodeAgent.resources.limits.memory must be at least 224 MiB: the node agent's own memory, and what a restore holds written and not yet on the disk",
+  "\"\"": "install.sessions.snapshots.nodeAgent.resources.limits.memory must be at least 224 MiB: the node agent's own memory, and what a restore holds written and not yet on the disk",
+  "null": "install.sessions.snapshots.nodeAgent.resources.limits.memory Expected string | number",
+  "[]": "install.sessions.snapshots.nodeAgent.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.snapshots.nodeAgent.resources.limits.memory Expected string | number"
+ },
+ "sessions.languages.keep": {
+  "-1": "install.sessions.languages.keep Expected \"all\" | array",
+  "\"?\"": "install.sessions.languages.keep Expected \"all\" | array",
+  "\"\"": "install.sessions.languages.keep Expected \"all\" | array",
+  "null": "install.sessions.languages.keep Expected \"all\" | array",
+  "[]": "taken",
+  "{unknown: 1}": "install.sessions.languages.keep Expected \"all\" | array"
+ },
+ "sessions.languages.unusedFor": {
+  "-1": "install.sessions.languages.unusedFor Expected string",
+  "\"?\"": "install.sessions.languages.unusedFor must be a duration of a minute or more, such as 168h",
+  "\"\"": "install.sessions.languages.unusedFor must be a duration of a minute or more, such as 168h",
+  "null": "install.sessions.languages.unusedFor Expected string",
+  "[]": "install.sessions.languages.unusedFor Expected string",
+  "{unknown: 1}": "install.sessions.languages.unusedFor Expected string"
+ },
+ "sessions.pools.min": {
+  "-1": "install.sessions.pools.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.sessions.pools.min Expected number",
+  "\"\"": "install.sessions.pools.min Expected number",
+  "null": "install.sessions.pools.min Expected number",
+  "[]": "install.sessions.pools.min Expected number",
+  "{unknown: 1}": "install.sessions.pools.min Expected number"
+ },
+ "sessions.pools.max": {
+  "-1": "install.sessions.pools.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.sessions.pools.max Expected number",
+  "\"\"": "install.sessions.pools.max Expected number",
+  "null": "install.sessions.pools.max Expected number",
+  "[]": "install.sessions.pools.max Expected number",
+  "{unknown: 1}": "install.sessions.pools.max Expected number"
+ },
+ "sessions.gateway.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.gateway.resources.requests.cpu Expected string | number",
+  "[]": "install.sessions.gateway.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.sessions.gateway.resources.requests.cpu Expected string | number"
+ },
+ "sessions.gateway.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.gateway.resources.requests.memory Expected string | number",
+  "[]": "install.sessions.gateway.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.gateway.resources.requests.memory Expected string | number"
+ },
+ "sessions.gateway.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.gateway.resources.limits.memory Expected string | number",
+  "[]": "install.sessions.gateway.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.gateway.resources.limits.memory Expected string | number"
+ },
+ "sessions.promote": {
+  "-1": "install.sessions.promote Expected boolean",
+  "\"?\"": "install.sessions.promote Expected boolean",
+  "\"\"": "install.sessions.promote Expected boolean",
+  "null": "install.sessions.promote Expected boolean",
+  "[]": "install.sessions.promote Expected boolean",
+  "{unknown: 1}": "install.sessions.promote Expected boolean"
+ },
+ "sessions.freeze": {
+  "-1": "install.sessions.freeze Expected boolean",
+  "\"?\"": "install.sessions.freeze Expected boolean",
+  "\"\"": "install.sessions.freeze Expected boolean",
+  "null": "install.sessions.freeze Expected boolean",
+  "[]": "install.sessions.freeze Expected boolean",
+  "{unknown: 1}": "install.sessions.freeze Expected boolean"
+ },
+ "sessions.reclaim": {
+  "-1": "install.sessions.reclaim Expected boolean",
+  "\"?\"": "install.sessions.reclaim Expected boolean",
+  "\"\"": "install.sessions.reclaim Expected boolean",
+  "null": "install.sessions.reclaim Expected boolean",
+  "[]": "install.sessions.reclaim Expected boolean",
+  "{unknown: 1}": "install.sessions.reclaim Expected boolean"
+ },
+ "sessions.frozenHoldMax": {
+  "-1": "install.sessions.frozenHoldMax Expected string | null",
+  "\"?\"": "install.sessions.frozenHoldMax must be a duration such as 2h",
+  "\"\"": "install.sessions.frozenHoldMax must be a duration such as 2h",
+  "null": "taken",
+  "[]": "install.sessions.frozenHoldMax Expected string | null",
+  "{unknown: 1}": "install.sessions.frozenHoldMax Expected string | null"
+ },
+ "sessions.otherPodsReserve": {
+  "-1": "install.sessions.otherPodsReserve Expected string",
+  "\"?\"": "install.sessions.otherPodsReserve must be a storage size, such as 20Gi",
+  "\"\"": "install.sessions.otherPodsReserve must be a storage size, such as 20Gi",
+  "null": "install.sessions.otherPodsReserve Expected string",
+  "[]": "install.sessions.otherPodsReserve Expected string",
+  "{unknown: 1}": "install.sessions.otherPodsReserve Expected string"
+ },
+ "sessions.receiver.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.receiver.resources.requests.cpu Expected string | number",
+  "[]": "install.sessions.receiver.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.sessions.receiver.resources.requests.cpu Expected string | number"
+ },
+ "sessions.receiver.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.receiver.resources.requests.memory Expected string | number",
+  "[]": "install.sessions.receiver.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.receiver.resources.requests.memory Expected string | number"
+ },
+ "sessions.receiver.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.sessions.receiver.resources.limits.memory Expected string | number",
+  "[]": "install.sessions.receiver.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.sessions.receiver.resources.limits.memory Expected string | number"
+ },
+ "host.enabled": {
+  "-1": "install.host.enabled Expected boolean",
+  "\"?\"": "install.host.enabled Expected boolean",
+  "\"\"": "install.host.enabled Expected boolean",
+  "null": "install.host.enabled Expected boolean",
+  "[]": "install.host.enabled Expected boolean",
+  "{unknown: 1}": "install.host.enabled Expected boolean"
+ },
+ "host.namespace": {
+  "-1": "install.host.namespace Expected string",
+  "\"?\"": "install.host.namespace must be a namespace name",
+  "\"\"": "install.host.namespace must be a namespace name",
+  "null": "install.host.namespace Expected string",
+  "[]": "install.host.namespace Expected string",
+  "{unknown: 1}": "install.host.namespace Expected string"
+ },
+ "host.createNamespace": {
+  "-1": "install.host.createNamespace Expected boolean",
+  "\"?\"": "install.host.createNamespace Expected boolean",
+  "\"\"": "install.host.createNamespace Expected boolean",
+  "null": "install.host.createNamespace Expected boolean",
+  "[]": "install.host.createNamespace Expected boolean",
+  "{unknown: 1}": "install.host.createNamespace Expected boolean"
+ },
+ "host.baymaImage": {
+  "-1": "install.host.baymaImage Expected object | null",
+  "\"?\"": "install.host.baymaImage Expected object | null",
+  "\"\"": "install.host.baymaImage Expected object | null",
+  "null": "taken",
+  "[]": "install.host.baymaImage Expected object | null",
+  "{unknown: 1}": "install.host.baymaImage.unknown Expected no excess property"
+ },
+ "host.uid": {
+  "-1": "install.host.uid must be a user or group id",
+  "\"?\"": "install.host.uid Expected number",
+  "\"\"": "install.host.uid Expected number",
+  "null": "install.host.uid Expected number",
+  "[]": "install.host.uid Expected number",
+  "{unknown: 1}": "install.host.uid Expected number"
+ },
+ "host.gid": {
+  "-1": "install.host.gid must be a user or group id",
+  "\"?\"": "install.host.gid Expected number",
+  "\"\"": "install.host.gid Expected number",
+  "null": "install.host.gid Expected number",
+  "[]": "install.host.gid Expected number",
+  "{unknown: 1}": "install.host.gid Expected number"
+ },
+ "host.supplementalGroups": {
+  "-1": "install.host.supplementalGroups Expected array",
+  "\"?\"": "install.host.supplementalGroups Expected array",
+  "\"\"": "install.host.supplementalGroups Expected array",
+  "null": "install.host.supplementalGroups Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.host.supplementalGroups Expected array"
+ },
+ "host.home": {
+  "-1": "install.host.home Expected string",
+  "\"?\"": "install.host.home must be an absolute path",
+  "\"\"": "install.host.home must be an absolute path",
+  "null": "install.host.home Expected string",
+  "[]": "install.host.home Expected string",
+  "{unknown: 1}": "install.host.home Expected string"
+ },
+ "host.stateRoot": {
+  "-1": "install.host.stateRoot Expected string",
+  "\"?\"": "install.host.stateRoot must be an absolute path",
+  "\"\"": "install.host.stateRoot must be an absolute path",
+  "null": "install.host.stateRoot Expected string",
+  "[]": "install.host.stateRoot Expected string",
+  "{unknown: 1}": "install.host.stateRoot Expected string"
+ },
+ "host.releaseAfter": {
+  "-1": "install.host.releaseAfter Expected string",
+  "\"?\"": "install.host.releaseAfter must be a duration such as 1h",
+  "\"\"": "install.host.releaseAfter must be a duration such as 1h",
+  "null": "install.host.releaseAfter Expected string",
+  "[]": "install.host.releaseAfter Expected string",
+  "{unknown: 1}": "install.host.releaseAfter Expected string"
+ },
+ "host.mounts": {
+  "-1": "install.host.mounts Expected array",
+  "\"?\"": "install.host.mounts Expected array",
+  "\"\"": "install.host.mounts Expected array",
+  "null": "install.host.mounts Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.host.mounts Expected array"
+ },
+ "host.workspaceRoot": {
+  "-1": "install.host.workspaceRoot Expected string",
+  "\"?\"": "install.host.workspaceRoot must be an absolute path, or empty",
+  "\"\"": "taken",
+  "null": "install.host.workspaceRoot Expected string",
+  "[]": "install.host.workspaceRoot Expected string",
+  "{unknown: 1}": "install.host.workspaceRoot Expected string"
+ },
+ "host.alasioHome": {
+  "-1": "install.host.alasioHome Expected boolean",
+  "\"?\"": "install.host.alasioHome Expected boolean",
+  "\"\"": "install.host.alasioHome Expected boolean",
+  "null": "install.host.alasioHome Expected boolean",
+  "[]": "install.host.alasioHome Expected boolean",
+  "{unknown: 1}": "install.host.alasioHome Expected boolean"
+ },
+ "host.env": {
+  "-1": "install.host.env Expected object",
+  "\"?\"": "install.host.env Expected object",
+  "\"\"": "install.host.env Expected object",
+  "null": "install.host.env Expected object",
+  "[]": "install.host.env Expected object",
+  "{unknown: 1}": "install.host.env.unknown Expected string"
+ },
+ "host.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.host.resources.requests.cpu Expected string | number",
+  "[]": "install.host.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.host.resources.requests.cpu Expected string | number"
+ },
+ "host.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.host.resources.requests.memory Expected string | number",
+  "[]": "install.host.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.host.resources.requests.memory Expected string | number"
+ },
+ "host.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.host.resources.limits.memory Expected string | number",
+  "[]": "install.host.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.host.resources.limits.memory Expected string | number"
+ },
+ "harness.pools.scaling.min": {
+  "-1": "install.harness.pools.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.harness.pools.scaling.min Expected number",
+  "\"\"": "install.harness.pools.scaling.min Expected number",
+  "null": "install.harness.pools.scaling.min Expected number",
+  "[]": "install.harness.pools.scaling.min Expected number",
+  "{unknown: 1}": "install.harness.pools.scaling.min Expected number"
+ },
+ "harness.pools.scaling.max": {
+  "-1": "install.harness.pools.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.harness.pools.scaling.max Expected number",
+  "\"\"": "install.harness.pools.scaling.max Expected number",
+  "null": "install.harness.pools.scaling.max Expected number",
+  "[]": "install.harness.pools.scaling.max Expected number",
+  "{unknown: 1}": "install.harness.pools.scaling.max Expected number"
+ },
+ "harness.pools.releaseAfter": {
+  "-1": "install.harness.pools.releaseAfter Expected string",
+  "\"?\"": "install.harness.pools.releaseAfter must be a duration such as 5m",
+  "\"\"": "install.harness.pools.releaseAfter must be a duration such as 5m",
+  "null": "install.harness.pools.releaseAfter Expected string",
+  "[]": "install.harness.pools.releaseAfter Expected string",
+  "{unknown: 1}": "install.harness.pools.releaseAfter Expected string"
+ },
+ "harness.session.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.session.resources.requests.cpu Expected string | number",
+  "[]": "install.harness.session.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.harness.session.resources.requests.cpu Expected string | number"
+ },
+ "harness.session.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.session.resources.requests.memory Expected string | number",
+  "[]": "install.harness.session.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.harness.session.resources.requests.memory Expected string | number"
+ },
+ "harness.session.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.session.resources.limits.memory Expected string | number",
+  "[]": "install.harness.session.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.harness.session.resources.limits.memory Expected string | number"
+ },
+ "harness.folder.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.folder.resources.requests.cpu Expected string | number",
+  "[]": "install.harness.folder.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.harness.folder.resources.requests.cpu Expected string | number"
+ },
+ "harness.folder.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.folder.resources.requests.memory Expected string | number",
+  "[]": "install.harness.folder.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.harness.folder.resources.requests.memory Expected string | number"
+ },
+ "harness.folder.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.harness.folder.resources.limits.memory Expected string | number",
+  "[]": "install.harness.folder.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.harness.folder.resources.limits.memory Expected string | number"
+ },
+ "harness.bindSessionAhead": {
+  "-1": "install.harness.bindSessionAhead Expected boolean",
+  "\"?\"": "install.harness.bindSessionAhead Expected boolean",
+  "\"\"": "install.harness.bindSessionAhead Expected boolean",
+  "null": "install.harness.bindSessionAhead Expected boolean",
+  "[]": "install.harness.bindSessionAhead Expected boolean",
+  "{unknown: 1}": "install.harness.bindSessionAhead Expected boolean"
+ },
+ "neon.image.repository": {
+  "-1": "install.neon.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.neon.image.repository must not be empty",
+  "null": "install.neon.image.repository Expected string",
+  "[]": "install.neon.image.repository Expected string",
+  "{unknown: 1}": "install.neon.image.repository Expected string"
+ },
+ "neon.image.tag": {
+  "-1": "install.neon.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.image.tag Expected string",
+  "[]": "install.neon.image.tag Expected string",
+  "{unknown: 1}": "install.neon.image.tag Expected string"
+ },
+ "neon.image.digest": {
+  "-1": "install.neon.image.digest Expected string",
+  "\"?\"": "install.neon.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.neon.image.digest Expected string",
+  "[]": "install.neon.image.digest Expected string",
+  "{unknown: 1}": "install.neon.image.digest Expected string"
+ },
+ "neon.computeImage.repository": {
+  "-1": "install.neon.computeImage.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.neon.computeImage.repository must not be empty",
+  "null": "install.neon.computeImage.repository Expected string",
+  "[]": "install.neon.computeImage.repository Expected string",
+  "{unknown: 1}": "install.neon.computeImage.repository Expected string"
+ },
+ "neon.computeImage.tag": {
+  "-1": "install.neon.computeImage.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.computeImage.tag Expected string",
+  "[]": "install.neon.computeImage.tag Expected string",
+  "{unknown: 1}": "install.neon.computeImage.tag Expected string"
+ },
+ "neon.computeImage.digest": {
+  "-1": "install.neon.computeImage.digest Expected string",
+  "\"?\"": "install.neon.computeImage.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.neon.computeImage.digest Expected string",
+  "[]": "install.neon.computeImage.digest Expected string",
+  "{unknown: 1}": "install.neon.computeImage.digest Expected string"
+ },
+ "neon.controllerDbImage.repository": {
+  "-1": "install.neon.controllerDbImage.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.neon.controllerDbImage.repository must not be empty",
+  "null": "install.neon.controllerDbImage.repository Expected string",
+  "[]": "install.neon.controllerDbImage.repository Expected string",
+  "{unknown: 1}": "install.neon.controllerDbImage.repository Expected string"
+ },
+ "neon.controllerDbImage.tag": {
+  "-1": "install.neon.controllerDbImage.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDbImage.tag Expected string",
+  "[]": "install.neon.controllerDbImage.tag Expected string",
+  "{unknown: 1}": "install.neon.controllerDbImage.tag Expected string"
+ },
+ "neon.controllerDbImage.digest": {
+  "-1": "install.neon.controllerDbImage.digest Expected string",
+  "\"?\"": "install.neon.controllerDbImage.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDbImage.digest Expected string",
+  "[]": "install.neon.controllerDbImage.digest Expected string",
+  "{unknown: 1}": "install.neon.controllerDbImage.digest Expected string"
+ },
+ "neon.runAsUser": {
+  "-1": "install.neon.runAsUser must be a user or group id",
+  "\"?\"": "install.neon.runAsUser Expected number",
+  "\"\"": "install.neon.runAsUser Expected number",
+  "null": "install.neon.runAsUser Expected number",
+  "[]": "install.neon.runAsUser Expected number",
+  "{unknown: 1}": "install.neon.runAsUser Expected number"
+ },
+ "neon.runAsGroup": {
+  "-1": "install.neon.runAsGroup must be a user or group id",
+  "\"?\"": "install.neon.runAsGroup Expected number",
+  "\"\"": "install.neon.runAsGroup Expected number",
+  "null": "install.neon.runAsGroup Expected number",
+  "[]": "install.neon.runAsGroup Expected number",
+  "{unknown: 1}": "install.neon.runAsGroup Expected number"
+ },
+ "neon.safekeepers.scaling.min": {
+  "-1": "install.neon.safekeepers.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.safekeepers.scaling.min Expected number",
+  "\"\"": "install.neon.safekeepers.scaling.min Expected number",
+  "null": "install.neon.safekeepers.scaling.min Expected number",
+  "[]": "install.neon.safekeepers.scaling.min Expected number",
+  "{unknown: 1}": "install.neon.safekeepers.scaling.min Expected number"
+ },
+ "neon.safekeepers.scaling.max": {
+  "-1": "install.neon.safekeepers.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.safekeepers.scaling.max Expected number",
+  "\"\"": "install.neon.safekeepers.scaling.max Expected number",
+  "null": "install.neon.safekeepers.scaling.max Expected number",
+  "[]": "install.neon.safekeepers.scaling.max Expected number",
+  "{unknown: 1}": "install.neon.safekeepers.scaling.max Expected number"
+ },
+ "neon.safekeepers.storage.size": {
+  "-1": "install.neon.safekeepers.storage.size Expected string",
+  "\"?\"": "install.neon.safekeepers.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.neon.safekeepers.storage.size must be a storage size, such as 20Gi",
+  "null": "install.neon.safekeepers.storage.size Expected string",
+  "[]": "install.neon.safekeepers.storage.size Expected string",
+  "{unknown: 1}": "install.neon.safekeepers.storage.size Expected string"
+ },
+ "neon.safekeepers.storage.storageClassName": {
+  "-1": "install.neon.safekeepers.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.safekeepers.storage.storageClassName Expected string",
+  "[]": "install.neon.safekeepers.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.neon.safekeepers.storage.storageClassName Expected string"
+ },
+ "neon.safekeepers.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.safekeepers.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.safekeepers.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.safekeepers.resources.requests.cpu Expected string | number"
+ },
+ "neon.safekeepers.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.safekeepers.resources.requests.memory Expected string | number",
+  "[]": "install.neon.safekeepers.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.safekeepers.resources.requests.memory Expected string | number"
+ },
+ "neon.safekeepers.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.safekeepers.resources.limits.memory Expected string | number",
+  "[]": "install.neon.safekeepers.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.safekeepers.resources.limits.memory Expected string | number"
+ },
+ "neon.pageserver.scaling.min": {
+  "-1": "install.neon.pageserver.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.pageserver.scaling.min Expected number",
+  "\"\"": "install.neon.pageserver.scaling.min Expected number",
+  "null": "install.neon.pageserver.scaling.min Expected number",
+  "[]": "install.neon.pageserver.scaling.min Expected number",
+  "{unknown: 1}": "install.neon.pageserver.scaling.min Expected number"
+ },
+ "neon.pageserver.scaling.max": {
+  "-1": "install.neon.pageserver.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.pageserver.scaling.max Expected number",
+  "\"\"": "install.neon.pageserver.scaling.max Expected number",
+  "null": "install.neon.pageserver.scaling.max Expected number",
+  "[]": "install.neon.pageserver.scaling.max Expected number",
+  "{unknown: 1}": "install.neon.pageserver.scaling.max Expected number"
+ },
+ "neon.pageserver.storage.size": {
+  "-1": "install.neon.pageserver.storage.size Expected string",
+  "\"?\"": "install.neon.pageserver.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.neon.pageserver.storage.size must be a storage size, such as 20Gi",
+  "null": "install.neon.pageserver.storage.size Expected string",
+  "[]": "install.neon.pageserver.storage.size Expected string",
+  "{unknown: 1}": "install.neon.pageserver.storage.size Expected string"
+ },
+ "neon.pageserver.storage.storageClassName": {
+  "-1": "install.neon.pageserver.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.pageserver.storage.storageClassName Expected string",
+  "[]": "install.neon.pageserver.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.neon.pageserver.storage.storageClassName Expected string"
+ },
+ "neon.pageserver.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.pageserver.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.pageserver.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.pageserver.resources.requests.cpu Expected string | number"
+ },
+ "neon.pageserver.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.pageserver.resources.requests.memory Expected string | number",
+  "[]": "install.neon.pageserver.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.pageserver.resources.requests.memory Expected string | number"
+ },
+ "neon.pageserver.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.pageserver.resources.limits.memory Expected string | number",
+  "[]": "install.neon.pageserver.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.pageserver.resources.limits.memory Expected string | number"
+ },
+ "neon.storageController.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageController.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.storageController.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.storageController.resources.requests.cpu Expected string | number"
+ },
+ "neon.storageController.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageController.resources.requests.memory Expected string | number",
+  "[]": "install.neon.storageController.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.storageController.resources.requests.memory Expected string | number"
+ },
+ "neon.storageController.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageController.resources.limits.memory Expected string | number",
+  "[]": "install.neon.storageController.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.storageController.resources.limits.memory Expected string | number"
+ },
+ "neon.storageBroker.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageBroker.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.storageBroker.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.storageBroker.resources.requests.cpu Expected string | number"
+ },
+ "neon.storageBroker.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageBroker.resources.requests.memory Expected string | number",
+  "[]": "install.neon.storageBroker.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.storageBroker.resources.requests.memory Expected string | number"
+ },
+ "neon.storageBroker.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.storageBroker.resources.limits.memory Expected string | number",
+  "[]": "install.neon.storageBroker.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.storageBroker.resources.limits.memory Expected string | number"
+ },
+ "neon.controllerDb.storage.size": {
+  "-1": "install.neon.controllerDb.storage.size Expected string",
+  "\"?\"": "install.neon.controllerDb.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.neon.controllerDb.storage.size must be a storage size, such as 20Gi",
+  "null": "install.neon.controllerDb.storage.size Expected string",
+  "[]": "install.neon.controllerDb.storage.size Expected string",
+  "{unknown: 1}": "install.neon.controllerDb.storage.size Expected string"
+ },
+ "neon.controllerDb.storage.storageClassName": {
+  "-1": "install.neon.controllerDb.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDb.storage.storageClassName Expected string",
+  "[]": "install.neon.controllerDb.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.neon.controllerDb.storage.storageClassName Expected string"
+ },
+ "neon.controllerDb.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDb.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.controllerDb.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.controllerDb.resources.requests.cpu Expected string | number"
+ },
+ "neon.controllerDb.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDb.resources.requests.memory Expected string | number",
+  "[]": "install.neon.controllerDb.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.controllerDb.resources.requests.memory Expected string | number"
+ },
+ "neon.controllerDb.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.controllerDb.resources.limits.memory Expected string | number",
+  "[]": "install.neon.controllerDb.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.controllerDb.resources.limits.memory Expected string | number"
+ },
+ "neon.control.scaling.min": {
+  "-1": "install.neon.control.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.control.scaling.min Expected number",
+  "\"\"": "install.neon.control.scaling.min Expected number",
+  "null": "install.neon.control.scaling.min Expected number",
+  "[]": "install.neon.control.scaling.min Expected number",
+  "{unknown: 1}": "install.neon.control.scaling.min Expected number"
+ },
+ "neon.control.scaling.max": {
+  "-1": "install.neon.control.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.control.scaling.max Expected number",
+  "\"\"": "install.neon.control.scaling.max Expected number",
+  "null": "install.neon.control.scaling.max Expected number",
+  "[]": "install.neon.control.scaling.max Expected number",
+  "{unknown: 1}": "install.neon.control.scaling.max Expected number"
+ },
+ "neon.control.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.control.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.control.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.control.resources.requests.cpu Expected string | number"
+ },
+ "neon.control.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.control.resources.requests.memory Expected string | number",
+  "[]": "install.neon.control.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.control.resources.requests.memory Expected string | number"
+ },
+ "neon.control.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.control.resources.limits.memory Expected string | number",
+  "[]": "install.neon.control.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.control.resources.limits.memory Expected string | number"
+ },
+ "neon.proxy.scaling.min": {
+  "-1": "install.neon.proxy.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.proxy.scaling.min Expected number",
+  "\"\"": "install.neon.proxy.scaling.min Expected number",
+  "null": "install.neon.proxy.scaling.min Expected number",
+  "[]": "install.neon.proxy.scaling.min Expected number",
+  "{unknown: 1}": "install.neon.proxy.scaling.min Expected number"
+ },
+ "neon.proxy.scaling.max": {
+  "-1": "install.neon.proxy.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.neon.proxy.scaling.max Expected number",
+  "\"\"": "install.neon.proxy.scaling.max Expected number",
+  "null": "install.neon.proxy.scaling.max Expected number",
+  "[]": "install.neon.proxy.scaling.max Expected number",
+  "{unknown: 1}": "install.neon.proxy.scaling.max Expected number"
+ },
+ "neon.proxy.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.proxy.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.proxy.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.proxy.resources.requests.cpu Expected string | number"
+ },
+ "neon.proxy.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.proxy.resources.requests.memory Expected string | number",
+  "[]": "install.neon.proxy.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.proxy.resources.requests.memory Expected string | number"
+ },
+ "neon.proxy.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.proxy.resources.limits.memory Expected string | number",
+  "[]": "install.neon.proxy.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.proxy.resources.limits.memory Expected string | number"
+ },
+ "neon.compute.suspendAfter": {
+  "-1": "install.neon.compute.suspendAfter Expected string",
+  "\"?\"": "install.neon.compute.suspendAfter must be a duration of 1m or more, such as 5m",
+  "\"\"": "install.neon.compute.suspendAfter must be a duration of 1m or more, such as 5m",
+  "null": "install.neon.compute.suspendAfter Expected string",
+  "[]": "install.neon.compute.suspendAfter Expected string",
+  "{unknown: 1}": "install.neon.compute.suspendAfter Expected string"
+ },
+ "neon.compute.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.compute.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.compute.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.compute.resources.requests.cpu Expected string | number"
+ },
+ "neon.compute.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.compute.resources.requests.memory Expected string | number",
+  "[]": "install.neon.compute.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.compute.resources.requests.memory Expected string | number"
+ },
+ "neon.compute.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.compute.resources.limits.memory Expected string | number",
+  "[]": "install.neon.compute.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.compute.resources.limits.memory Expected string | number"
+ },
+ "neon.shards": {
+  "-1": "install.neon.shards must be a power of two from 1 to 16",
+  "\"?\"": "install.neon.shards Expected number",
+  "\"\"": "install.neon.shards Expected number",
+  "null": "install.neon.shards Expected number",
+  "[]": "install.neon.shards Expected number",
+  "{unknown: 1}": "install.neon.shards Expected number"
+ },
+ "neon.history": {
+  "-1": "install.neon.history Expected string",
+  "\"?\"": "install.neon.history must be a duration of an hour or more, such as 24h",
+  "\"\"": "install.neon.history must be a duration of an hour or more, such as 24h",
+  "null": "install.neon.history Expected string",
+  "[]": "install.neon.history Expected string",
+  "{unknown: 1}": "install.neon.history Expected string"
+ },
+ "neon.recoverable": {
+  "-1": "install.neon.recoverable Expected string",
+  "\"?\"": "install.neon.recoverable must be a duration of an hour or more, such as 24h",
+  "\"\"": "install.neon.recoverable must be a duration of an hour or more, such as 24h",
+  "null": "install.neon.recoverable Expected string",
+  "[]": "install.neon.recoverable Expected string",
+  "{unknown: 1}": "install.neon.recoverable Expected string"
+ },
+ "neon.readReplica.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.readReplica.resources.requests.cpu Expected string | number",
+  "[]": "install.neon.readReplica.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.neon.readReplica.resources.requests.cpu Expected string | number"
+ },
+ "neon.readReplica.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.readReplica.resources.requests.memory Expected string | number",
+  "[]": "install.neon.readReplica.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.neon.readReplica.resources.requests.memory Expected string | number"
+ },
+ "neon.readReplica.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.neon.readReplica.resources.limits.memory Expected string | number",
+  "[]": "install.neon.readReplica.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.neon.readReplica.resources.limits.memory Expected string | number"
+ },
+ "neon.backup.enabled": {
+  "-1": "install.neon.backup.enabled Expected boolean",
+  "\"?\"": "install.neon.backup.enabled Expected boolean",
+  "\"\"": "install.neon.backup.enabled Expected boolean",
+  "null": "install.neon.backup.enabled Expected boolean",
+  "[]": "install.neon.backup.enabled Expected boolean",
+  "{unknown: 1}": "install.neon.backup.enabled Expected boolean"
+ },
+ "neon.backup.schedule": {
+  "-1": "install.neon.backup.schedule Expected string",
+  "\"?\"": "install.neon.backup.schedule must be a cron schedule",
+  "\"\"": "install.neon.backup.schedule must be a cron schedule",
+  "null": "install.neon.backup.schedule Expected string",
+  "[]": "install.neon.backup.schedule Expected string",
+  "{unknown: 1}": "install.neon.backup.schedule Expected string"
+ },
+ "neon.backup.keep": {
+  "-1": "install.neon.backup.keep must be at least 1",
+  "\"?\"": "install.neon.backup.keep Expected number",
+  "\"\"": "install.neon.backup.keep Expected number",
+  "null": "install.neon.backup.keep Expected number",
+  "[]": "install.neon.backup.keep Expected number",
+  "{unknown: 1}": "install.neon.backup.keep Expected number"
+ },
+ "neon.nodeSelector": {
+  "-1": "install.neon.nodeSelector Expected object",
+  "\"?\"": "install.neon.nodeSelector Expected object",
+  "\"\"": "install.neon.nodeSelector Expected object",
+  "null": "install.neon.nodeSelector Expected object",
+  "[]": "install.neon.nodeSelector Expected object",
+  "{unknown: 1}": "install.neon.nodeSelector.unknown Expected string"
+ },
+ "neon.tolerations": {
+  "-1": "install.neon.tolerations Expected array",
+  "\"?\"": "install.neon.tolerations Expected array",
+  "\"\"": "install.neon.tolerations Expected array",
+  "null": "install.neon.tolerations Expected array",
+  "[]": "taken",
+  "{unknown: 1}": "install.neon.tolerations Expected array"
+ },
+ "objectStore.bundled.enabled": {
+  "-1": "install.objectStore.bundled.enabled Expected boolean",
+  "\"?\"": "install.objectStore.bundled.enabled Expected boolean",
+  "\"\"": "install.objectStore.bundled.enabled Expected boolean",
+  "null": "install.objectStore.bundled.enabled Expected boolean",
+  "[]": "install.objectStore.bundled.enabled Expected boolean",
+  "{unknown: 1}": "install.objectStore.bundled.enabled Expected boolean"
+ },
+ "objectStore.bundled.image.repository": {
+  "-1": "install.objectStore.bundled.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.objectStore.bundled.image.repository must not be empty",
+  "null": "install.objectStore.bundled.image.repository Expected string",
+  "[]": "install.objectStore.bundled.image.repository Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.image.repository Expected string"
+ },
+ "objectStore.bundled.image.tag": {
+  "-1": "install.objectStore.bundled.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.image.tag Expected string",
+  "[]": "install.objectStore.bundled.image.tag Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.image.tag Expected string"
+ },
+ "objectStore.bundled.image.digest": {
+  "-1": "install.objectStore.bundled.image.digest Expected string",
+  "\"?\"": "install.objectStore.bundled.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.image.digest Expected string",
+  "[]": "install.objectStore.bundled.image.digest Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.image.digest Expected string"
+ },
+ "objectStore.bundled.replication": {
+  "-1": "install.objectStore.bundled.replication Expected string",
+  "\"?\"": "install.objectStore.bundled.replication must be 000, or 00N for N more copies, each on another volume server",
+  "\"\"": "install.objectStore.bundled.replication must be 000, or 00N for N more copies, each on another volume server",
+  "null": "install.objectStore.bundled.replication Expected string",
+  "[]": "install.objectStore.bundled.replication Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.replication Expected string"
+ },
+ "objectStore.bundled.masters.scaling.min": {
+  "-1": "install.objectStore.bundled.masters.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.masters.scaling.min Expected number",
+  "\"\"": "install.objectStore.bundled.masters.scaling.min Expected number",
+  "null": "install.objectStore.bundled.masters.scaling.min Expected number",
+  "[]": "install.objectStore.bundled.masters.scaling.min Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.masters.scaling.min Expected number"
+ },
+ "objectStore.bundled.masters.scaling.max": {
+  "-1": "install.objectStore.bundled.masters.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.masters.scaling.max Expected number",
+  "\"\"": "install.objectStore.bundled.masters.scaling.max Expected number",
+  "null": "install.objectStore.bundled.masters.scaling.max Expected number",
+  "[]": "install.objectStore.bundled.masters.scaling.max Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.masters.scaling.max Expected number"
+ },
+ "objectStore.bundled.masters.storage.size": {
+  "-1": "install.objectStore.bundled.masters.storage.size Expected string",
+  "\"?\"": "install.objectStore.bundled.masters.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.objectStore.bundled.masters.storage.size must be a storage size, such as 20Gi",
+  "null": "install.objectStore.bundled.masters.storage.size Expected string",
+  "[]": "install.objectStore.bundled.masters.storage.size Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.masters.storage.size Expected string"
+ },
+ "objectStore.bundled.masters.storage.storageClassName": {
+  "-1": "install.objectStore.bundled.masters.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.masters.storage.storageClassName Expected string",
+  "[]": "install.objectStore.bundled.masters.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.masters.storage.storageClassName Expected string"
+ },
+ "objectStore.bundled.masters.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.masters.resources.requests.cpu Expected string | number",
+  "[]": "install.objectStore.bundled.masters.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.masters.resources.requests.cpu Expected string | number"
+ },
+ "objectStore.bundled.masters.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.masters.resources.requests.memory Expected string | number",
+  "[]": "install.objectStore.bundled.masters.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.masters.resources.requests.memory Expected string | number"
+ },
+ "objectStore.bundled.masters.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.masters.resources.limits.memory Expected string | number",
+  "[]": "install.objectStore.bundled.masters.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.masters.resources.limits.memory Expected string | number"
+ },
+ "objectStore.bundled.volumeServers.scaling.min": {
+  "-1": "install.objectStore.bundled.volumeServers.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.volumeServers.scaling.min Expected number",
+  "\"\"": "install.objectStore.bundled.volumeServers.scaling.min Expected number",
+  "null": "install.objectStore.bundled.volumeServers.scaling.min Expected number",
+  "[]": "install.objectStore.bundled.volumeServers.scaling.min Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.scaling.min Expected number"
+ },
+ "objectStore.bundled.volumeServers.scaling.max": {
+  "-1": "install.objectStore.bundled.volumeServers.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.volumeServers.scaling.max Expected number",
+  "\"\"": "install.objectStore.bundled.volumeServers.scaling.max Expected number",
+  "null": "install.objectStore.bundled.volumeServers.scaling.max Expected number",
+  "[]": "install.objectStore.bundled.volumeServers.scaling.max Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.scaling.max Expected number"
+ },
+ "objectStore.bundled.volumeServers.storage.size": {
+  "-1": "install.objectStore.bundled.volumeServers.storage.size Expected string",
+  "\"?\"": "install.objectStore.bundled.volumeServers.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.objectStore.bundled.volumeServers.storage.size must be a storage size, such as 20Gi",
+  "null": "install.objectStore.bundled.volumeServers.storage.size Expected string",
+  "[]": "install.objectStore.bundled.volumeServers.storage.size Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.storage.size Expected string"
+ },
+ "objectStore.bundled.volumeServers.storage.storageClassName": {
+  "-1": "install.objectStore.bundled.volumeServers.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.volumeServers.storage.storageClassName Expected string",
+  "[]": "install.objectStore.bundled.volumeServers.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.storage.storageClassName Expected string"
+ },
+ "objectStore.bundled.volumeServers.volumes": {
+  "-1": "install.objectStore.bundled.volumeServers.volumes must be at least 30",
+  "\"?\"": "install.objectStore.bundled.volumeServers.volumes Expected number",
+  "\"\"": "install.objectStore.bundled.volumeServers.volumes Expected number",
+  "null": "install.objectStore.bundled.volumeServers.volumes Expected number",
+  "[]": "install.objectStore.bundled.volumeServers.volumes Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.volumes Expected number"
+ },
+ "objectStore.bundled.volumeServers.minFreeSpace": {
+  "-1": "install.objectStore.bundled.volumeServers.minFreeSpace Expected string",
+  "\"?\"": "install.objectStore.bundled.volumeServers.minFreeSpace must be a size in KiB, MiB, GiB or TiB",
+  "\"\"": "install.objectStore.bundled.volumeServers.minFreeSpace must be a size in KiB, MiB, GiB or TiB",
+  "null": "install.objectStore.bundled.volumeServers.minFreeSpace Expected string",
+  "[]": "install.objectStore.bundled.volumeServers.minFreeSpace Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.minFreeSpace Expected string"
+ },
+ "objectStore.bundled.volumeServers.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.volumeServers.resources.requests.cpu Expected string | number",
+  "[]": "install.objectStore.bundled.volumeServers.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.resources.requests.cpu Expected string | number"
+ },
+ "objectStore.bundled.volumeServers.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.volumeServers.resources.requests.memory Expected string | number",
+  "[]": "install.objectStore.bundled.volumeServers.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.resources.requests.memory Expected string | number"
+ },
+ "objectStore.bundled.volumeServers.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.volumeServers.resources.limits.memory Expected string | number",
+  "[]": "install.objectStore.bundled.volumeServers.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.volumeServers.resources.limits.memory Expected string | number"
+ },
+ "objectStore.bundled.filers.scaling.min": {
+  "-1": "install.objectStore.bundled.filers.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.filers.scaling.min Expected number",
+  "\"\"": "install.objectStore.bundled.filers.scaling.min Expected number",
+  "null": "install.objectStore.bundled.filers.scaling.min Expected number",
+  "[]": "install.objectStore.bundled.filers.scaling.min Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.filers.scaling.min Expected number"
+ },
+ "objectStore.bundled.filers.scaling.max": {
+  "-1": "install.objectStore.bundled.filers.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.filers.scaling.max Expected number",
+  "\"\"": "install.objectStore.bundled.filers.scaling.max Expected number",
+  "null": "install.objectStore.bundled.filers.scaling.max Expected number",
+  "[]": "install.objectStore.bundled.filers.scaling.max Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.filers.scaling.max Expected number"
+ },
+ "objectStore.bundled.filers.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filers.resources.requests.cpu Expected string | number",
+  "[]": "install.objectStore.bundled.filers.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filers.resources.requests.cpu Expected string | number"
+ },
+ "objectStore.bundled.filers.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filers.resources.requests.memory Expected string | number",
+  "[]": "install.objectStore.bundled.filers.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filers.resources.requests.memory Expected string | number"
+ },
+ "objectStore.bundled.filers.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filers.resources.limits.memory Expected string | number",
+  "[]": "install.objectStore.bundled.filers.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filers.resources.limits.memory Expected string | number"
+ },
+ "objectStore.bundled.gateways.scaling.min": {
+  "-1": "install.objectStore.bundled.gateways.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.gateways.scaling.min Expected number",
+  "\"\"": "install.objectStore.bundled.gateways.scaling.min Expected number",
+  "null": "install.objectStore.bundled.gateways.scaling.min Expected number",
+  "[]": "install.objectStore.bundled.gateways.scaling.min Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.gateways.scaling.min Expected number"
+ },
+ "objectStore.bundled.gateways.scaling.max": {
+  "-1": "install.objectStore.bundled.gateways.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.objectStore.bundled.gateways.scaling.max Expected number",
+  "\"\"": "install.objectStore.bundled.gateways.scaling.max Expected number",
+  "null": "install.objectStore.bundled.gateways.scaling.max Expected number",
+  "[]": "install.objectStore.bundled.gateways.scaling.max Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.gateways.scaling.max Expected number"
+ },
+ "objectStore.bundled.gateways.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.gateways.resources.requests.cpu Expected string | number",
+  "[]": "install.objectStore.bundled.gateways.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.gateways.resources.requests.cpu Expected string | number"
+ },
+ "objectStore.bundled.gateways.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.gateways.resources.requests.memory Expected string | number",
+  "[]": "install.objectStore.bundled.gateways.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.gateways.resources.requests.memory Expected string | number"
+ },
+ "objectStore.bundled.gateways.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.gateways.resources.limits.memory Expected string | number",
+  "[]": "install.objectStore.bundled.gateways.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.gateways.resources.limits.memory Expected string | number"
+ },
+ "objectStore.bundled.filerStore.image.repository": {
+  "-1": "install.objectStore.bundled.filerStore.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.objectStore.bundled.filerStore.image.repository must not be empty",
+  "null": "install.objectStore.bundled.filerStore.image.repository Expected string",
+  "[]": "install.objectStore.bundled.filerStore.image.repository Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.image.repository Expected string"
+ },
+ "objectStore.bundled.filerStore.image.tag": {
+  "-1": "install.objectStore.bundled.filerStore.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.image.tag Expected string",
+  "[]": "install.objectStore.bundled.filerStore.image.tag Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.image.tag Expected string"
+ },
+ "objectStore.bundled.filerStore.image.digest": {
+  "-1": "install.objectStore.bundled.filerStore.image.digest Expected string",
+  "\"?\"": "install.objectStore.bundled.filerStore.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.image.digest Expected string",
+  "[]": "install.objectStore.bundled.filerStore.image.digest Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.image.digest Expected string"
+ },
+ "objectStore.bundled.filerStore.storage.size": {
+  "-1": "install.objectStore.bundled.filerStore.storage.size Expected string",
+  "\"?\"": "install.objectStore.bundled.filerStore.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.objectStore.bundled.filerStore.storage.size must be a storage size, such as 20Gi",
+  "null": "install.objectStore.bundled.filerStore.storage.size Expected string",
+  "[]": "install.objectStore.bundled.filerStore.storage.size Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.storage.size Expected string"
+ },
+ "objectStore.bundled.filerStore.storage.storageClassName": {
+  "-1": "install.objectStore.bundled.filerStore.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.storage.storageClassName Expected string",
+  "[]": "install.objectStore.bundled.filerStore.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.storage.storageClassName Expected string"
+ },
+ "objectStore.bundled.filerStore.entries": {
+  "-1": "install.objectStore.bundled.filerStore.entries must be at least 10000",
+  "\"?\"": "install.objectStore.bundled.filerStore.entries Expected number",
+  "\"\"": "install.objectStore.bundled.filerStore.entries Expected number",
+  "null": "install.objectStore.bundled.filerStore.entries Expected number",
+  "[]": "install.objectStore.bundled.filerStore.entries Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.entries Expected number"
+ },
+ "objectStore.bundled.filerStore.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.resources.requests.cpu Expected string | number",
+  "[]": "install.objectStore.bundled.filerStore.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.resources.requests.cpu Expected string | number"
+ },
+ "objectStore.bundled.filerStore.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.resources.requests.memory Expected string | number",
+  "[]": "install.objectStore.bundled.filerStore.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.resources.requests.memory Expected string | number"
+ },
+ "objectStore.bundled.filerStore.resources.limits.memory": {
+  "-1": "install.objectStore.bundled.filerStore.resources.limits.memory must be at least 512 MiB, twice what its entries take, for the fork that writes its snapshots",
+  "\"?\"": "install.objectStore.bundled.filerStore.resources.limits.memory must be at least 512 MiB, twice what its entries take, for the fork that writes its snapshots",
+  "\"\"": "install.objectStore.bundled.filerStore.resources.limits.memory must be at least 512 MiB, twice what its entries take, for the fork that writes its snapshots",
+  "null": "install.objectStore.bundled.filerStore.resources.limits.memory Expected string | number",
+  "[]": "install.objectStore.bundled.filerStore.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.resources.limits.memory Expected string | number"
+ },
+ "objectStore.bundled.filerStore.backups.enabled": {
+  "-1": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean",
+  "\"?\"": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean",
+  "\"\"": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean",
+  "null": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean",
+  "[]": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.backups.enabled Expected boolean"
+ },
+ "objectStore.bundled.filerStore.backups.schedule": {
+  "-1": "install.objectStore.bundled.filerStore.backups.schedule Expected string",
+  "\"?\"": "install.objectStore.bundled.filerStore.backups.schedule must be a cron schedule",
+  "\"\"": "install.objectStore.bundled.filerStore.backups.schedule must be a cron schedule",
+  "null": "install.objectStore.bundled.filerStore.backups.schedule Expected string",
+  "[]": "install.objectStore.bundled.filerStore.backups.schedule Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.backups.schedule Expected string"
+ },
+ "objectStore.bundled.filerStore.backups.keep": {
+  "-1": "install.objectStore.bundled.filerStore.backups.keep must be at least 1",
+  "\"?\"": "install.objectStore.bundled.filerStore.backups.keep Expected number",
+  "\"\"": "install.objectStore.bundled.filerStore.backups.keep Expected number",
+  "null": "install.objectStore.bundled.filerStore.backups.keep Expected number",
+  "[]": "install.objectStore.bundled.filerStore.backups.keep Expected number",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.backups.keep Expected number"
+ },
+ "objectStore.bundled.filerStore.backups.storage.size": {
+  "-1": "install.objectStore.bundled.filerStore.backups.storage.size Expected string",
+  "\"?\"": "install.objectStore.bundled.filerStore.backups.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.objectStore.bundled.filerStore.backups.storage.size must be a storage size, such as 20Gi",
+  "null": "install.objectStore.bundled.filerStore.backups.storage.size Expected string",
+  "[]": "install.objectStore.bundled.filerStore.backups.storage.size Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.backups.storage.size Expected string"
+ },
+ "objectStore.bundled.filerStore.backups.storage.storageClassName": {
+  "-1": "install.objectStore.bundled.filerStore.backups.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.objectStore.bundled.filerStore.backups.storage.storageClassName Expected string",
+  "[]": "install.objectStore.bundled.filerStore.backups.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.objectStore.bundled.filerStore.backups.storage.storageClassName Expected string"
+ },
+ "objectStore.external.endpoint": {
+  "-1": "install.objectStore.external.endpoint Expected string",
+  "\"?\"": "install.objectStore.external.endpoint must be an http(s) URL, or empty",
+  "\"\"": "taken",
+  "null": "install.objectStore.external.endpoint Expected string",
+  "[]": "install.objectStore.external.endpoint Expected string",
+  "{unknown: 1}": "install.objectStore.external.endpoint Expected string"
+ },
+ "objectStore.external.region": {
+  "-1": "install.objectStore.external.region Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.objectStore.external.region must not be empty",
+  "null": "install.objectStore.external.region Expected string",
+  "[]": "install.objectStore.external.region Expected string",
+  "{unknown: 1}": "install.objectStore.external.region Expected string"
+ },
+ "objectStore.external.existingSecret": {
+  "-1": "install.objectStore.external.existingSecret Expected string",
+  "\"?\"": "install.objectStore.external.existingSecret must be a Secret's name, or empty",
+  "\"\"": "taken",
+  "null": "install.objectStore.external.existingSecret Expected string",
+  "[]": "install.objectStore.external.existingSecret Expected string",
+  "{unknown: 1}": "install.objectStore.external.existingSecret Expected string"
+ },
+ "objectStore.external.snapshotsSecret": {
+  "-1": "install.objectStore.external.snapshotsSecret Expected string",
+  "\"?\"": "install.objectStore.external.snapshotsSecret must be a Secret's name, or empty",
+  "\"\"": "taken",
+  "null": "install.objectStore.external.snapshotsSecret Expected string",
+  "[]": "install.objectStore.external.snapshotsSecret Expected string",
+  "{unknown: 1}": "install.objectStore.external.snapshotsSecret Expected string"
+ },
+ "objectStore.buckets.neon": {
+  "-1": "install.objectStore.buckets.neon Expected string",
+  "\"?\"": "install.objectStore.buckets.neon must be a bucket's name",
+  "\"\"": "install.objectStore.buckets.neon must be a bucket's name",
+  "null": "install.objectStore.buckets.neon Expected string",
+  "[]": "install.objectStore.buckets.neon Expected string",
+  "{unknown: 1}": "install.objectStore.buckets.neon Expected string"
+ },
+ "objectStore.buckets.lake": {
+  "-1": "install.objectStore.buckets.lake Expected string",
+  "\"?\"": "install.objectStore.buckets.lake must be a bucket's name",
+  "\"\"": "install.objectStore.buckets.lake must be a bucket's name",
+  "null": "install.objectStore.buckets.lake Expected string",
+  "[]": "install.objectStore.buckets.lake Expected string",
+  "{unknown: 1}": "install.objectStore.buckets.lake Expected string"
+ },
+ "objectStore.buckets.backups": {
+  "-1": "install.objectStore.buckets.backups Expected string",
+  "\"?\"": "install.objectStore.buckets.backups must be a bucket's name",
+  "\"\"": "install.objectStore.buckets.backups must be a bucket's name",
+  "null": "install.objectStore.buckets.backups Expected string",
+  "[]": "install.objectStore.buckets.backups Expected string",
+  "{unknown: 1}": "install.objectStore.buckets.backups Expected string"
+ },
+ "objectStore.buckets.workspaces": {
+  "-1": "install.objectStore.buckets.workspaces Expected string",
+  "\"?\"": "install.objectStore.buckets.workspaces must be a bucket's name",
+  "\"\"": "install.objectStore.buckets.workspaces must be a bucket's name",
+  "null": "install.objectStore.buckets.workspaces Expected string",
+  "[]": "install.objectStore.buckets.workspaces Expected string",
+  "{unknown: 1}": "install.objectStore.buckets.workspaces Expected string"
+ },
+ "objectStore.buckets.snapshots": {
+  "-1": "install.objectStore.buckets.snapshots Expected string",
+  "\"?\"": "install.objectStore.buckets.snapshots must be a bucket's name",
+  "\"\"": "install.objectStore.buckets.snapshots must be a bucket's name",
+  "null": "install.objectStore.buckets.snapshots Expected string",
+  "[]": "install.objectStore.buckets.snapshots Expected string",
+  "{unknown: 1}": "install.objectStore.buckets.snapshots Expected string"
+ },
+ "workspaceStorage.name": {
+  "-1": "install.workspaceStorage.name Expected string",
+  "\"?\"": "install.workspaceStorage.name must be a JuiceFS file system name",
+  "\"\"": "install.workspaceStorage.name must be a JuiceFS file system name",
+  "null": "install.workspaceStorage.name Expected string",
+  "[]": "install.workspaceStorage.name Expected string",
+  "{unknown: 1}": "install.workspaceStorage.name Expected string"
+ },
+ "workspaceStorage.trashDays": {
+  "-1": "install.workspaceStorage.trashDays must be 0 or more",
+  "\"?\"": "install.workspaceStorage.trashDays Expected number",
+  "\"\"": "install.workspaceStorage.trashDays Expected number",
+  "null": "install.workspaceStorage.trashDays Expected number",
+  "[]": "install.workspaceStorage.trashDays Expected number",
+  "{unknown: 1}": "install.workspaceStorage.trashDays Expected number"
+ },
+ "workspaceStorage.backupInterval": {
+  "-1": "install.workspaceStorage.backupInterval Expected string",
+  "\"?\"": "install.workspaceStorage.backupInterval must be 5m or more, of whole minutes that divide an hour or whole hours that divide a day, such as 1h",
+  "\"\"": "install.workspaceStorage.backupInterval must be 5m or more, of whole minutes that divide an hour or whole hours that divide a day, such as 1h",
+  "null": "install.workspaceStorage.backupInterval Expected string",
+  "[]": "install.workspaceStorage.backupInterval Expected string",
+  "{unknown: 1}": "install.workspaceStorage.backupInterval Expected string"
+ },
+ "workspaceStorage.cacheSizeMiB": {
+  "-1": "install.workspaceStorage.cacheSizeMiB must be 0 or more",
+  "\"?\"": "install.workspaceStorage.cacheSizeMiB Expected number",
+  "\"\"": "install.workspaceStorage.cacheSizeMiB Expected number",
+  "null": "install.workspaceStorage.cacheSizeMiB Expected number",
+  "[]": "install.workspaceStorage.cacheSizeMiB Expected number",
+  "{unknown: 1}": "install.workspaceStorage.cacheSizeMiB Expected number"
+ },
+ "workspaceStorage.image.repository": {
+  "-1": "install.workspaceStorage.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.workspaceStorage.image.repository must not be empty",
+  "null": "install.workspaceStorage.image.repository Expected string",
+  "[]": "install.workspaceStorage.image.repository Expected string",
+  "{unknown: 1}": "install.workspaceStorage.image.repository Expected string"
+ },
+ "workspaceStorage.image.tag": {
+  "-1": "install.workspaceStorage.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.image.tag Expected string",
+  "[]": "install.workspaceStorage.image.tag Expected string",
+  "{unknown: 1}": "install.workspaceStorage.image.tag Expected string"
+ },
+ "workspaceStorage.image.digest": {
+  "-1": "install.workspaceStorage.image.digest Expected string",
+  "\"?\"": "install.workspaceStorage.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.image.digest Expected string",
+  "[]": "install.workspaceStorage.image.digest Expected string",
+  "{unknown: 1}": "install.workspaceStorage.image.digest Expected string"
+ },
+ "workspaceStorage.valkey.image.repository": {
+  "-1": "install.workspaceStorage.valkey.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.workspaceStorage.valkey.image.repository must not be empty",
+  "null": "install.workspaceStorage.valkey.image.repository Expected string",
+  "[]": "install.workspaceStorage.valkey.image.repository Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.image.repository Expected string"
+ },
+ "workspaceStorage.valkey.image.tag": {
+  "-1": "install.workspaceStorage.valkey.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.image.tag Expected string",
+  "[]": "install.workspaceStorage.valkey.image.tag Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.image.tag Expected string"
+ },
+ "workspaceStorage.valkey.image.digest": {
+  "-1": "install.workspaceStorage.valkey.image.digest Expected string",
+  "\"?\"": "install.workspaceStorage.valkey.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.image.digest Expected string",
+  "[]": "install.workspaceStorage.valkey.image.digest Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.image.digest Expected string"
+ },
+ "workspaceStorage.valkey.storage.size": {
+  "-1": "install.workspaceStorage.valkey.storage.size Expected string",
+  "\"?\"": "install.workspaceStorage.valkey.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.workspaceStorage.valkey.storage.size must be a storage size, such as 20Gi",
+  "null": "install.workspaceStorage.valkey.storage.size Expected string",
+  "[]": "install.workspaceStorage.valkey.storage.size Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.storage.size Expected string"
+ },
+ "workspaceStorage.valkey.storage.storageClassName": {
+  "-1": "install.workspaceStorage.valkey.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.storage.storageClassName Expected string",
+  "[]": "install.workspaceStorage.valkey.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.storage.storageClassName Expected string"
+ },
+ "workspaceStorage.valkey.maxmemory": {
+  "-1": "install.workspaceStorage.valkey.maxmemory Expected string",
+  "\"?\"": "install.workspaceStorage.valkey.maxmemory must be an amount of memory such as 384mb",
+  "\"\"": "install.workspaceStorage.valkey.maxmemory must be an amount of memory such as 384mb",
+  "null": "install.workspaceStorage.valkey.maxmemory Expected string",
+  "[]": "install.workspaceStorage.valkey.maxmemory Expected string",
+  "{unknown: 1}": "install.workspaceStorage.valkey.maxmemory Expected string"
+ },
+ "workspaceStorage.valkey.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.resources.requests.cpu Expected string | number",
+  "[]": "install.workspaceStorage.valkey.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.valkey.resources.requests.cpu Expected string | number"
+ },
+ "workspaceStorage.valkey.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.resources.requests.memory Expected string | number",
+  "[]": "install.workspaceStorage.valkey.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.valkey.resources.requests.memory Expected string | number"
+ },
+ "workspaceStorage.valkey.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.valkey.resources.limits.memory Expected string | number",
+  "[]": "install.workspaceStorage.valkey.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.valkey.resources.limits.memory Expected string | number"
+ },
+ "workspaceStorage.mount.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.mount.resources.requests.cpu Expected string | number",
+  "[]": "install.workspaceStorage.mount.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.mount.resources.requests.cpu Expected string | number"
+ },
+ "workspaceStorage.mount.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.mount.resources.requests.memory Expected string | number",
+  "[]": "install.workspaceStorage.mount.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.mount.resources.requests.memory Expected string | number"
+ },
+ "workspaceStorage.mount.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.workspaceStorage.mount.resources.limits.memory Expected string | number",
+  "[]": "install.workspaceStorage.mount.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.workspaceStorage.mount.resources.limits.memory Expected string | number"
+ },
+ "log.scaling.min": {
+  "-1": "install.log.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.log.scaling.min Expected number",
+  "\"\"": "install.log.scaling.min Expected number",
+  "null": "install.log.scaling.min Expected number",
+  "[]": "install.log.scaling.min Expected number",
+  "{unknown: 1}": "install.log.scaling.min Expected number"
+ },
+ "log.scaling.max": {
+  "-1": "install.log.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.log.scaling.max Expected number",
+  "\"\"": "install.log.scaling.max Expected number",
+  "null": "install.log.scaling.max Expected number",
+  "[]": "install.log.scaling.max Expected number",
+  "{unknown: 1}": "install.log.scaling.max Expected number"
+ },
+ "log.retention": {
+  "-1": "install.log.retention Expected string",
+  "\"?\"": "install.log.retention must be a number of hours, such as 24h",
+  "\"\"": "install.log.retention must be a number of hours, such as 24h",
+  "null": "install.log.retention Expected string",
+  "[]": "install.log.retention Expected string",
+  "{unknown: 1}": "install.log.retention Expected string"
+ },
+ "log.storage.size": {
+  "-1": "install.log.storage.size Expected string",
+  "\"?\"": "install.log.storage.size must be a storage size, such as 20Gi",
+  "\"\"": "install.log.storage.size must be a storage size, such as 20Gi",
+  "null": "install.log.storage.size Expected string",
+  "[]": "install.log.storage.size Expected string",
+  "{unknown: 1}": "install.log.storage.size Expected string"
+ },
+ "log.storage.storageClassName": {
+  "-1": "install.log.storage.storageClassName Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.log.storage.storageClassName Expected string",
+  "[]": "install.log.storage.storageClassName Expected string",
+  "{unknown: 1}": "install.log.storage.storageClassName Expected string"
+ },
+ "log.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.log.resources.requests.cpu Expected string | number",
+  "[]": "install.log.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.log.resources.requests.cpu Expected string | number"
+ },
+ "log.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.log.resources.requests.memory Expected string | number",
+  "[]": "install.log.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.log.resources.requests.memory Expected string | number"
+ },
+ "log.resources.limits.memory": {
+  "-1": "install.log.resources.limits.memory must be at least 768Mi: a heap of 512 MiB, and the JVM's own",
+  "\"?\"": "install.log.resources.limits.memory must be at least 768Mi: a heap of 512 MiB, and the JVM's own",
+  "\"\"": "install.log.resources.limits.memory must be at least 768Mi: a heap of 512 MiB, and the JVM's own",
+  "null": "install.log.resources.limits.memory Expected string | number",
+  "[]": "install.log.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.log.resources.limits.memory Expected string | number"
+ },
+ "webhook.publicAddress": {
+  "-1": "install.webhook.publicAddress Expected string",
+  "\"?\"": "install.webhook.publicAddress must be an IPv4 address or a host name, or empty",
+  "\"\"": "taken",
+  "null": "install.webhook.publicAddress Expected string",
+  "[]": "install.webhook.publicAddress Expected string",
+  "{unknown: 1}": "install.webhook.publicAddress Expected string"
+ },
+ "webhook.port": {
+  "-1": "install.webhook.port Expected 443 | 80 | 88 | 8443",
+  "\"?\"": "install.webhook.port Expected 443 | 80 | 88 | 8443",
+  "\"\"": "install.webhook.port Expected 443 | 80 | 88 | 8443",
+  "null": "install.webhook.port Expected 443 | 80 | 88 | 8443",
+  "[]": "install.webhook.port Expected 443 | 80 | 88 | 8443",
+  "{unknown: 1}": "install.webhook.port Expected 443 | 80 | 88 | 8443"
+ },
+ "webhook.exposure": {
+  "-1": "install.webhook.exposure is alasio's own to say: the target makes it",
+  "\"?\"": "install.webhook.exposure is alasio's own to say: the target makes it",
+  "\"\"": "install.webhook.exposure is alasio's own to say: the target makes it",
+  "null": "install.webhook.exposure is alasio's own to say: the target makes it",
+  "[]": "install.webhook.exposure is alasio's own to say: the target makes it",
+  "{unknown: 1}": "install.webhook.exposure is alasio's own to say: the target makes it"
+ },
+ "webhook.sources": {
+  "-1": "install.webhook.sources Expected array",
+  "\"?\"": "install.webhook.sources Expected array",
+  "\"\"": "install.webhook.sources Expected array",
+  "null": "install.webhook.sources Expected array",
+  "[]": "install.webhook.sources must list a network at least",
+  "{unknown: 1}": "install.webhook.sources Expected array"
+ },
+ "webhook.scaling.min": {
+  "-1": "install.webhook.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.webhook.scaling.min Expected number",
+  "\"\"": "install.webhook.scaling.min Expected number",
+  "null": "install.webhook.scaling.min Expected number",
+  "[]": "install.webhook.scaling.min Expected number",
+  "{unknown: 1}": "install.webhook.scaling.min Expected number"
+ },
+ "webhook.scaling.max": {
+  "-1": "install.webhook.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.webhook.scaling.max Expected number",
+  "\"\"": "install.webhook.scaling.max Expected number",
+  "null": "install.webhook.scaling.max Expected number",
+  "[]": "install.webhook.scaling.max Expected number",
+  "{unknown: 1}": "install.webhook.scaling.max Expected number"
+ },
+ "webhook.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.webhook.resources.requests.cpu Expected string | number",
+  "[]": "install.webhook.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.webhook.resources.requests.cpu Expected string | number"
+ },
+ "webhook.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.webhook.resources.requests.memory Expected string | number",
+  "[]": "install.webhook.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.webhook.resources.requests.memory Expected string | number"
+ },
+ "webhook.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.webhook.resources.limits.memory Expected string | number",
+  "[]": "install.webhook.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.webhook.resources.limits.memory Expected string | number"
+ },
+ "lake.enabled": {
+  "-1": "install.lake.enabled Expected boolean",
+  "\"?\"": "install.lake.enabled Expected boolean",
+  "\"\"": "install.lake.enabled Expected boolean",
+  "null": "install.lake.enabled Expected boolean",
+  "[]": "install.lake.enabled Expected boolean",
+  "{unknown: 1}": "install.lake.enabled Expected boolean"
+ },
+ "lake.loader.scaling.min": {
+  "-1": "install.lake.loader.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.loader.scaling.min Expected number",
+  "\"\"": "install.lake.loader.scaling.min Expected number",
+  "null": "install.lake.loader.scaling.min Expected number",
+  "[]": "install.lake.loader.scaling.min Expected number",
+  "{unknown: 1}": "install.lake.loader.scaling.min Expected number"
+ },
+ "lake.loader.scaling.max": {
+  "-1": "install.lake.loader.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.loader.scaling.max Expected number",
+  "\"\"": "install.lake.loader.scaling.max Expected number",
+  "null": "install.lake.loader.scaling.max Expected number",
+  "[]": "install.lake.loader.scaling.max Expected number",
+  "{unknown: 1}": "install.lake.loader.scaling.max Expected number"
+ },
+ "lake.loader.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.loader.resources.requests.cpu Expected string | number",
+  "[]": "install.lake.loader.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.lake.loader.resources.requests.cpu Expected string | number"
+ },
+ "lake.loader.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.loader.resources.requests.memory Expected string | number",
+  "[]": "install.lake.loader.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.lake.loader.resources.requests.memory Expected string | number"
+ },
+ "lake.loader.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.loader.resources.limits.memory Expected string | number",
+  "[]": "install.lake.loader.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.lake.loader.resources.limits.memory Expected string | number"
+ },
+ "lake.maintenance.schedule": {
+  "-1": "install.lake.maintenance.schedule Expected string",
+  "\"?\"": "install.lake.maintenance.schedule must be a cron schedule",
+  "\"\"": "install.lake.maintenance.schedule must be a cron schedule",
+  "null": "install.lake.maintenance.schedule Expected string",
+  "[]": "install.lake.maintenance.schedule Expected string",
+  "{unknown: 1}": "install.lake.maintenance.schedule Expected string"
+ },
+ "lake.maintenance.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.maintenance.resources.requests.cpu Expected string | number",
+  "[]": "install.lake.maintenance.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.lake.maintenance.resources.requests.cpu Expected string | number"
+ },
+ "lake.maintenance.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.maintenance.resources.requests.memory Expected string | number",
+  "[]": "install.lake.maintenance.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.lake.maintenance.resources.requests.memory Expected string | number"
+ },
+ "lake.maintenance.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.maintenance.resources.limits.memory Expected string | number",
+  "[]": "install.lake.maintenance.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.lake.maintenance.resources.limits.memory Expected string | number"
+ },
+ "lake.query.scaling.min": {
+  "-1": "install.lake.query.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.query.scaling.min Expected number",
+  "\"\"": "install.lake.query.scaling.min Expected number",
+  "null": "install.lake.query.scaling.min Expected number",
+  "[]": "install.lake.query.scaling.min Expected number",
+  "{unknown: 1}": "install.lake.query.scaling.min Expected number"
+ },
+ "lake.query.scaling.max": {
+  "-1": "install.lake.query.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.query.scaling.max Expected number",
+  "\"\"": "install.lake.query.scaling.max Expected number",
+  "null": "install.lake.query.scaling.max Expected number",
+  "[]": "install.lake.query.scaling.max Expected number",
+  "{unknown: 1}": "install.lake.query.scaling.max Expected number"
+ },
+ "lake.query.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.query.resources.requests.cpu Expected string | number",
+  "[]": "install.lake.query.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.lake.query.resources.requests.cpu Expected string | number"
+ },
+ "lake.query.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.query.resources.requests.memory Expected string | number",
+  "[]": "install.lake.query.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.lake.query.resources.requests.memory Expected string | number"
+ },
+ "lake.query.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.query.resources.limits.memory Expected string | number",
+  "[]": "install.lake.query.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.lake.query.resources.limits.memory Expected string | number"
+ },
+ "lake.intake.scaling.min": {
+  "-1": "install.lake.intake.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.intake.scaling.min Expected number",
+  "\"\"": "install.lake.intake.scaling.min Expected number",
+  "null": "install.lake.intake.scaling.min Expected number",
+  "[]": "install.lake.intake.scaling.min Expected number",
+  "{unknown: 1}": "install.lake.intake.scaling.min Expected number"
+ },
+ "lake.intake.scaling.max": {
+  "-1": "install.lake.intake.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.lake.intake.scaling.max Expected number",
+  "\"\"": "install.lake.intake.scaling.max Expected number",
+  "null": "install.lake.intake.scaling.max Expected number",
+  "[]": "install.lake.intake.scaling.max Expected number",
+  "{unknown: 1}": "install.lake.intake.scaling.max Expected number"
+ },
+ "lake.intake.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.intake.resources.requests.cpu Expected string | number",
+  "[]": "install.lake.intake.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.lake.intake.resources.requests.cpu Expected string | number"
+ },
+ "lake.intake.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.intake.resources.requests.memory Expected string | number",
+  "[]": "install.lake.intake.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.lake.intake.resources.requests.memory Expected string | number"
+ },
+ "lake.intake.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.lake.intake.resources.limits.memory Expected string | number",
+  "[]": "install.lake.intake.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.lake.intake.resources.limits.memory Expected string | number"
+ },
+ "grafana.enabled": {
+  "-1": "install.grafana.enabled Expected boolean",
+  "\"?\"": "install.grafana.enabled Expected boolean",
+  "\"\"": "install.grafana.enabled Expected boolean",
+  "null": "install.grafana.enabled Expected boolean",
+  "[]": "install.grafana.enabled Expected boolean",
+  "{unknown: 1}": "install.grafana.enabled Expected boolean"
+ },
+ "grafana.scaling.min": {
+  "-1": "install.grafana.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.grafana.scaling.min Expected number",
+  "\"\"": "install.grafana.scaling.min Expected number",
+  "null": "install.grafana.scaling.min Expected number",
+  "[]": "install.grafana.scaling.min Expected number",
+  "{unknown: 1}": "install.grafana.scaling.min Expected number"
+ },
+ "grafana.scaling.max": {
+  "-1": "install.grafana.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.grafana.scaling.max Expected number",
+  "\"\"": "install.grafana.scaling.max Expected number",
+  "null": "install.grafana.scaling.max Expected number",
+  "[]": "install.grafana.scaling.max Expected number",
+  "{unknown: 1}": "install.grafana.scaling.max Expected number"
+ },
+ "grafana.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.grafana.resources.requests.cpu Expected string | number",
+  "[]": "install.grafana.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.grafana.resources.requests.cpu Expected string | number"
+ },
+ "grafana.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.grafana.resources.requests.memory Expected string | number",
+  "[]": "install.grafana.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.grafana.resources.requests.memory Expected string | number"
+ },
+ "grafana.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.grafana.resources.limits.memory Expected string | number",
+  "[]": "install.grafana.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.grafana.resources.limits.memory Expected string | number"
+ },
+ "networkPolicies.enabled": {
+  "-1": "install.networkPolicies.enabled Expected boolean",
+  "\"?\"": "install.networkPolicies.enabled Expected boolean",
+  "\"\"": "install.networkPolicies.enabled Expected boolean",
+  "null": "install.networkPolicies.enabled Expected boolean",
+  "[]": "install.networkPolicies.enabled Expected boolean",
+  "{unknown: 1}": "install.networkPolicies.enabled Expected boolean"
+ },
+ "autoscaling.keda.enabled": {
+  "-1": "install.autoscaling.keda.enabled Expected boolean",
+  "\"?\"": "install.autoscaling.keda.enabled Expected boolean",
+  "\"\"": "install.autoscaling.keda.enabled Expected boolean",
+  "null": "install.autoscaling.keda.enabled Expected boolean",
+  "[]": "install.autoscaling.keda.enabled Expected boolean",
+  "{unknown: 1}": "install.autoscaling.keda.enabled Expected boolean"
+ },
+ "autoscaling.keda.operator.image.repository": {
+  "-1": "install.autoscaling.keda.operator.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.keda.operator.image.repository must not be empty",
+  "null": "install.autoscaling.keda.operator.image.repository Expected string",
+  "[]": "install.autoscaling.keda.operator.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.operator.image.repository Expected string"
+ },
+ "autoscaling.keda.operator.image.tag": {
+  "-1": "install.autoscaling.keda.operator.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.operator.image.tag Expected string",
+  "[]": "install.autoscaling.keda.operator.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.operator.image.tag Expected string"
+ },
+ "autoscaling.keda.operator.image.digest": {
+  "-1": "install.autoscaling.keda.operator.image.digest Expected string",
+  "\"?\"": "install.autoscaling.keda.operator.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.operator.image.digest Expected string",
+  "[]": "install.autoscaling.keda.operator.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.operator.image.digest Expected string"
+ },
+ "autoscaling.keda.operator.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.operator.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.keda.operator.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.operator.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.keda.operator.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.operator.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.keda.operator.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.operator.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.keda.operator.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.operator.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.keda.operator.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.operator.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.keda.metricsApiServer.image.repository": {
+  "-1": "install.autoscaling.keda.metricsApiServer.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.keda.metricsApiServer.image.repository must not be empty",
+  "null": "install.autoscaling.keda.metricsApiServer.image.repository Expected string",
+  "[]": "install.autoscaling.keda.metricsApiServer.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.image.repository Expected string"
+ },
+ "autoscaling.keda.metricsApiServer.image.tag": {
+  "-1": "install.autoscaling.keda.metricsApiServer.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.metricsApiServer.image.tag Expected string",
+  "[]": "install.autoscaling.keda.metricsApiServer.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.image.tag Expected string"
+ },
+ "autoscaling.keda.metricsApiServer.image.digest": {
+  "-1": "install.autoscaling.keda.metricsApiServer.image.digest Expected string",
+  "\"?\"": "install.autoscaling.keda.metricsApiServer.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.metricsApiServer.image.digest Expected string",
+  "[]": "install.autoscaling.keda.metricsApiServer.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.image.digest Expected string"
+ },
+ "autoscaling.keda.metricsApiServer.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.metricsApiServer.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.keda.metricsApiServer.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.keda.metricsApiServer.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.metricsApiServer.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.keda.metricsApiServer.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.keda.metricsApiServer.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.metricsApiServer.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.keda.metricsApiServer.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.metricsApiServer.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.keda.admissionWebhooks.image.repository": {
+  "-1": "install.autoscaling.keda.admissionWebhooks.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.keda.admissionWebhooks.image.repository must not be empty",
+  "null": "install.autoscaling.keda.admissionWebhooks.image.repository Expected string",
+  "[]": "install.autoscaling.keda.admissionWebhooks.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.image.repository Expected string"
+ },
+ "autoscaling.keda.admissionWebhooks.image.tag": {
+  "-1": "install.autoscaling.keda.admissionWebhooks.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.admissionWebhooks.image.tag Expected string",
+  "[]": "install.autoscaling.keda.admissionWebhooks.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.image.tag Expected string"
+ },
+ "autoscaling.keda.admissionWebhooks.image.digest": {
+  "-1": "install.autoscaling.keda.admissionWebhooks.image.digest Expected string",
+  "\"?\"": "install.autoscaling.keda.admissionWebhooks.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.admissionWebhooks.image.digest Expected string",
+  "[]": "install.autoscaling.keda.admissionWebhooks.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.image.digest Expected string"
+ },
+ "autoscaling.keda.admissionWebhooks.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.admissionWebhooks.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.keda.admissionWebhooks.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.keda.admissionWebhooks.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.admissionWebhooks.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.keda.admissionWebhooks.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.keda.admissionWebhooks.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.keda.admissionWebhooks.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.keda.admissionWebhooks.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.keda.admissionWebhooks.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.vpa.enabled": {
+  "-1": "install.autoscaling.vpa.enabled Expected boolean",
+  "\"?\"": "install.autoscaling.vpa.enabled Expected boolean",
+  "\"\"": "install.autoscaling.vpa.enabled Expected boolean",
+  "null": "install.autoscaling.vpa.enabled Expected boolean",
+  "[]": "install.autoscaling.vpa.enabled Expected boolean",
+  "{unknown: 1}": "install.autoscaling.vpa.enabled Expected boolean"
+ },
+ "autoscaling.vpa.recommender.image.repository": {
+  "-1": "install.autoscaling.vpa.recommender.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.vpa.recommender.image.repository must not be empty",
+  "null": "install.autoscaling.vpa.recommender.image.repository Expected string",
+  "[]": "install.autoscaling.vpa.recommender.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.image.repository Expected string"
+ },
+ "autoscaling.vpa.recommender.image.tag": {
+  "-1": "install.autoscaling.vpa.recommender.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.recommender.image.tag Expected string",
+  "[]": "install.autoscaling.vpa.recommender.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.image.tag Expected string"
+ },
+ "autoscaling.vpa.recommender.image.digest": {
+  "-1": "install.autoscaling.vpa.recommender.image.digest Expected string",
+  "\"?\"": "install.autoscaling.vpa.recommender.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.recommender.image.digest Expected string",
+  "[]": "install.autoscaling.vpa.recommender.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.image.digest Expected string"
+ },
+ "autoscaling.vpa.recommender.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.recommender.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.vpa.recommender.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.vpa.recommender.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.recommender.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.recommender.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.vpa.recommender.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.recommender.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.recommender.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.recommender.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.vpa.updater.image.repository": {
+  "-1": "install.autoscaling.vpa.updater.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.vpa.updater.image.repository must not be empty",
+  "null": "install.autoscaling.vpa.updater.image.repository Expected string",
+  "[]": "install.autoscaling.vpa.updater.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.image.repository Expected string"
+ },
+ "autoscaling.vpa.updater.image.tag": {
+  "-1": "install.autoscaling.vpa.updater.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.updater.image.tag Expected string",
+  "[]": "install.autoscaling.vpa.updater.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.image.tag Expected string"
+ },
+ "autoscaling.vpa.updater.image.digest": {
+  "-1": "install.autoscaling.vpa.updater.image.digest Expected string",
+  "\"?\"": "install.autoscaling.vpa.updater.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.updater.image.digest Expected string",
+  "[]": "install.autoscaling.vpa.updater.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.image.digest Expected string"
+ },
+ "autoscaling.vpa.updater.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.updater.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.vpa.updater.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.vpa.updater.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.updater.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.updater.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.vpa.updater.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.updater.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.updater.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.updater.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.vpa.admissionController.image.repository": {
+  "-1": "install.autoscaling.vpa.admissionController.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.vpa.admissionController.image.repository must not be empty",
+  "null": "install.autoscaling.vpa.admissionController.image.repository Expected string",
+  "[]": "install.autoscaling.vpa.admissionController.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.image.repository Expected string"
+ },
+ "autoscaling.vpa.admissionController.image.tag": {
+  "-1": "install.autoscaling.vpa.admissionController.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.admissionController.image.tag Expected string",
+  "[]": "install.autoscaling.vpa.admissionController.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.image.tag Expected string"
+ },
+ "autoscaling.vpa.admissionController.image.digest": {
+  "-1": "install.autoscaling.vpa.admissionController.image.digest Expected string",
+  "\"?\"": "install.autoscaling.vpa.admissionController.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.admissionController.image.digest Expected string",
+  "[]": "install.autoscaling.vpa.admissionController.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.image.digest Expected string"
+ },
+ "autoscaling.vpa.admissionController.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.admissionController.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.vpa.admissionController.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.vpa.admissionController.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.admissionController.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.admissionController.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.vpa.admissionController.resources.limits.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.admissionController.resources.limits.memory Expected string | number",
+  "[]": "install.autoscaling.vpa.admissionController.resources.limits.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.vpa.admissionController.resources.limits.memory Expected string | number"
+ },
+ "autoscaling.vpa.certgenImage.repository": {
+  "-1": "install.autoscaling.vpa.certgenImage.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.vpa.certgenImage.repository must not be empty",
+  "null": "install.autoscaling.vpa.certgenImage.repository Expected string",
+  "[]": "install.autoscaling.vpa.certgenImage.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.certgenImage.repository Expected string"
+ },
+ "autoscaling.vpa.certgenImage.tag": {
+  "-1": "install.autoscaling.vpa.certgenImage.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.certgenImage.tag Expected string",
+  "[]": "install.autoscaling.vpa.certgenImage.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.certgenImage.tag Expected string"
+ },
+ "autoscaling.vpa.certgenImage.digest": {
+  "-1": "install.autoscaling.vpa.certgenImage.digest Expected string",
+  "\"?\"": "install.autoscaling.vpa.certgenImage.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.vpa.certgenImage.digest Expected string",
+  "[]": "install.autoscaling.vpa.certgenImage.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.vpa.certgenImage.digest Expected string"
+ },
+ "autoscaling.preemption": {
+  "-1": "install.autoscaling.preemption Expected boolean",
+  "\"?\"": "install.autoscaling.preemption Expected boolean",
+  "\"\"": "install.autoscaling.preemption Expected boolean",
+  "null": "install.autoscaling.preemption Expected boolean",
+  "[]": "install.autoscaling.preemption Expected boolean",
+  "{unknown: 1}": "install.autoscaling.preemption Expected boolean"
+ },
+ "autoscaling.headroom.scaling.min": {
+  "-1": "install.autoscaling.headroom.scaling.min must be a number of replicas, 0 or more",
+  "\"?\"": "install.autoscaling.headroom.scaling.min Expected number",
+  "\"\"": "install.autoscaling.headroom.scaling.min Expected number",
+  "null": "install.autoscaling.headroom.scaling.min Expected number",
+  "[]": "install.autoscaling.headroom.scaling.min Expected number",
+  "{unknown: 1}": "install.autoscaling.headroom.scaling.min Expected number"
+ },
+ "autoscaling.headroom.scaling.max": {
+  "-1": "install.autoscaling.headroom.scaling.max must be a number of replicas, 0 or more",
+  "\"?\"": "install.autoscaling.headroom.scaling.max Expected number",
+  "\"\"": "install.autoscaling.headroom.scaling.max Expected number",
+  "null": "install.autoscaling.headroom.scaling.max Expected number",
+  "[]": "install.autoscaling.headroom.scaling.max Expected number",
+  "{unknown: 1}": "install.autoscaling.headroom.scaling.max Expected number"
+ },
+ "autoscaling.headroom.image.repository": {
+  "-1": "install.autoscaling.headroom.image.repository Expected string",
+  "\"?\"": "taken",
+  "\"\"": "install.autoscaling.headroom.image.repository must not be empty",
+  "null": "install.autoscaling.headroom.image.repository Expected string",
+  "[]": "install.autoscaling.headroom.image.repository Expected string",
+  "{unknown: 1}": "install.autoscaling.headroom.image.repository Expected string"
+ },
+ "autoscaling.headroom.image.tag": {
+  "-1": "install.autoscaling.headroom.image.tag Expected string",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.headroom.image.tag Expected string",
+  "[]": "install.autoscaling.headroom.image.tag Expected string",
+  "{unknown: 1}": "install.autoscaling.headroom.image.tag Expected string"
+ },
+ "autoscaling.headroom.image.digest": {
+  "-1": "install.autoscaling.headroom.image.digest Expected string",
+  "\"?\"": "install.autoscaling.headroom.image.digest must be a sha256 digest, or empty",
+  "\"\"": "taken",
+  "null": "install.autoscaling.headroom.image.digest Expected string",
+  "[]": "install.autoscaling.headroom.image.digest Expected string",
+  "{unknown: 1}": "install.autoscaling.headroom.image.digest Expected string"
+ },
+ "autoscaling.headroom.resources.requests.cpu": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.headroom.resources.requests.cpu Expected string | number",
+  "[]": "install.autoscaling.headroom.resources.requests.cpu Expected string | number",
+  "{unknown: 1}": "install.autoscaling.headroom.resources.requests.cpu Expected string | number"
+ },
+ "autoscaling.headroom.resources.requests.memory": {
+  "-1": "taken",
+  "\"?\"": "taken",
+  "\"\"": "taken",
+  "null": "install.autoscaling.headroom.resources.requests.memory Expected string | number",
+  "[]": "install.autoscaling.headroom.resources.requests.memory Expected string | number",
+  "{unknown: 1}": "install.autoscaling.headroom.resources.requests.memory Expected string | number"
+ },
+ "autoscaling.headroom.resources.limits": {
+  "-1": "install.autoscaling.headroom.resources.limits Expected object",
+  "\"?\"": "install.autoscaling.headroom.resources.limits Expected object",
+  "\"\"": "install.autoscaling.headroom.resources.limits Expected object",
+  "null": "install.autoscaling.headroom.resources.limits Expected object",
+  "[]": "install.autoscaling.headroom.resources.limits Expected object",
+  "{unknown: 1}": "taken"
+ }
+}

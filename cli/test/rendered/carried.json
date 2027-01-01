@@ -1,0 +1,1057 @@
+{
+ "a first installation": {
+  "Deployment/alasio/alasio › spec › template › metadata › annotations": [{"checksum/telegram":"0123456789abcdef"},"nothing"],
+  "ConfigMap/alasio/alasio-sandbox-gateway › data › config.json › json › snapshots": [
+   {
+    "liveEverySeconds": 600,
+    "releases": [
+     {"release":"20261230.0-eaucoin.3","runtimeClassName":"gvisor-20261230-0-eaucoin-3","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20261230.0-eaucoin.2","runtimeClassName":"gvisor-20261230-0-eaucoin-2","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20261102.0-eaucoin.20","runtimeClassName":"gvisor-20261102-0-eaucoin-20","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20260101.0","runtimeClassName":"gvisor-20260101-0","gofer":null,"standby":false}
+    ],
+    "templates": {
+     "none": {
+      "current": {
+       "metadata": {
+        "labels": {
+         "app.kubernetes.io/part-of": "alasio",
+         "app.kubernetes.io/instance": "alasio",
+         "app.kubernetes.io/component": "session",
+         "alasio.dev/net-mode": "none",
+         "alasio.dev/pool": "sandboxes-none",
+         "alasio.dev/free": "true",
+         "alasio.dev/movable": "true"
+        },
+        "annotations": {
+         "dev.gvisor.spec.mount.tmp.share": "container",
+         "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+         "dev.gvisor.spec.mount.tmp.options": "rw",
+         "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+         "alasio.dev/session-template": "b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4"
+        }
+       },
+       "spec": {
+        "runtimeClassName": "gvisor",
+        "priorityClassName": "alasio-turn",
+        "terminationGracePeriodSeconds": 120,
+        "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+        "dnsPolicy": "None",
+        "dnsConfig": {"nameservers":["127.0.0.1"]},
+        "containers": [
+         {
+          "name": "bayma",
+          "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+          "imagePullPolicy": "IfNotPresent",
+          "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+          "args": [
+           "mcp-http",
+           "--host",
+           "0.0.0.0",
+           "--port",
+           "7290",
+           "--state-dir",
+           "/attach/ws/home/.bayma",
+           "--token-file",
+           "/attach/token",
+           "--telemetry-token-file",
+           "/attach/token",
+           "--checkpoint-reuse",
+           "on",
+           "--stop-wait-ms",
+           "90000"
+          ],
+          "workingDir": "/attach",
+          "env": [
+           {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+           {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+           {"name":"HOME","value":"/home/agent"},
+           {"name":"USER","value":"agent"},
+           {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+          ],
+          "ports": [{"name":"mcp","containerPort":7290}],
+          "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+          "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+          "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+         }
+        ],
+        "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+       }
+      },
+      "previous": null
+     },
+     "full": {
+      "current": {
+       "metadata": {
+        "labels": {
+         "app.kubernetes.io/part-of": "alasio",
+         "app.kubernetes.io/instance": "alasio",
+         "app.kubernetes.io/component": "session",
+         "alasio.dev/net-mode": "full",
+         "alasio.dev/pool": "sandboxes-full",
+         "alasio.dev/free": "true",
+         "alasio.dev/movable": "true"
+        },
+        "annotations": {
+         "dev.gvisor.spec.mount.tmp.share": "container",
+         "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+         "dev.gvisor.spec.mount.tmp.options": "rw",
+         "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+         "alasio.dev/session-template": "963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a"
+        }
+       },
+       "spec": {
+        "runtimeClassName": "gvisor",
+        "priorityClassName": "alasio-turn",
+        "terminationGracePeriodSeconds": 120,
+        "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+        "dnsPolicy": "None",
+        "dnsConfig": {"nameservers":["1.1.1.1","8.8.8.8"]},
+        "containers": [
+         {
+          "name": "bayma",
+          "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+          "imagePullPolicy": "IfNotPresent",
+          "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+          "args": [
+           "mcp-http",
+           "--host",
+           "0.0.0.0",
+           "--port",
+           "7290",
+           "--state-dir",
+           "/attach/ws/home/.bayma",
+           "--token-file",
+           "/attach/token",
+           "--telemetry-token-file",
+           "/attach/token",
+           "--checkpoint-reuse",
+           "on",
+           "--stop-wait-ms",
+           "90000"
+          ],
+          "workingDir": "/attach",
+          "env": [
+           {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+           {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+           {"name":"HOME","value":"/home/agent"},
+           {"name":"USER","value":"agent"},
+           {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+          ],
+          "ports": [{"name":"mcp","containerPort":7290}],
+          "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+          "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+          "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+         }
+        ],
+        "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+       }
+      },
+      "previous": null
+     }
+    }
+   },
+   "nothing"
+  ],
+  "Deployment/alasio/alasio-sandbox-gateway › spec › template › metadata › annotations › checksum/config": ["820ab8e225a19d9387b581b6631e4726d5bf4f66dc283bcedfbb07b1ed37737e","8a40b548dba72905161fc21689ab463ac9496cbfd247eaca96bc73c56d189c2e"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › metadata › annotations › alasio.dev/policy-revision": ["55c700a60f3138ab","0374934128f65784"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part6 › expression": [
+   "…/attach/token\",\"--checkpoint-reuse\",\"on\",\"--stop-wait-ms\",\"90000\"] && \"workingDir\" in object.spec[\"contai…",
+   "…/attach/token\",\"--checkpoint-reuse\",\"on\"] && \"workingDir\" in object.spec[\"contai…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part8": [
+   {
+    "name": "part8",
+    "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"command\",\"args\",\"workingDir\",\"env\",\"ports\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"bayma\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio-agent:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"command\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"command\"] == [\"/usr/bin/prlimit\",\"--core=0:\",\"--\",\"/usr/bin/tini\",\"-s\",\"--\",\"/usr/local/bin/alasio-start\",\"node\",\"--no-memory-reducer\",\"--expose-gc\",\"/opt/bayma/bayma.js\"] && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"mcp-http\",\"--host\",\"0.0.0.0\",\"--port\",\"7290\",\"--state-dir\",\"/attach/ws/home/.bayma\",\"--token-file\",\"/attach/token\",\"--telemetry-token-file\",\"/attach/token\",\"--checkpoint-reuse\",\"on\",\"--stop-wait-ms\",\"90000\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/attach\" && \"env\" in object.spec[\"containers\"][0] && variables.part4 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"volumeMounts\"] == [dyn({\"name\":\"attach\",\"mountPath\":\"/attach\",\"mountPropagation\":\"HostToContainer\"}),dyn({\"name\":\"tmp\",\"mountPath\":\"/tmp\"})] && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part9": [
+   {
+    "name": "part9",
+    "expression": "object.spec[\"volumes\"][0][\"hostPath\"].all(key, key in [\"path\",\"type\"]) && \"path\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"path\"] == \"/var/lib/alasio/attach/\" + object.metadata.namespace + \"/\" + object.metadata.name && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && \"type\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"type\"] == \"Directory\""
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part10": [
+   {
+    "name": "part10",
+    "expression": "size(object.spec[\"volumes\"]) == 2 && object.spec[\"volumes\"][0].all(key, key in [\"name\",\"hostPath\"]) && \"name\" in object.spec[\"volumes\"][0] && object.spec[\"volumes\"][0][\"name\"] == \"attach\" && \"hostPath\" in object.spec[\"volumes\"][0] && variables.part9 && object.spec[\"volumes\"][1] == {\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})}"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part11": [
+   {
+    "name": "part11",
+    "expression": "type(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"][0]) == string && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"][0].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part12": [
+   {
+    "name": "part12",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0].all(key, key in [\"key\",\"operator\",\"values\"]) && \"key\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"key\"] == \"metadata.name\" && \"operator\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"operator\"] == \"In\" && \"values\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"]) == 1 && variables.part11"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part13": [
+   {
+    "name": "part13",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0].all(key, key in [\"matchFields\"]) && \"matchFields\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"]) == 1 && variables.part12"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part14": [
+   {
+    "name": "part14",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"].all(key, key in [\"nodeSelectorTerms\"]) && \"nodeSelectorTerms\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"]) == 1 && variables.part13"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part15": [
+   {
+    "name": "part15",
+    "expression": "object.spec[\"affinity\"].all(key, key in [\"nodeAffinity\"]) && \"nodeAffinity\" in object.spec[\"affinity\"] && object.spec[\"affinity\"][\"nodeAffinity\"].all(key, key in [\"requiredDuringSchedulingIgnoredDuringExecution\"]) && \"requiredDuringSchedulingIgnoredDuringExecution\" in object.spec[\"affinity\"][\"nodeAffinity\"] && variables.part14"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part16": [
+   {
+    "name": "part16",
+    "expression": "type(variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"]) == string && variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"].startsWith(\"/var/lib/alasio/snapshots/alasio-sessions/\" + variables.annotations[\"alasio.dev/binding-key\"].substring(10) + \"/\") && variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"].substring(size(\"/var/lib/alasio/snapshots/alasio-sessions/\" + variables.annotations[\"alasio.dev/binding-key\"].substring(10) + \"/\")).matches(\"^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}$\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part17": [
+   {
+    "name": "part17",
+    "expression": "object.spec[\"volumes\"][0][\"hostPath\"].all(key, key in [\"path\",\"type\"]) && \"path\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"path\"] == \"/var/lib/alasio/attach/\" + object.metadata.namespace + \"/\" + object.metadata.name && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && \"type\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"type\"] == \"DirectoryOrCreate\""
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part18": [
+   {
+    "name": "part18",
+    "expression": "size(object.spec[\"volumes\"]) == 2 && object.spec[\"volumes\"][0].all(key, key in [\"name\",\"hostPath\"]) && \"name\" in object.spec[\"volumes\"][0] && object.spec[\"volumes\"][0][\"name\"] == \"attach\" && \"hostPath\" in object.spec[\"volumes\"][0] && variables.part17 && object.spec[\"volumes\"][1] == {\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})}"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › made0 › expression": [
+   "…\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && (!(\"vpaObservedContainers\" in varia…",
+   "…\"runtimeClassName\",\"priorityClassName\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"terminationGracePeriodSeconds\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"terminationGracePeriodSeconds\" in object.spec) || object.spec[\"terminationGracePeriodSeconds\"] == 30) && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && (!(\"vpaObservedContainers\" in varia…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › made1 › expression": [
+   "…\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && (!(\"vpaObservedContainers\" in varia…",
+   "…\"runtimeClassName\",\"priorityClassName\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"terminationGracePeriodSeconds\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"terminationGracePeriodSeconds\" in object.spec) || object.spec[\"terminationGracePeriodSeconds\"] == 30) && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && (!(\"vpaObservedContainers\" in varia…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored0": [
+   {
+    "name": "restored0",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored1": [
+   {
+    "name": "restored1",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby0": [
+   {
+    "name": "standby0",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby1": [
+   {
+    "name": "standby1",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 0 › message": ["a probe of whether this policy holds pods, at revision 55c700a60f3138ab","a probe of whether this policy holds pods, at revision 0374934128f65784"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 2 › expression": [
+   "request.operation != 'CREATE' || !variables.pooled || variables.made0 || variables.made1 || (request.namespace == \"alasio-sessions\" && request.userInfo.username == \"system:serviceaccount:alasio:alasio-sandbox-gateway\" && (variables.restored0 || variables.restored1 || variables.standby0 || variables.standby1))",
+   "request.operation != 'CREATE' || !variables.pooled || variables.made0 || variables.made1"
+  ],
+  "ValidatingAdmissionPolicy/alasio-readiness-conditions": [
+   {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicy",
+    "metadata": {
+     "name": "alasio-readiness-conditions",
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "alasio"
+     }
+    },
+    "spec": {
+     "failurePolicy": "Fail",
+     "matchConstraints": {"resourceRules":[{"apiGroups":[""],"resources":["pods/status"],"operations":["UPDATE"],"apiVersions":["*"]}]},
+     "matchConditions": [{"name":"by-alasio","expression":"request.userInfo.username == \"system:serviceaccount:alasio:alasio-sandbox-gateway\""}],
+     "validations": [
+      {
+       "expression": "\"alasio.dev/pool\" in object.metadata.?labels.orValue({}) && object.status.?conditions.orValue([]).all(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"]) || object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))",
+       "message": "the sandbox gateway sets the status of no pod but its pools', and of a condition none but those its readiness gates name"
+      },
+      {
+       "expression": "object.status.?conditions.orValue([]).filter(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"])) == oldObject.status.?conditions.orValue([]).filter(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"])) && object.status.?conditions.orValue([]).all(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"]) || condition.status == \"True\")",
+       "message": "the sandbox gateway sets no condition of a pod's but alasio.dev/resumed and alasio.dev/serving, and those true"
+      },
+      {
+       "expression": "(has(object.status.containerStatuses) ? has(oldObject.status.containerStatuses) && object.status.containerStatuses == oldObject.status.containerStatuses : !has(oldObject.status.containerStatuses)) && (has(object.status.ephemeralContainerStatuses) ? has(oldObject.status.ephemeralContainerStatuses) && object.status.ephemeralContainerStatuses == oldObject.status.ephemeralContainerStatuses : !has(oldObject.status.ephemeralContainerStatuses)) && (has(object.status.hostIP) ? has(oldObject.status.hostIP) && object.status.hostIP == oldObject.status.hostIP : !has(oldObject.status.hostIP)) && (has(object.status.hostIPs) ? has(oldObject.status.hostIPs) && object.status.hostIPs == oldObject.status.hostIPs : !has(oldObject.status.hostIPs)) && (has(object.status.initContainerStatuses) ? has(oldObject.status.initContainerStatuses) && object.status.initContainerStatuses == oldObject.status.initContainerStatuses : !has(oldObject.status.initContainerStatuses)) && (has(object.status.message) ? has(oldObject.status.message) && object.status.message == oldObject.status.message : !has(oldObject.status.message)) && (has(object.status.nominatedNodeName) ? has(oldObject.status.nominatedNodeName) && object.status.nominatedNodeName == oldObject.status.nominatedNodeName : !has(oldObject.status.nominatedNodeName)) && (has(object.status.phase) ? has(oldObject.status.phase) && object.status.phase == oldObject.status.phase : !has(oldObject.status.phase)) && (has(object.status.podIP) ? has(oldObject.status.podIP) && object.status.podIP == oldObject.status.podIP : !has(oldObject.status.podIP)) && (has(object.status.podIPs) ? has(oldObject.status.podIPs) && object.status.podIPs == oldObject.status.podIPs : !has(oldObject.status.podIPs)) && (has(object.status.qosClass) ? has(oldObject.status.qosClass) && object.status.qosClass == oldObject.status.qosClass : !has(oldObject.status.qosClass)) && (has(object.status.reason) ? has(oldObject.status.reason) && object.status.reason == oldObject.status.reason : !has(oldObject.status.reason)) && (has(object.status.startTime) ? has(oldObject.status.startTime) && object.status.startTime == oldObject.status.startTime : !has(oldObject.status.startTime)) && object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) && object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({})",
+       "message": "the sandbox gateway changes nothing of a pod's status but its conditions, nor its labels or annotations"
+      }
+     ]
+    }
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicyBinding/alasio-readiness-conditions": [
+   {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicyBinding",
+    "metadata": {
+     "name": "alasio-readiness-conditions",
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "alasio"
+     }
+    },
+    "spec": {"policyName":"alasio-readiness-conditions","validationActions":["Deny"]}
+   },
+   "nothing"
+  ],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › metadata › annotations › dev.gvisor.internal.cpufeatures": ["avx2,sse4_2","nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › metadata › annotations › alasio.dev/session-template": ["b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4","nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › spec › terminationGracePeriodSeconds": [120,"nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › spec › containers › bayma › args": [
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on",
+    "--stop-wait-ms",
+    "90000"
+   ],
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on"
+   ]
+  ],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › metadata › annotations › dev.gvisor.internal.cpufeatures": ["avx2,sse4_2","nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › metadata › annotations › alasio.dev/session-template": ["963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a","nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › spec › terminationGracePeriodSeconds": [120,"nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › spec › containers › bayma › args": [
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on",
+    "--stop-wait-ms",
+    "90000"
+   ],
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on"
+   ]
+  ],
+  "DaemonSet/alasio/alasio-workspace-mount › spec › template › metadata › annotations › checksum/storage-services": ["e85eae4a5bbcf3a1","a3332db0924ad54a"],
+  "NetworkPolicy/alasio/alasio-node-agent › spec › egress › {\"to\":[{\"ipBlock\":{\"cidr\":\"192.0.2.1/32\"}}],\"ports\":[{\"protocol\":\"TCP\",\"port\":6443}]}": [{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"protocol":"TCP","port":6443}]},"nothing"],
+  "NetworkPolicy/alasio/alasio-sandbox-gateway › spec › egress › 7 › to": [[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"nothing"],
+  "NetworkPolicy/alasio/alasio-sandbox-gateway › spec › egress › 7 › ports": [[{"protocol":"TCP","port":6443}],"nothing"],
+  "NetworkPolicy/alasio/alasio-receiver › spec › egress › 2 › to": [[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"nothing"],
+  "NetworkPolicy/alasio/alasio-receiver › spec › egress › 2 › ports": [[{"protocol":"TCP","port":6443}],"nothing"]
+ },
+ "with no cpuBaseline found": {
+  "ConfigMap/alasio/alasio-sandbox-gateway › data › config.json › json › snapshots": [
+   {
+    "liveEverySeconds": 600,
+    "releases": [
+     {"release":"20261230.0-eaucoin.3","runtimeClassName":"gvisor-20261230-0-eaucoin-3","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20261230.0-eaucoin.2","runtimeClassName":"gvisor-20261230-0-eaucoin-2","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20261102.0-eaucoin.20","runtimeClassName":"gvisor-20261102-0-eaucoin-20","gofer":{"transport":"socket","pagesRetry":true},"standby":true},
+     {"release":"20260101.0","runtimeClassName":"gvisor-20260101-0","gofer":null,"standby":false}
+    ],
+    "templates": {
+     "none": {
+      "current": {
+       "metadata": {
+        "labels": {
+         "app.kubernetes.io/part-of": "alasio",
+         "app.kubernetes.io/instance": "alasio",
+         "app.kubernetes.io/component": "session",
+         "alasio.dev/net-mode": "none",
+         "alasio.dev/pool": "sandboxes-none",
+         "alasio.dev/free": "true",
+         "alasio.dev/movable": "true"
+        },
+        "annotations": {
+         "dev.gvisor.spec.mount.tmp.share": "container",
+         "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+         "dev.gvisor.spec.mount.tmp.options": "rw",
+         "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+         "alasio.dev/session-template": "b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4"
+        }
+       },
+       "spec": {
+        "runtimeClassName": "gvisor",
+        "priorityClassName": "alasio-turn",
+        "terminationGracePeriodSeconds": 120,
+        "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+        "dnsPolicy": "None",
+        "dnsConfig": {"nameservers":["127.0.0.1"]},
+        "containers": [
+         {
+          "name": "bayma",
+          "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+          "imagePullPolicy": "IfNotPresent",
+          "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+          "args": [
+           "mcp-http",
+           "--host",
+           "0.0.0.0",
+           "--port",
+           "7290",
+           "--state-dir",
+           "/attach/ws/home/.bayma",
+           "--token-file",
+           "/attach/token",
+           "--telemetry-token-file",
+           "/attach/token",
+           "--checkpoint-reuse",
+           "on",
+           "--stop-wait-ms",
+           "90000"
+          ],
+          "workingDir": "/attach",
+          "env": [
+           {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+           {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+           {"name":"HOME","value":"/home/agent"},
+           {"name":"USER","value":"agent"},
+           {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+          ],
+          "ports": [{"name":"mcp","containerPort":7290}],
+          "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+          "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+          "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+         }
+        ],
+        "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+       }
+      },
+      "previous": null
+     },
+     "full": {
+      "current": {
+       "metadata": {
+        "labels": {
+         "app.kubernetes.io/part-of": "alasio",
+         "app.kubernetes.io/instance": "alasio",
+         "app.kubernetes.io/component": "session",
+         "alasio.dev/net-mode": "full",
+         "alasio.dev/pool": "sandboxes-full",
+         "alasio.dev/free": "true",
+         "alasio.dev/movable": "true"
+        },
+        "annotations": {
+         "dev.gvisor.spec.mount.tmp.share": "container",
+         "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+         "dev.gvisor.spec.mount.tmp.options": "rw",
+         "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+         "alasio.dev/session-template": "963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a"
+        }
+       },
+       "spec": {
+        "runtimeClassName": "gvisor",
+        "priorityClassName": "alasio-turn",
+        "terminationGracePeriodSeconds": 120,
+        "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+        "dnsPolicy": "None",
+        "dnsConfig": {"nameservers":["1.1.1.1","8.8.8.8"]},
+        "containers": [
+         {
+          "name": "bayma",
+          "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+          "imagePullPolicy": "IfNotPresent",
+          "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+          "args": [
+           "mcp-http",
+           "--host",
+           "0.0.0.0",
+           "--port",
+           "7290",
+           "--state-dir",
+           "/attach/ws/home/.bayma",
+           "--token-file",
+           "/attach/token",
+           "--telemetry-token-file",
+           "/attach/token",
+           "--checkpoint-reuse",
+           "on",
+           "--stop-wait-ms",
+           "90000"
+          ],
+          "workingDir": "/attach",
+          "env": [
+           {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+           {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+           {"name":"HOME","value":"/home/agent"},
+           {"name":"USER","value":"agent"},
+           {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+          ],
+          "ports": [{"name":"mcp","containerPort":7290}],
+          "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+          "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+          "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+         }
+        ],
+        "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+       }
+      },
+      "previous": null
+     }
+    }
+   },
+   "nothing"
+  ],
+  "Deployment/alasio/alasio-sandbox-gateway › spec › template › metadata › annotations › checksum/config": ["820ab8e225a19d9387b581b6631e4726d5bf4f66dc283bcedfbb07b1ed37737e","8a40b548dba72905161fc21689ab463ac9496cbfd247eaca96bc73c56d189c2e"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › metadata › annotations › alasio.dev/policy-revision": ["55c700a60f3138ab","0374934128f65784"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part6 › expression": [
+   "…/attach/token\",\"--checkpoint-reuse\",\"on\",\"--stop-wait-ms\",\"90000\"] && \"workingDir\" in object.spec[\"contai…",
+   "…/attach/token\",\"--checkpoint-reuse\",\"on\"] && \"workingDir\" in object.spec[\"contai…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part8": [
+   {
+    "name": "part8",
+    "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"command\",\"args\",\"workingDir\",\"env\",\"ports\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"bayma\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio-agent:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"command\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"command\"] == [\"/usr/bin/prlimit\",\"--core=0:\",\"--\",\"/usr/bin/tini\",\"-s\",\"--\",\"/usr/local/bin/alasio-start\",\"node\",\"--no-memory-reducer\",\"--expose-gc\",\"/opt/bayma/bayma.js\"] && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"mcp-http\",\"--host\",\"0.0.0.0\",\"--port\",\"7290\",\"--state-dir\",\"/attach/ws/home/.bayma\",\"--token-file\",\"/attach/token\",\"--telemetry-token-file\",\"/attach/token\",\"--checkpoint-reuse\",\"on\",\"--stop-wait-ms\",\"90000\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/attach\" && \"env\" in object.spec[\"containers\"][0] && variables.part4 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"volumeMounts\"] == [dyn({\"name\":\"attach\",\"mountPath\":\"/attach\",\"mountPropagation\":\"HostToContainer\"}),dyn({\"name\":\"tmp\",\"mountPath\":\"/tmp\"})] && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part9": [
+   {
+    "name": "part9",
+    "expression": "object.spec[\"volumes\"][0][\"hostPath\"].all(key, key in [\"path\",\"type\"]) && \"path\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"path\"] == \"/var/lib/alasio/attach/\" + object.metadata.namespace + \"/\" + object.metadata.name && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && \"type\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"type\"] == \"Directory\""
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part10": [
+   {
+    "name": "part10",
+    "expression": "size(object.spec[\"volumes\"]) == 2 && object.spec[\"volumes\"][0].all(key, key in [\"name\",\"hostPath\"]) && \"name\" in object.spec[\"volumes\"][0] && object.spec[\"volumes\"][0][\"name\"] == \"attach\" && \"hostPath\" in object.spec[\"volumes\"][0] && variables.part9 && object.spec[\"volumes\"][1] == {\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})}"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part11": [
+   {
+    "name": "part11",
+    "expression": "type(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"][0]) == string && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"][0].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part12": [
+   {
+    "name": "part12",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0].all(key, key in [\"key\",\"operator\",\"values\"]) && \"key\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"key\"] == \"metadata.name\" && \"operator\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"operator\"] == \"In\" && \"values\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"][0][\"values\"]) == 1 && variables.part11"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part13": [
+   {
+    "name": "part13",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0].all(key, key in [\"matchFields\"]) && \"matchFields\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"][0][\"matchFields\"]) == 1 && variables.part12"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part14": [
+   {
+    "name": "part14",
+    "expression": "object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"].all(key, key in [\"nodeSelectorTerms\"]) && \"nodeSelectorTerms\" in object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"] && size(object.spec[\"affinity\"][\"nodeAffinity\"][\"requiredDuringSchedulingIgnoredDuringExecution\"][\"nodeSelectorTerms\"]) == 1 && variables.part13"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part15": [
+   {
+    "name": "part15",
+    "expression": "object.spec[\"affinity\"].all(key, key in [\"nodeAffinity\"]) && \"nodeAffinity\" in object.spec[\"affinity\"] && object.spec[\"affinity\"][\"nodeAffinity\"].all(key, key in [\"requiredDuringSchedulingIgnoredDuringExecution\"]) && \"requiredDuringSchedulingIgnoredDuringExecution\" in object.spec[\"affinity\"][\"nodeAffinity\"] && variables.part14"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part16": [
+   {
+    "name": "part16",
+    "expression": "type(variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"]) == string && variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"].startsWith(\"/var/lib/alasio/snapshots/alasio-sessions/\" + variables.annotations[\"alasio.dev/binding-key\"].substring(10) + \"/\") && variables.annotations[\"dev.gvisor.internal.restore.host-image-path\"].substring(size(\"/var/lib/alasio/snapshots/alasio-sessions/\" + variables.annotations[\"alasio.dev/binding-key\"].substring(10) + \"/\")).matches(\"^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}$\")"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part17": [
+   {
+    "name": "part17",
+    "expression": "object.spec[\"volumes\"][0][\"hostPath\"].all(key, key in [\"path\",\"type\"]) && \"path\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"path\"] == \"/var/lib/alasio/attach/\" + object.metadata.namespace + \"/\" + object.metadata.name && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && \"type\" in object.spec[\"volumes\"][0][\"hostPath\"] && object.spec[\"volumes\"][0][\"hostPath\"][\"type\"] == \"DirectoryOrCreate\""
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › part18": [
+   {
+    "name": "part18",
+    "expression": "size(object.spec[\"volumes\"]) == 2 && object.spec[\"volumes\"][0].all(key, key in [\"name\",\"hostPath\"]) && \"name\" in object.spec[\"volumes\"][0] && object.spec[\"volumes\"][0][\"name\"] == \"attach\" && \"hostPath\" in object.spec[\"volumes\"][0] && variables.part17 && object.spec[\"volumes\"][1] == {\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})}"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › made0 › expression": [
+   "…\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && (!(\"vpaObservedContainers\" in varia…",
+   "…\"runtimeClassName\",\"priorityClassName\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"terminationGracePeriodSeconds\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"terminationGracePeriodSeconds\" in object.spec) || object.spec[\"terminationGracePeriodSeconds\"] == 30) && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && (!(\"vpaObservedContainers\" in varia…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › made1 › expression": [
+   "…\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && (!(\"vpaObservedContainers\" in varia…",
+   "…\"runtimeClassName\",\"priorityClassName\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"terminationGracePeriodSeconds\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && object.spec[\"runtimeClassName\"] == \"gvisor\" && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part6 && \"volumes\" in object.spec && object.spec[\"volumes\"] == [dyn({\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})}),dyn({\"name\":dyn(\"tmp\"),\"emptyDir\":dyn({\"sizeLimit\":\"2Gi\"})})] && \"tolerations\" in object.spec && variables.part7 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"terminationGracePeriodSeconds\" in object.spec) || object.spec[\"terminationGracePeriodSeconds\"] == 30) && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && (!(\"vpaObservedContainers\" in varia…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored0": [
+   {
+    "name": "restored0",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored1": [
+   {
+    "name": "restored1",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby0": [
+   {
+    "name": "standby0",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby1": [
+   {
+    "name": "standby1",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 0 › message": ["a probe of whether this policy holds pods, at revision 55c700a60f3138ab","a probe of whether this policy holds pods, at revision 0374934128f65784"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 2 › expression": [
+   "request.operation != 'CREATE' || !variables.pooled || variables.made0 || variables.made1 || (request.namespace == \"alasio-sessions\" && request.userInfo.username == \"system:serviceaccount:alasio:alasio-sandbox-gateway\" && (variables.restored0 || variables.restored1 || variables.standby0 || variables.standby1))",
+   "request.operation != 'CREATE' || !variables.pooled || variables.made0 || variables.made1"
+  ],
+  "ValidatingAdmissionPolicy/alasio-readiness-conditions": [
+   {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicy",
+    "metadata": {
+     "name": "alasio-readiness-conditions",
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "alasio"
+     }
+    },
+    "spec": {
+     "failurePolicy": "Fail",
+     "matchConstraints": {"resourceRules":[{"apiGroups":[""],"resources":["pods/status"],"operations":["UPDATE"],"apiVersions":["*"]}]},
+     "matchConditions": [{"name":"by-alasio","expression":"request.userInfo.username == \"system:serviceaccount:alasio:alasio-sandbox-gateway\""}],
+     "validations": [
+      {
+       "expression": "\"alasio.dev/pool\" in object.metadata.?labels.orValue({}) && object.status.?conditions.orValue([]).all(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"]) || object.spec.?readinessGates.orValue([]).exists(gate, gate.conditionType == condition.type))",
+       "message": "the sandbox gateway sets the status of no pod but its pools', and of a condition none but those its readiness gates name"
+      },
+      {
+       "expression": "object.status.?conditions.orValue([]).filter(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"])) == oldObject.status.?conditions.orValue([]).filter(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"])) && object.status.?conditions.orValue([]).all(condition, !(condition.type in [\"alasio.dev/resumed\", \"alasio.dev/serving\"]) || condition.status == \"True\")",
+       "message": "the sandbox gateway sets no condition of a pod's but alasio.dev/resumed and alasio.dev/serving, and those true"
+      },
+      {
+       "expression": "(has(object.status.containerStatuses) ? has(oldObject.status.containerStatuses) && object.status.containerStatuses == oldObject.status.containerStatuses : !has(oldObject.status.containerStatuses)) && (has(object.status.ephemeralContainerStatuses) ? has(oldObject.status.ephemeralContainerStatuses) && object.status.ephemeralContainerStatuses == oldObject.status.ephemeralContainerStatuses : !has(oldObject.status.ephemeralContainerStatuses)) && (has(object.status.hostIP) ? has(oldObject.status.hostIP) && object.status.hostIP == oldObject.status.hostIP : !has(oldObject.status.hostIP)) && (has(object.status.hostIPs) ? has(oldObject.status.hostIPs) && object.status.hostIPs == oldObject.status.hostIPs : !has(oldObject.status.hostIPs)) && (has(object.status.initContainerStatuses) ? has(oldObject.status.initContainerStatuses) && object.status.initContainerStatuses == oldObject.status.initContainerStatuses : !has(oldObject.status.initContainerStatuses)) && (has(object.status.message) ? has(oldObject.status.message) && object.status.message == oldObject.status.message : !has(oldObject.status.message)) && (has(object.status.nominatedNodeName) ? has(oldObject.status.nominatedNodeName) && object.status.nominatedNodeName == oldObject.status.nominatedNodeName : !has(oldObject.status.nominatedNodeName)) && (has(object.status.phase) ? has(oldObject.status.phase) && object.status.phase == oldObject.status.phase : !has(oldObject.status.phase)) && (has(object.status.podIP) ? has(oldObject.status.podIP) && object.status.podIP == oldObject.status.podIP : !has(oldObject.status.podIP)) && (has(object.status.podIPs) ? has(oldObject.status.podIPs) && object.status.podIPs == oldObject.status.podIPs : !has(oldObject.status.podIPs)) && (has(object.status.qosClass) ? has(oldObject.status.qosClass) && object.status.qosClass == oldObject.status.qosClass : !has(oldObject.status.qosClass)) && (has(object.status.reason) ? has(oldObject.status.reason) && object.status.reason == oldObject.status.reason : !has(oldObject.status.reason)) && (has(object.status.startTime) ? has(oldObject.status.startTime) && object.status.startTime == oldObject.status.startTime : !has(oldObject.status.startTime)) && object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) && object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({})",
+       "message": "the sandbox gateway changes nothing of a pod's status but its conditions, nor its labels or annotations"
+      }
+     ]
+    }
+   },
+   "nothing"
+  ],
+  "ValidatingAdmissionPolicyBinding/alasio-readiness-conditions": [
+   {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicyBinding",
+    "metadata": {
+     "name": "alasio-readiness-conditions",
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "alasio"
+     }
+    },
+    "spec": {"policyName":"alasio-readiness-conditions","validationActions":["Deny"]}
+   },
+   "nothing"
+  ],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › metadata › annotations › dev.gvisor.internal.cpufeatures": ["avx2,sse4_2","nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › metadata › annotations › alasio.dev/session-template": ["b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4","nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › spec › terminationGracePeriodSeconds": [120,"nothing"],
+  "Deployment/alasio-sessions/sandboxes-none › spec › template › spec › containers › bayma › args": [
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on",
+    "--stop-wait-ms",
+    "90000"
+   ],
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on"
+   ]
+  ],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › metadata › annotations › dev.gvisor.internal.cpufeatures": ["avx2,sse4_2","nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › metadata › annotations › alasio.dev/session-template": ["963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a","nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › spec › terminationGracePeriodSeconds": [120,"nothing"],
+  "Deployment/alasio-sessions/sandboxes-full › spec › template › spec › containers › bayma › args": [
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on",
+    "--stop-wait-ms",
+    "90000"
+   ],
+   [
+    "mcp-http",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "7290",
+    "--state-dir",
+    "/attach/ws/home/.bayma",
+    "--token-file",
+    "/attach/token",
+    "--telemetry-token-file",
+    "/attach/token",
+    "--checkpoint-reuse",
+    "on"
+   ]
+  ]
+ },
+ "with no gvisorReleases found": {
+  "ConfigMap/alasio/alasio-sandbox-gateway › data › config.json › json › snapshots › releases › {\"release\":\"20260101.0\",\"runtimeClassName\":\"gvisor-20260101-0\",\"gofer\":null,\"standby\":false}": [{"release":"20260101.0","runtimeClassName":"gvisor-20260101-0","gofer":null,"standby":false},"nothing"],
+  "Deployment/alasio/alasio-sandbox-gateway › spec › template › metadata › annotations › checksum/config": ["820ab8e225a19d9387b581b6631e4726d5bf4f66dc283bcedfbb07b1ed37737e","5278456d506ee4094a2aee139c6500517444acb443c8a2594f6c537a91a56ab3"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › metadata › annotations › alasio.dev/policy-revision": ["55c700a60f3138ab","7c85ff52e25087c1"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored0 › expression": [
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec …",
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\") && \"priorityClassName\" in object.spec …"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored1 › expression": [
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec …",
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\") && \"priorityClassName\" in object.spec …"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby0 › expression": [
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec …",
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\") && \"priorityClassName\" in object.spec …"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby1 › expression": [
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec …",
+   "…Name\"] == \"gvisor-20261102-0-eaucoin-20\") && \"priorityClassName\" in object.spec …"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 0 › message": ["a probe of whether this policy holds pods, at revision 55c700a60f3138ab","a probe of whether this policy holds pods, at revision 7c85ff52e25087c1"]
+ },
+ "with no botChecksum found": {"Deployment/alasio/alasio › spec › template › metadata › annotations":[{"checksum/telegram":"0123456789abcdef"},"nothing"]},
+ "with no apiServer found": {
+  "NetworkPolicy/alasio/alasio-node-agent › spec › egress › {\"to\":[{\"ipBlock\":{\"cidr\":\"192.0.2.1/32\"}}],\"ports\":[{\"protocol\":\"TCP\",\"port\":6443}]}": [{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"protocol":"TCP","port":6443}]},"nothing"],
+  "NetworkPolicy/alasio/alasio-sandbox-gateway › spec › egress › 7 › to": [[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"nothing"],
+  "NetworkPolicy/alasio/alasio-sandbox-gateway › spec › egress › 7 › ports": [[{"protocol":"TCP","port":6443}],"nothing"],
+  "NetworkPolicy/alasio/alasio-receiver › spec › egress › 2 › to": [[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"nothing"],
+  "NetworkPolicy/alasio/alasio-receiver › spec › egress › 2 › ports": [[{"protocol":"TCP","port":6443}],"nothing"]
+ },
+ "with no mountServices found": {"DaemonSet/alasio/alasio-workspace-mount › spec › template › metadata › annotations › checksum/storage-services":["e85eae4a5bbcf3a1","a3332db0924ad54a"]},
+ "the pools' templates, as they change": {
+  "ConfigMap/alasio/alasio-sandbox-gateway › data › config.json › json › snapshots › templates › none › previous": [
+   "nothing",
+   {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/component": "session",
+      "alasio.dev/net-mode": "none",
+      "alasio.dev/pool": "sandboxes-none",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     },
+     "annotations": {
+      "dev.gvisor.spec.mount.tmp.share": "container",
+      "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+      "dev.gvisor.spec.mount.tmp.options": "rw",
+      "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+      "alasio.dev/session-template": "b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4"
+     }
+    },
+    "spec": {
+     "runtimeClassName": "gvisor",
+     "priorityClassName": "alasio-turn",
+     "terminationGracePeriodSeconds": 120,
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+     "dnsPolicy": "None",
+     "dnsConfig": {"nameservers":["127.0.0.1"]},
+     "containers": [
+      {
+       "name": "bayma",
+       "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+       "args": [
+        "mcp-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "7290",
+        "--state-dir",
+        "/attach/ws/home/.bayma",
+        "--token-file",
+        "/attach/token",
+        "--telemetry-token-file",
+        "/attach/token",
+        "--checkpoint-reuse",
+        "on",
+        "--stop-wait-ms",
+        "90000"
+       ],
+       "workingDir": "/attach",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"HOME","value":"/home/agent"},
+        {"name":"USER","value":"agent"},
+        {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+       ],
+       "ports": [{"name":"mcp","containerPort":7290}],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+       "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+      }
+     ],
+     "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+    }
+   }
+  ],
+  "ConfigMap/alasio/alasio-sandbox-gateway › data › config.json › json › snapshots › templates › full › previous": [
+   "nothing",
+   {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/component": "session",
+      "alasio.dev/net-mode": "full",
+      "alasio.dev/pool": "sandboxes-full",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     },
+     "annotations": {
+      "dev.gvisor.spec.mount.tmp.share": "container",
+      "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+      "dev.gvisor.spec.mount.tmp.options": "rw",
+      "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+      "alasio.dev/session-template": "963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a"
+     }
+    },
+    "spec": {
+     "runtimeClassName": "gvisor",
+     "priorityClassName": "alasio-turn",
+     "terminationGracePeriodSeconds": 120,
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+     "dnsPolicy": "None",
+     "dnsConfig": {"nameservers":["1.1.1.1","8.8.8.8"]},
+     "containers": [
+      {
+       "name": "bayma",
+       "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+       "args": [
+        "mcp-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "7290",
+        "--state-dir",
+        "/attach/ws/home/.bayma",
+        "--token-file",
+        "/attach/token",
+        "--telemetry-token-file",
+        "/attach/token",
+        "--checkpoint-reuse",
+        "on",
+        "--stop-wait-ms",
+        "90000"
+       ],
+       "workingDir": "/attach",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"HOME","value":"/home/agent"},
+        {"name":"USER","value":"agent"},
+        {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+       ],
+       "ports": [{"name":"mcp","containerPort":7290}],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+       "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+      }
+     ],
+     "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+    }
+   }
+  ],
+  "Deployment/alasio/alasio-sandbox-gateway › spec › template › metadata › annotations › checksum/config": ["4f87c0eceb6d7406b82f719bdd6c7effc68da1fbe0010d61470f032512826a8e","f2fb3086c877239f4763cb32857b8db4ebd3a0ede5230f2a26fc68eadc471af1"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › metadata › annotations › alasio.dev/policy-revision": ["458d916d62d8a879","068e5dd9ae016a2d"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored1 › expression": [
+   "…c[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"a9cdeb778834a325f0228b4abef253f1182fbf6d2e1d40056bab2eba598b38f1\" && \"alasio.dev/binding-key\" in variabl…",
+   "…c[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"alasio.dev/binding-key\" in variabl…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby1 › expression": [
+   "…c[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"a9cdeb778834a325f0228b4abef253f1182fbf6d2e1d40056bab2eba598b38f1\" && \"dev.gvisor.internal.restore.standb…",
+   "…c[\"dnsConfig\"] == {\"nameservers\":dyn([\"127.0.0.1\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"none\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-none\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4\" && \"dev.gvisor.internal.restore.standb…"
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored2": [
+   "nothing",
+   {
+    "name": "restored2",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"a9cdeb778834a325f0228b4abef253f1182fbf6d2e1d40056bab2eba598b38f1\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   }
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › restored3": [
+   "nothing",
+   {
+    "name": "restored3",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part10 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/binding\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/binding\" in variables.labels && type(variables.labels[\"alasio.dev/binding\"]) == string && variables.labels[\"alasio.dev/binding\"].matches(\"^([0-9a-f]{40})$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\",\"dev.gvisor.internal.restore.host-image-path\",\"dev.gvisor.internal.restore.paused\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"alasio.dev/binding-key\" in variables.annotations && type(variables.annotations[\"alasio.dev/binding-key\"]) == string && variables.annotations[\"alasio.dev/binding-key\"].matches(\"^(sessionfs:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$\") && \"cluster-autoscaler.kubernetes.io/safe-to-evict\" in variables.annotations && variables.annotations[\"cluster-autoscaler.kubernetes.io/safe-to-evict\"] == \"false\" && \"karpenter.sh/do-not-disrupt\" in variables.annotations && variables.annotations[\"karpenter.sh/do-not-disrupt\"] == \"true\" && \"dev.gvisor.internal.restore.host-image-path\" in variables.annotations && variables.part16 && \"dev.gvisor.internal.restore.paused\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.paused\"] == \"true\" && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   }
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby2": [
+   "nothing",
+   {
+    "name": "standby2",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"a9cdeb778834a325f0228b4abef253f1182fbf6d2e1d40056bab2eba598b38f1\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   }
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › variables › standby3": [
+   "nothing",
+   {
+    "name": "standby3",
+    "expression": "(object.spec.all(key, key in [\"runtimeClassName\",\"priorityClassName\",\"terminationGracePeriodSeconds\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"readinessGates\",\"dnsPolicy\",\"dnsConfig\",\"containers\",\"volumes\",\"restartPolicy\",\"affinity\",\"tolerations\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\"]) && \"runtimeClassName\" in object.spec && (object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-3\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261230-0-eaucoin-2\" || object.spec[\"runtimeClassName\"] == \"gvisor-20261102-0-eaucoin-20\" || object.spec[\"runtimeClassName\"] == \"gvisor-20260101-0\") && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"terminationGracePeriodSeconds\" in object.spec && object.spec[\"terminationGracePeriodSeconds\"] == 120 && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"readinessGates\" in object.spec && object.spec[\"readinessGates\"] == [dyn({\"conditionType\":\"alasio.dev/serving\"}),dyn({\"conditionType\":\"alasio.dev/resumed\"})] && \"dnsPolicy\" in object.spec && object.spec[\"dnsPolicy\"] == \"None\" && \"dnsConfig\" in object.spec && object.spec[\"dnsConfig\"] == {\"nameservers\":dyn([\"1.1.1.1\",\"8.8.8.8\"])} && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part8 && \"volumes\" in object.spec && variables.part18 && \"restartPolicy\" in object.spec && object.spec[\"restartPolicy\"] == \"Never\" && \"affinity\" in object.spec && variables.part15 && \"tolerations\" in object.spec && variables.part7 && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && variables.labels.all(key, key in [\"app.kubernetes.io/part-of\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/component\",\"alasio.dev/net-mode\",\"alasio.dev/pool\",\"alasio.dev/movable\",\"alasio.dev/standby\"]) && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"session\" && \"alasio.dev/net-mode\" in variables.labels && variables.labels[\"alasio.dev/net-mode\"] == \"full\" && \"alasio.dev/pool\" in variables.labels && variables.labels[\"alasio.dev/pool\"] == \"sandboxes-full\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"alasio.dev/standby\" in variables.labels && type(variables.labels[\"alasio.dev/standby\"]) == string && variables.labels[\"alasio.dev/standby\"].matches(\"^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$\") && variables.annotations.all(key, key in [\"dev.gvisor.spec.mount.tmp.share\",\"dev.gvisor.spec.mount.tmp.type\",\"dev.gvisor.spec.mount.tmp.options\",\"dev.gvisor.internal.cpufeatures\",\"alasio.dev/session-template\",\"dev.gvisor.internal.restore.standby\",\"vpaObservedContainers\",\"vpaUpdates\"]) && \"dev.gvisor.spec.mount.tmp.share\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.share\"] == \"container\" && \"dev.gvisor.spec.mount.tmp.type\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.type\"] == \"tmpfs\" && \"dev.gvisor.spec.mount.tmp.options\" in variables.annotations && variables.annotations[\"dev.gvisor.spec.mount.tmp.options\"] == \"rw\" && \"dev.gvisor.internal.cpufeatures\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.cpufeatures\"] == \"avx2,sse4_2\" && \"alasio.dev/session-template\" in variables.annotations && variables.annotations[\"alasio.dev/session-template\"] == \"963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a\" && \"dev.gvisor.internal.restore.standby\" in variables.annotations && variables.annotations[\"dev.gvisor.internal.restore.standby\"] == \"/run/gvisor/standby/\" + object.metadata.namespace + \".\" + object.metadata.name + \".sock\" && object.metadata.name.matches(\"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-restore-[0-9a-z]{7}$\") && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string))"
+   }
+  ],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 0 › message": ["a probe of whether this policy holds pods, at revision 458d916d62d8a879","a probe of whether this policy holds pods, at revision 068e5dd9ae016a2d"],
+  "ValidatingAdmissionPolicy/alasio-sandbox-pods › spec › validations › 2 › expression": [
+   "…ed0 || variables.restored1 || variables.standby0 || variables.standby1))…",
+   "…ed0 || variables.restored1 || variables.restored2 || variables.restored3 || variables.standby0 || variables.standby1 || variables.standby2 || variables.standby3))…"
+  ]
+ }
+}

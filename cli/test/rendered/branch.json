@@ -1,0 +1,2357 @@
+{
+ "Namespace/alasio-branch-try": {
+  "apiVersion": "v1",
+  "kind": "Namespace",
+  "metadata": {
+   "name": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  }
+ },
+ "Namespace/alasio-branch-try-sessions": {
+  "apiVersion": "v1",
+  "kind": "Namespace",
+  "metadata": {
+   "name": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try",
+    "alasio.dev/branch-parent": "main",
+    "pod-security.kubernetes.io/enforce": "privileged",
+    "pod-security.kubernetes.io/audit": "restricted",
+    "pod-security.kubernetes.io/audit-version": "latest",
+    "pod-security.kubernetes.io/warn": "restricted",
+    "pod-security.kubernetes.io/warn-version": "latest"
+   }
+  }
+ },
+ "Namespace/alasio-host": {
+  "apiVersion": "v1",
+  "kind": "Namespace",
+  "metadata": {
+   "name": "alasio-host",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "folder-bayma",
+    "pod-security.kubernetes.io/enforce": "privileged",
+    "alasio.dev/branch": "try"
+   }
+  }
+ },
+ "ServiceAccount/alasio-branch-try/alasio": {
+  "apiVersion": "v1",
+  "kind": "ServiceAccount",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  }
+ },
+ "Role/alasio-branch-try/alasio": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [
+   {"apiGroups":[""],"resources":["pods"],"verbs":["get","list","patch"]},
+   {"apiGroups":[""],"resources":["configmaps"],"resourceNames":["alasio-started"],"verbs":["get","patch"]}
+  ]
+ },
+ "RoleBinding/alasio-branch-try/alasio": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "subjects": [{"kind":"ServiceAccount","name":"alasio","namespace":"alasio-branch-try"}],
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio"}
+ },
+ "ConfigMap/alasio-branch-try/alasio-started": {
+  "apiVersion": "v1",
+  "kind": "ConfigMap",
+  "metadata": {
+   "name": "alasio-started",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  }
+ },
+ "Deployment/alasio-branch-try/alasio": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "strategy": {"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}},
+   "selector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"}},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "alasio"
+     }
+    },
+    "spec": {
+     "serviceAccountName": "alasio",
+     "priorityClassName": "alasio-turn",
+     "terminationGracePeriodSeconds": 360,
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "containers": [
+      {
+       "name": "alasio",
+       "image": "ghcr.io/eaucoin/alasio:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "workingDir": "/home/operator",
+       "env": [
+        {"name":"ALASIO_STATE_DIR","value":"/var/lib/alasio/state"},
+        {"name":"ALASIO_RECEIVED_DIR","value":"/home/operator/.alasio/received"},
+        {"name":"HOME","value":"/home/operator"},
+        {"name":"ALASIO_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"ALASIO_POD","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"TELEGRAM_BOT_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-telegram","key":"token"}}},
+        {"name":"TELEGRAM_ALLOWED_USER_IDS","valueFrom":{"secretKeyRef":{"name":"alasio-telegram","key":"allowedUserIds"}}},
+        {"name":"ALASIO_DATABASE_URL_FILE","value":"/run/alasio/database/url"},
+        {"name":"ALASIO_LAKE_VERIFIER_FILE","value":"/run/alasio/database/lake-verifier"},
+        {"name":"ALASIO_HARNESS_VERIFIER_FILE","value":"/run/alasio/database/harness-verifier"},
+        {"name":"ALASIO_CODEX_LOGIN_VERIFIER_FILE","value":"/run/alasio/database/codex-login-verifier"},
+        {"name":"ALASIO_LAKE_ENABLED","value":"1"},
+        {"name":"ALASIO_LOG_BROKERS","value":"alasio-log.alasio.svc:9092"},
+        {"name":"ALASIO_LOG_USERNAME","valueFrom":{"secretKeyRef":{"name":"alasio-log-alasio","key":"username"}}},
+        {"name":"ALASIO_LOG_PASSWORD_FILE","value":"/run/alasio/log/password"},
+        {"name":"ALASIO_TELEGRAM_TOPIC","value":"telegram.try"},
+        {"name":"ALASIO_TELEGRAM_GROUP","value":"alasio.try"},
+        {"name":"ALASIO_LAKE_WAKE_TOPIC","value":"lake.try"},
+        {"name":"ALASIO_BIND_SESSION_AHEAD","value":"1"},
+        {"name":"CLAUDE_CODE_OAUTH_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-claude","key":"token"}}},
+        {"name":"ALASIO_GATEWAY_URL","value":"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080"},
+        {"name":"ALASIO_GATEWAY_ENVIRONMENT","value":"try"},
+        {"name":"ALASIO_GATEWAY_CALLER_KEY","valueFrom":{"secretKeyRef":{"name":"alasio-sessions-caller","key":"caller-key"}}},
+        {"name":"ALASIO_CODEX_LOGIN_URL","value":"http://alasio-codex-login.alasio-branch-try.svc.cluster.local:4320/v1"},
+        {"name":"ALASIO_BRANCH","value":"try"},
+        {"name":"ALASIO_BRANCH_FORK_TOKEN_FILE","value":"/run/alasio/branch/token"},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"250m","memory":"768Mi"},"limits":{"memory":"8Gi"}},
+       "volumeMounts": [
+        {"name":"state","mountPath":"/var/lib/alasio/state"},
+        {"name":"alasio-home","mountPath":"/home/operator"},
+        {"name":"database","mountPath":"/run/alasio/database","readOnly":true},
+        {"name":"log","mountPath":"/run/alasio/log","readOnly":true},
+        {"name":"branch","mountPath":"/run/alasio/branch","readOnly":true}
+       ]
+      }
+     ],
+     "volumes": [
+      {"name":"state","emptyDir":{}},
+      {"name":"alasio-home","emptyDir":{}},
+      {
+       "name": "database",
+       "secret": {
+        "secretName": "alasio-database",
+        "items": [
+         {"key":"url","path":"url"},
+         {"key":"lake-verifier","path":"lake-verifier"},
+         {"key":"harness-verifier","path":"harness-verifier"},
+         {"key":"codex-login-verifier","path":"codex-login-verifier"}
+        ]
+       }
+      },
+      {"name":"log","secret":{"secretName":"alasio-log-alasio","items":[{"key":"password","path":"password"}]}},
+      {"name":"branch","secret":{"secretName":"alasio-branch-fork","items":[{"key":"token","path":"token"}]}}
+     ],
+     "topologySpreadConstraints": [
+      {
+       "maxSkew": 1,
+       "topologyKey": "kubernetes.io/hostname",
+       "whenUnsatisfiable": "ScheduleAnyway",
+       "labelSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"}}
+      },
+      {
+       "maxSkew": 1,
+       "topologyKey": "topology.kubernetes.io/zone",
+       "whenUnsatisfiable": "ScheduleAnyway",
+       "labelSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"}}
+      }
+     ]
+    }
+   }
+  }
+ },
+ "TriggerAuthentication/alasio-branch-try/alasio": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "TriggerAuthentication",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "secretTargetRef": [
+    {"parameter":"sasl","name":"alasio-log-scaler","key":"sasl"},
+    {"parameter":"username","name":"alasio-log-scaler","key":"username"},
+    {"parameter":"password","name":"alasio-log-scaler","key":"password"}
+   ]
+  }
+ },
+ "ScaledObject/alasio-branch-try/alasio": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio"},
+   "minReplicaCount": 0,
+   "maxReplicaCount": 3,
+   "pollingInterval": 1,
+   "cooldownPeriod": 300,
+   "triggers": [
+    {
+     "type": "kafka",
+     "metadata": {
+      "bootstrapServers": "alasio-log.alasio.svc:9092",
+      "consumerGroup": "alasio.try",
+      "topic": "telegram.try",
+      "lagThreshold": "20",
+      "activationLagThreshold": "0",
+      "offsetResetPolicy": "earliest"
+     },
+     "authenticationRef": {"name":"alasio"}
+    },
+    {
+     "type": "kafka",
+     "metadata": {
+      "bootstrapServers": "alasio-log.alasio.svc:9092",
+      "consumerGroup": "alasio-events.try",
+      "topic": "events.try",
+      "lagThreshold": "1",
+      "activationLagThreshold": "0",
+      "offsetResetPolicy": "earliest"
+     },
+     "authenticationRef": {"name":"alasio"}
+    },
+    {
+     "type": "metrics-api",
+     "metadata": {
+      "url": "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try",
+      "valueLocation": "bound",
+      "targetValue": "1000000",
+      "activationTargetValue": "0"
+     }
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/alasio": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio"},
+   "updatePolicy": {"updateMode":"Initial"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"alasio","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"8Gi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "PodDisruptionBudget/alasio-branch-try/alasio-busy": {
+  "apiVersion": "policy/v1",
+  "kind": "PodDisruptionBudget",
+  "metadata": {
+   "name": "alasio-busy",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {"maxUnavailable":0,"selector":{"matchLabels":{"alasio.dev/busy":"true"}},"unhealthyPodEvictionPolicy":"AlwaysAllow"}
+ },
+ "PodDisruptionBudget/alasio-branch-try/alasio-alasio": {
+  "apiVersion": "policy/v1",
+  "kind": "PodDisruptionBudget",
+  "metadata": {
+   "name": "alasio-alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "maxUnavailable": 1,
+   "selector": {
+    "matchLabels": {"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"},
+    "matchExpressions": [{"key":"alasio.dev/busy","operator":"NotIn","values":["true"]}]
+   }
+  }
+ },
+ "Deployment/alasio-branch-try/alasio-codex-login": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "alasio-codex-login",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "codex-login",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "selector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"codex-login"}},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "codex-login"
+     }
+    },
+    "spec": {
+     "automountServiceAccountToken": false,
+     "terminationGracePeriodSeconds": 130,
+     "priorityClassName": "alasio-turn",
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "containers": [
+      {
+       "name": "codex-login",
+       "image": "ghcr.io/eaucoin/alasio:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "args": ["node","/opt/alasio/src/codex/relay-main.ts"],
+       "workingDir": "/home/operator",
+       "env": [
+        {"name":"HOME","value":"/home/operator"},
+        {"name":"CODEX_HOME","value":"/home/operator/.codex"},
+        {"name":"ALASIO_DATABASE_URL_FILE","value":"/run/alasio/database/url"},
+        {"name":"ALASIO_CODEX_LOGIN_KEY","valueFrom":{"secretKeyRef":{"name":"alasio-codex-login-key","key":"key"}}},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "ports": [{"name":"codex-login","containerPort":4320}],
+       "readinessProbe": {"tcpSocket":{"port":"codex-login"},"periodSeconds":2},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"10m","memory":"128Mi"},"limits":{"memory":"512Mi"}},
+       "volumeMounts": [{"name":"codex-home","mountPath":"/home/operator/.codex"},{"name":"database","mountPath":"/run/alasio/database","readOnly":true}]
+      }
+     ],
+     "volumes": [
+      {"name":"codex-home","hostPath":{"path":"/home/operator/.codex","type":"Directory"}},
+      {"name":"database","secret":{"secretName":"alasio-codex-login-database","items":[{"key":"url","path":"url"}]}}
+     ]
+    }
+   }
+  }
+ },
+ "Service/alasio-branch-try/alasio-codex-login": {
+  "apiVersion": "v1",
+  "kind": "Service",
+  "metadata": {
+   "name": "alasio-codex-login",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "codex-login",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "selector": {"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"codex-login"},
+   "ports": [{"name":"codex-login","port":4320,"targetPort":"codex-login"}]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/alasio-codex-login": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "alasio-codex-login",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "codex-login",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-codex-login"},
+   "updatePolicy": {"updateMode":"InPlace","minReplicas":1},
+   "resourcePolicy": {
+    "containerPolicies": [
+     {
+      "containerName": "codex-login",
+      "controlledResources": ["memory"],
+      "minAllowed": {"cpu":"5m","memory":"16Mi"},
+      "maxAllowed": {"cpu":"500m","memory":"512Mi"},
+      "controlledValues": "RequestsOnly"
+     }
+    ]
+   }
+  }
+ },
+ "ScaledObject/alasio-branch-try/alasio-codex-login": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "alasio-codex-login",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "codex-login",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-codex-login"},
+   "minReplicaCount": 0,
+   "maxReplicaCount": 1,
+   "pollingInterval": 1,
+   "cooldownPeriod": 300,
+   "triggers": [
+    {
+     "type": "metrics-api",
+     "metadata": {
+      "url": "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try/harness-codex",
+      "valueLocation": "bound",
+      "targetValue": "1000000",
+      "activationTargetValue": "0"
+     }
+    }
+   ]
+  }
+ },
+ "Service/alasio-branch-try/alasio-neon-compute": {
+  "apiVersion": "v1",
+  "kind": "Service",
+  "metadata": {
+   "name": "alasio-neon-compute",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "selector": {"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute","alasio.dev/serving":"true"},
+   "publishNotReadyAddresses": true,
+   "ports": [{"name":"postgres","port":55433},{"name":"http","port":3080}]
+  }
+ },
+ "Deployment/alasio-branch-try/alasio-neon-compute": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "alasio-neon-compute",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/suspend-after-seconds":"300"}
+  },
+  "spec": {
+   "strategy": {"type":"Recreate"},
+   "selector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute"}},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "neon-compute",
+      "alasio.dev/stack": "neon",
+      "alasio.dev/serving": "true"
+     }
+    },
+    "spec": {
+     "priorityClassName": "alasio-component",
+     "securityContext": {"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "terminationGracePeriodSeconds": 30,
+     "initContainers": [
+      {
+       "name": "wait-for-neon-control",
+       "image": "neondatabase/neon:release-9129@sha256:166022a72bf9983eba96d061d794f4740edbd4c3301e66202c1180acce9a323c",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/bin/sh","-c","until curl -fsS -o /dev/null --max-time 5 \"$0\"; do sleep 2; done","http://alasio-neon-control.alasio.svc:8080/healthz"],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}},
+       "volumeMounts": [{"name":"image-data","mountPath":"/data"}]
+      }
+     ],
+     "containers": [
+      {
+       "name": "compute",
+       "image": "neondatabase/compute-node-v17:release-compute-9073@sha256:ed6a613231d7026b4df8b00563444b9f33745370a3b3f0a2183e723f460ba974",
+       "imagePullPolicy": "IfNotPresent",
+       "args": [
+        "--pgdata",
+        "/var/db/postgres/compute",
+        "--connstr",
+        "postgresql://cloud_admin@localhost:55433/postgres",
+        "--pgbin",
+        "/usr/local/bin/postgres",
+        "--compute-id",
+        "branch-try",
+        "--control-plane-uri",
+        "http://alasio-neon-control.alasio.svc:8080"
+       ],
+       "env": [
+        {"name":"NEON_CONTROL_PLANE_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-neon-compute","key":"NEON_CONTROL_PLANE_TOKEN"}}},
+        {"name":"OTEL_SERVICE_NAME","value":"compute_ctl"},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "ports": [{"name":"postgres","containerPort":55433},{"name":"http","containerPort":3080}],
+       "readinessProbe": {"exec":{"command":["pg_isready","-h","127.0.0.1","-p","55433","-U","cloud_admin","-d","postgres"]},"periodSeconds":5},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "lifecycle": {"preStop":{"exec":{"command":["pg_ctl","stop","--pgdata=/var/db/postgres/compute","--mode=fast","--timeout=10","--silent"]}}},
+       "resources": {"requests":{"cpu":"250m","memory":"384Mi"},"limits":{"memory":"4Gi"}},
+       "volumeMounts": [{"name":"pgdata","mountPath":"/var/db/postgres"}]
+      }
+     ],
+     "volumes": [{"name":"pgdata","emptyDir":{}},{"name":"image-data","emptyDir":{}}]
+    }
+   }
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/alasio-neon-compute": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "alasio-neon-compute",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-neon-compute"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"compute","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"4Gi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "Service/alasio-branch-try/alasio-neon-compute-ro": {
+  "apiVersion": "v1",
+  "kind": "Service",
+  "metadata": {
+   "name": "alasio-neon-compute-ro",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute-ro",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "selector": {"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute-ro","alasio.dev/serving":"true"},
+   "publishNotReadyAddresses": true,
+   "ports": [{"name":"postgres","port":55433},{"name":"http","port":3080}]
+  }
+ },
+ "Deployment/alasio-branch-try/alasio-neon-compute-ro": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "alasio-neon-compute-ro",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute-ro",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/suspend-after-seconds":"300"}
+  },
+  "spec": {
+   "strategy": {"type":"Recreate"},
+   "selector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute-ro"}},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "neon-compute-ro",
+      "alasio.dev/stack": "neon",
+      "alasio.dev/serving": "true"
+     }
+    },
+    "spec": {
+     "priorityClassName": "alasio-component",
+     "securityContext": {"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "terminationGracePeriodSeconds": 30,
+     "initContainers": [
+      {
+       "name": "wait-for-neon-control",
+       "image": "neondatabase/neon:release-9129@sha256:166022a72bf9983eba96d061d794f4740edbd4c3301e66202c1180acce9a323c",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/bin/sh","-c","until curl -fsS -o /dev/null --max-time 5 \"$0\"; do sleep 2; done","http://alasio-neon-control.alasio.svc:8080/healthz"],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}},
+       "volumeMounts": [{"name":"image-data","mountPath":"/data"}]
+      }
+     ],
+     "containers": [
+      {
+       "name": "compute",
+       "image": "neondatabase/compute-node-v17:release-compute-9073@sha256:ed6a613231d7026b4df8b00563444b9f33745370a3b3f0a2183e723f460ba974",
+       "imagePullPolicy": "IfNotPresent",
+       "args": [
+        "--pgdata",
+        "/var/db/postgres/compute",
+        "--connstr",
+        "postgresql://cloud_admin@localhost:55433/postgres",
+        "--pgbin",
+        "/usr/local/bin/postgres",
+        "--compute-id",
+        "branch-try-ro",
+        "--control-plane-uri",
+        "http://alasio-neon-control.alasio.svc:8080"
+       ],
+       "env": [
+        {"name":"NEON_CONTROL_PLANE_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-neon-compute","key":"NEON_CONTROL_PLANE_TOKEN"}}},
+        {"name":"OTEL_SERVICE_NAME","value":"compute_ctl"},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "ports": [{"name":"postgres","containerPort":55433},{"name":"http","containerPort":3080}],
+       "readinessProbe": {"exec":{"command":["pg_isready","-h","127.0.0.1","-p","55433","-U","cloud_admin","-d","postgres"]},"periodSeconds":5},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "lifecycle": {"preStop":{"exec":{"command":["pg_ctl","stop","--pgdata=/var/db/postgres/compute","--mode=fast","--timeout=10","--silent"]}}},
+       "resources": {"requests":{"cpu":"100m","memory":"192Mi"},"limits":{"memory":"1Gi"}},
+       "volumeMounts": [{"name":"pgdata","mountPath":"/var/db/postgres"}]
+      }
+     ],
+     "volumes": [{"name":"pgdata","emptyDir":{}},{"name":"image-data","emptyDir":{}}]
+    }
+   }
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/alasio-neon-compute-ro": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "alasio-neon-compute-ro",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-compute-ro",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-neon-compute-ro"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"compute","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"1Gi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "Role/alasio-branch-try/alasio-neon-control": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-neon-control",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-control",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [
+   {"apiGroups":["apps"],"resources":["deployments"],"resourceNames":["alasio-neon-compute","alasio-neon-compute-ro"],"verbs":["get","patch"]},
+   {"apiGroups":["apps"],"resources":["deployments/scale"],"resourceNames":["alasio-neon-compute","alasio-neon-compute-ro"],"verbs":["patch"]},
+   {"apiGroups":[""],"resources":["pods"],"verbs":["list","patch"]},
+   {"apiGroups":["discovery.k8s.io"],"resources":["endpointslices"],"verbs":["list"]}
+  ]
+ },
+ "RoleBinding/alasio-branch-try/alasio-neon-control": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-neon-control",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon-control",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-neon-control","namespace":"alasio"}],
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-neon-control"}
+ },
+ "Deployment/alasio-branch-try/alasio-lake-loader": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "alasio-lake-loader",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "lake-loader",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "strategy": {"type":"Recreate"},
+   "selector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"lake-loader"}},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "lake-loader",
+      "alasio.dev/stack": "neon"
+     }
+    },
+    "spec": {
+     "priorityClassName": "alasio-component",
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "terminationGracePeriodSeconds": 60,
+     "containers": [
+      {
+       "name": "loader",
+       "image": "ghcr.io/eaucoin/alasio-lake:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "env": [
+        {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
+        {"name":"LAKE_DATABASE_PORT","value":"5432"},
+        {"name":"LAKE_DATABASE_ENDPOINT","value":"branch-try"},
+        {"name":"LAKE_DATA_PATH","value":"s3://lake/"},
+        {"name":"LAKE_S3_ENDPOINT","value":"http://alasio-seaweedfs.alasio.svc:8333"},
+        {"name":"HOME","value":"/tmp"},
+        {"name":"LAKE_DATABASE_PASSWORD","valueFrom":{"secretKeyRef":{"name":"alasio-lake","key":"LAKE_DATABASE_PASSWORD"}}},
+        {"name":"LAKE_S3_KEY","valueFrom":{"secretKeyRef":{"name":"alasio-lake","key":"LAKE_S3_KEY"}}},
+        {"name":"LAKE_S3_SECRET","valueFrom":{"secretKeyRef":{"name":"alasio-lake","key":"LAKE_S3_SECRET"}}},
+        {"name":"LAKE_SOURCE_ENDPOINT","value":"branch-try-ro"},
+        {"name":"LOG_BROKERS","value":"alasio-log.alasio.svc:9092"},
+        {"name":"LOG_USERNAME","valueFrom":{"secretKeyRef":{"name":"alasio-log-loader","key":"username"}}},
+        {"name":"LOG_PASSWORD","valueFrom":{"secretKeyRef":{"name":"alasio-log-loader","key":"password"}}},
+        {"name":"LAKE_WAKE_TOPIC","value":"lake.try"},
+        {"name":"LAKE_WAKE_GROUP","value":"lake-loader.try"},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"},
+        {"name":"OTEL_SERVICE_NAME","value":"alasio-lake-loader"}
+       ],
+       "ports": [{"name":"metrics","containerPort":9464}],
+       "startupProbe": {"httpGet":{"path":"/readyz","port":"metrics"},"periodSeconds":1,"failureThreshold":600},
+       "readinessProbe": {"httpGet":{"path":"/readyz","port":"metrics"},"periodSeconds":10},
+       "livenessProbe": {"httpGet":{"path":"/healthz","port":"metrics"},"initialDelaySeconds":60,"periodSeconds":30,"failureThreshold":3},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true},
+       "resources": {"requests":{"cpu":"100m","memory":"512Mi"},"limits":{"memory":"1536Mi"}},
+       "volumeMounts": [{"name":"tmp","mountPath":"/tmp"}]
+      }
+     ],
+     "volumes": [{"name":"tmp","emptyDir":{"sizeLimit":"4Gi"}}]
+    }
+   }
+  }
+ },
+ "TriggerAuthentication/alasio-branch-try/alasio-lake-loader": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "TriggerAuthentication",
+  "metadata": {
+   "name": "alasio-lake-loader",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "lake-loader",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "secretTargetRef": [
+    {"parameter":"sasl","name":"alasio-log-scaler","key":"sasl"},
+    {"parameter":"username","name":"alasio-log-scaler","key":"username"},
+    {"parameter":"password","name":"alasio-log-scaler","key":"password"}
+   ]
+  }
+ },
+ "ScaledObject/alasio-branch-try/alasio-lake-loader": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "alasio-lake-loader",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "lake-loader",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-lake-loader"},
+   "minReplicaCount": 0,
+   "maxReplicaCount": 1,
+   "triggers": [
+    {
+     "type": "kafka",
+     "metadata": {
+      "bootstrapServers": "alasio-log.alasio.svc:9092",
+      "consumerGroup": "lake-loader.try",
+      "topic": "lake.try",
+      "lagThreshold": "1",
+      "activationLagThreshold": "0",
+      "offsetResetPolicy": "earliest"
+     },
+     "authenticationRef": {"name":"alasio-lake-loader"}
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/alasio-lake-loader": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "alasio-lake-loader",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "lake-loader",
+    "alasio.dev/stack": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"alasio-lake-loader"},
+   "updatePolicy": {"updateMode":"InPlace","minReplicas":1},
+   "resourcePolicy": {
+    "containerPolicies": [
+     {
+      "containerName": "loader",
+      "controlledResources": ["memory"],
+      "minAllowed": {"cpu":"5m","memory":"16Mi"},
+      "maxAllowed": {"cpu":"500m","memory":"1536Mi"},
+      "controlledValues": "RequestsOnly"
+     }
+    ]
+   }
+  }
+ },
+ "NetworkPolicy/alasio-branch-try-sessions/default-deny": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "default-deny",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {"podSelector":{},"policyTypes":["Ingress","Egress"]}
+ },
+ "NetworkPolicy/alasio-branch-try-sessions/alasio-sandboxes": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-sandboxes",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchExpressions":[{"key":"alasio.dev/pool","operator":"Exists"}]},
+   "policyTypes": ["Ingress","Egress"],
+   "ingress": [
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"sandbox-gateway"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":7290}]
+    }
+   ],
+   "egress": [
+    {
+     "to": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"receiver"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":4318}]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try-sessions/alasio-sandboxes-full-internet": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-sandboxes-full-internet",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchExpressions":[{"key":"alasio.dev/pool","operator":"Exists"}],"matchLabels":{"alasio.dev/net-mode":"full"}},
+   "policyTypes": ["Egress"],
+   "egress": [
+    {
+     "to": [
+      {
+       "ipBlock": {
+        "cidr": "0.0.0.0/0",
+        "except": ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16","224.0.0.0/4","240.0.0.0/4"]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-harnesses": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-harnesses",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"harness"}},
+   "policyTypes": ["Ingress"],
+   "ingress": [
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"sandbox-gateway"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":8080}]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-harnesses-of-sessions": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-harnesses-of-sessions",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {
+    "matchLabels": {"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"harness"},
+    "matchExpressions": [{"key":"alasio.dev/pool","operator":"In","values":["harness-codex","harness-claude"]}]
+   },
+   "policyTypes": ["Egress"],
+   "egress": [
+    {
+     "to": [{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],
+     "ports": [{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]
+    },
+    {
+     "to": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"sandbox-gateway"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":8080}]
+    },
+    {
+     "to": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-proxy"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":5432}]
+    },
+    {
+     "to": [{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"codex-login"}}}],
+     "ports": [{"protocol":"TCP","port":4320}]
+    },
+    {
+     "to": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"collector"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":4318}]
+    },
+    {
+     "to": [
+      {
+       "ipBlock": {
+        "cidr": "0.0.0.0/0",
+        "except": ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16","224.0.0.0/4","240.0.0.0/4"]
+       }
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":443}]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-alasio": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-alasio",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "alasio",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"}},
+   "policyTypes": ["Ingress"],
+   "ingress": []
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-codex-login": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-codex-login",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "codex-login",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"codex-login"}},
+   "policyTypes": ["Ingress"],
+   "ingress": [
+    {
+     "from": [
+      {"podSelector":{"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"harness"}}},
+      {"podSelector":{"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"alasio"}}}
+     ],
+     "ports": [{"protocol":"TCP","port":4320}]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-neon": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-neon",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {
+    "matchLabels": {"app.kubernetes.io/instance":"alasio","alasio.dev/stack":"neon"},
+    "matchExpressions": [
+     {
+      "key": "app.kubernetes.io/component",
+      "operator": "NotIn",
+      "values": ["seaweedfs","seaweedfs-master","seaweedfs-volume","seaweedfs-filer","log","neon-compute","neon-compute-ro"]
+     }
+    ]
+   },
+   "policyTypes": ["Ingress"],
+   "ingress": [{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"alasio","alasio.dev/stack":"neon"}}}]}]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-neon-compute": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-neon-compute",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute"}},
+   "policyTypes": ["Ingress"],
+   "ingress": [
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-proxy"}}
+      },
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-control"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":55433}]
+    },
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-control"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":3080}]
+    }
+   ]
+  }
+ },
+ "NetworkPolicy/alasio-branch-try/alasio-neon-compute-ro": {
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+   "name": "alasio-neon-compute-ro",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "neon",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-compute-ro"}},
+   "policyTypes": ["Ingress"],
+   "ingress": [
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-proxy"}}
+      },
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-control"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":55433}]
+    },
+    {
+     "from": [
+      {
+       "namespaceSelector": {"matchLabels":{"kubernetes.io/metadata.name":"alasio"}},
+       "podSelector": {"matchLabels":{"app.kubernetes.io/name":"alasio","app.kubernetes.io/instance":"alasio","app.kubernetes.io/component":"neon-control"}}
+      }
+     ],
+     "ports": [{"protocol":"TCP","port":3080}]
+    }
+   ]
+  }
+ },
+ "Role/alasio-branch-try-sessions/alasio-sandbox-gateway": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-sandbox-gateway",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "sandbox-gateway",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [
+   {"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch","create","update","delete"]},
+   {"apiGroups":[""],"resources":["pods/status"],"verbs":["patch"]},
+   {"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["list"]},
+   {"apiGroups":["coordination.k8s.io"],"resources":["leases"],"verbs":["get","list","watch","create","update","patch","delete"]},
+   {"apiGroups":["apps"],"resources":["deployments"],"verbs":["get"],"resourceNames":["sandboxes-none","sandboxes-full"]},
+   {"apiGroups":[""],"resources":["events"],"verbs":["list"]}
+  ]
+ },
+ "RoleBinding/alasio-branch-try-sessions/alasio-sandbox-gateway": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-sandbox-gateway",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "sandbox-gateway",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-sandbox-gateway"},
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-sandbox-gateway","namespace":"alasio"}]
+ },
+ "Role/alasio-branch-try-sessions/alasio-receiver": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-receiver",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "receiver",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [{"apiGroups":["coordination.k8s.io"],"resources":["leases"],"verbs":["list","watch"]}]
+ },
+ "RoleBinding/alasio-branch-try-sessions/alasio-receiver": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-receiver",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "receiver",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-receiver"},
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-receiver","namespace":"alasio"}]
+ },
+ "Deployment/alasio-branch-try-sessions/sandboxes-none": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "sandboxes-none",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/ready-once-bound":"true"}
+  },
+  "spec": {
+   "selector": {"matchLabels":{"alasio.dev/pool":"sandboxes-none","alasio.dev/free":"true"}},
+   "strategy": {"type":"Recreate"},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/component": "session",
+      "alasio.dev/net-mode": "none",
+      "alasio.dev/pool": "sandboxes-none",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     },
+     "annotations": {
+      "dev.gvisor.spec.mount.tmp.share": "container",
+      "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+      "dev.gvisor.spec.mount.tmp.options": "rw",
+      "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+      "alasio.dev/session-template": "b53ceca15b74317537b35d28a7bc1d429253a28485b86561600adc9870bc7cd4"
+     }
+    },
+    "spec": {
+     "runtimeClassName": "gvisor",
+     "priorityClassName": "alasio-turn",
+     "terminationGracePeriodSeconds": 120,
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+     "dnsPolicy": "None",
+     "dnsConfig": {"nameservers":["127.0.0.1"]},
+     "containers": [
+      {
+       "name": "bayma",
+       "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+       "args": [
+        "mcp-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "7290",
+        "--state-dir",
+        "/attach/ws/home/.bayma",
+        "--token-file",
+        "/attach/token",
+        "--telemetry-token-file",
+        "/attach/token",
+        "--checkpoint-reuse",
+        "on",
+        "--stop-wait-ms",
+        "90000"
+       ],
+       "workingDir": "/attach",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"HOME","value":"/home/agent"},
+        {"name":"USER","value":"agent"},
+        {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+       ],
+       "ports": [{"name":"mcp","containerPort":7290}],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+       "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+      }
+     ],
+     "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+    }
+   }
+  }
+ },
+ "ScaledObject/alasio-branch-try-sessions/sandboxes-none": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "sandboxes-none",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"sandboxes-none"},
+   "minReplicaCount": 1,
+   "maxReplicaCount": 10,
+   "pollingInterval": 1,
+   "cooldownPeriod": 0,
+   "triggers": [
+    {
+     "type": "metrics-api",
+     "metadata": {
+      "url": "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try-sessions/sandboxes-none",
+      "valueLocation": "waiting",
+      "targetValue": "1"
+     }
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try-sessions/sandboxes-none": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "sandboxes-none",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"sandboxes-none"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"bayma","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"2Gi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "Deployment/alasio-branch-try-sessions/sandboxes-full": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "sandboxes-full",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/ready-once-bound":"true"}
+  },
+  "spec": {
+   "selector": {"matchLabels":{"alasio.dev/pool":"sandboxes-full","alasio.dev/free":"true"}},
+   "strategy": {"type":"Recreate"},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/component": "session",
+      "alasio.dev/net-mode": "full",
+      "alasio.dev/pool": "sandboxes-full",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     },
+     "annotations": {
+      "dev.gvisor.spec.mount.tmp.share": "container",
+      "dev.gvisor.spec.mount.tmp.type": "tmpfs",
+      "dev.gvisor.spec.mount.tmp.options": "rw",
+      "dev.gvisor.internal.cpufeatures": "avx2,sse4_2",
+      "alasio.dev/session-template": "963c2cb01b1a25b9f7766e0131d3f254f54499fdd5e01cc72ad26edcc501522a"
+     }
+    },
+    "spec": {
+     "runtimeClassName": "gvisor",
+     "priorityClassName": "alasio-turn",
+     "terminationGracePeriodSeconds": 120,
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "readinessGates": [{"conditionType":"alasio.dev/serving"}],
+     "dnsPolicy": "None",
+     "dnsConfig": {"nameservers":["1.1.1.1","8.8.8.8"]},
+     "containers": [
+      {
+       "name": "bayma",
+       "image": "ghcr.io/eaucoin/alasio-agent:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "command": ["/usr/bin/prlimit","--core=0:","--","/usr/bin/tini","-s","--","/usr/local/bin/alasio-start","node","--no-memory-reducer","--expose-gc","/opt/bayma/bayma.js"],
+       "args": [
+        "mcp-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "7290",
+        "--state-dir",
+        "/attach/ws/home/.bayma",
+        "--token-file",
+        "/attach/token",
+        "--telemetry-token-file",
+        "/attach/token",
+        "--checkpoint-reuse",
+        "on",
+        "--stop-wait-ms",
+        "90000"
+       ],
+       "workingDir": "/attach",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"HOME","value":"/home/agent"},
+        {"name":"USER","value":"agent"},
+        {"name":"BAYMA_PAYLOAD_DIR","value":"/opt/bayma/payload"}
+       ],
+       "ports": [{"name":"mcp","containerPort":7290}],
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"2Gi"}},
+       "volumeMounts": [{"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","mountPropagation":"HostToContainer"},{"name":"tmp","mountPath":"/tmp"}]
+      }
+     ],
+     "volumes": [{"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},{"name":"tmp","emptyDir":{"sizeLimit":"2Gi"}}]
+    }
+   }
+  }
+ },
+ "ScaledObject/alasio-branch-try-sessions/sandboxes-full": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "sandboxes-full",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"sandboxes-full"},
+   "minReplicaCount": 1,
+   "maxReplicaCount": 10,
+   "pollingInterval": 1,
+   "cooldownPeriod": 0,
+   "triggers": [
+    {
+     "type": "metrics-api",
+     "metadata": {
+      "url": "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try-sessions/sandboxes-full",
+      "valueLocation": "waiting",
+      "targetValue": "1"
+     }
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try-sessions/sandboxes-full": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "sandboxes-full",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"sandboxes-full"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"bayma","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"2Gi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "PodDisruptionBudget/alasio-branch-try-sessions/alasio-bound": {
+  "apiVersion": "policy/v1",
+  "kind": "PodDisruptionBudget",
+  "metadata": {
+   "name": "alasio-bound",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {"maxUnavailable":0,"selector":{"matchExpressions":[{"key":"alasio.dev/binding","operator":"Exists"}]},"unhealthyPodEvictionPolicy":"AlwaysAllow"}
+ },
+ "Role/alasio-branch-try/alasio-sandbox-gateway-harnesses": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-sandbox-gateway-harnesses",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "sandbox-gateway",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [
+   {"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch","update","delete"]},
+   {"apiGroups":["coordination.k8s.io"],"resources":["leases"],"verbs":["get","list","watch","create","update","patch","delete"]},
+   {"apiGroups":["apps"],"resources":["deployments"],"verbs":["get"],"resourceNames":["harness-codex","harness-claude"]}
+  ]
+ },
+ "RoleBinding/alasio-branch-try/alasio-sandbox-gateway-harnesses": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-sandbox-gateway-harnesses",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "sandbox-gateway",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-sandbox-gateway-harnesses"},
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-sandbox-gateway","namespace":"alasio"}]
+ },
+ "Deployment/alasio-branch-try/harness-codex": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "harness-codex",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/ready-once-bound":"true"}
+  },
+  "spec": {
+   "selector": {"matchLabels":{"alasio.dev/pool":"harness-codex","alasio.dev/free":"true"}},
+   "strategy": {"type":"Recreate"},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "harness",
+      "alasio.dev/pool": "harness-codex",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     }
+    },
+    "spec": {
+     "priorityClassName": "alasio-turn",
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "containers": [
+      {
+       "name": "harness",
+       "image": "ghcr.io/eaucoin/alasio:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "workingDir": "/var/lib/alasio/home",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"ALASIO_HARNESS_BINDING_FILE","value":"/attach/binding.json"},
+        {"name":"ALASIO_HARNESS_PORT","value":"8080"},
+        {"name":"ALASIO_STATE_DIR","value":"/var/lib/alasio/state"},
+        {"name":"ALASIO_RECEIVED_DIR","value":"/var/lib/alasio/home/.alasio/received"},
+        {"name":"HOME","value":"/var/lib/alasio/home"},
+        {"name":"CODEX_HOME","value":"/var/lib/alasio/codex"},
+        {"name":"ALASIO_DATABASE_URL_FILE","value":"/run/alasio/database/url"},
+        {"name":"ALASIO_BRANCH","value":"try"},
+        {"name":"ALASIO_GATEWAY_URL","value":"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080"},
+        {"name":"CLAUDE_CODE_OAUTH_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-claude","key":"token"}}},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "ports": [{"name":"host","containerPort":8080}],
+       "readinessProbe": {"httpGet":{"path":"/healthz","port":"host"},"periodSeconds":2},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"100m","memory":"384Mi"},"limits":{"memory":"1536Mi"}},
+       "volumeMounts": [
+        {"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","readOnly":true},
+        {"name":"state","mountPath":"/var/lib/alasio/state"},
+        {"name":"codex","mountPath":"/var/lib/alasio/codex"},
+        {"name":"home","mountPath":"/var/lib/alasio/home"},
+        {"name":"database","mountPath":"/run/alasio/database","readOnly":true}
+       ]
+      }
+     ],
+     "volumes": [
+      {"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},
+      {"name":"state","emptyDir":{}},
+      {"name":"codex","emptyDir":{}},
+      {"name":"home","emptyDir":{}},
+      {"name":"database","secret":{"secretName":"alasio-harness-database","items":[{"key":"url","path":"url"}]}}
+     ]
+    }
+   }
+  }
+ },
+ "ScaledObject/alasio-branch-try/harness-codex": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "harness-codex",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"harness-codex"},
+   "minReplicaCount": 1,
+   "maxReplicaCount": 5,
+   "pollingInterval": 1,
+   "cooldownPeriod": 0,
+   "triggers": [
+    {
+     "type": "metrics-api",
+     "metadata": {"url":"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try/harness-codex","valueLocation":"waiting","targetValue":"1"}
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/harness-codex": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "harness-codex",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"harness-codex"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"harness","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"1536Mi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "Deployment/alasio-branch-try/harness-claude": {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "harness-claude",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {"alasio.dev/ready-once-bound":"true"}
+  },
+  "spec": {
+   "selector": {"matchLabels":{"alasio.dev/pool":"harness-claude","alasio.dev/free":"true"}},
+   "strategy": {"type":"Recreate"},
+   "template": {
+    "metadata": {
+     "labels": {
+      "app.kubernetes.io/name": "alasio",
+      "app.kubernetes.io/instance": "alasio",
+      "app.kubernetes.io/version": "<version>",
+      "app.kubernetes.io/managed-by": "alasio",
+      "app.kubernetes.io/part-of": "alasio",
+      "app.kubernetes.io/component": "harness",
+      "alasio.dev/pool": "harness-claude",
+      "alasio.dev/free": "true",
+      "alasio.dev/movable": "true"
+     }
+    },
+    "spec": {
+     "priorityClassName": "alasio-turn",
+     "securityContext": {"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+     "automountServiceAccountToken": false,
+     "enableServiceLinks": false,
+     "containers": [
+      {
+       "name": "harness",
+       "image": "ghcr.io/eaucoin/alasio:<version>",
+       "imagePullPolicy": "IfNotPresent",
+       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "workingDir": "/var/lib/alasio/home",
+       "env": [
+        {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
+        {"name":"POD_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
+        {"name":"ALASIO_HARNESS_BINDING_FILE","value":"/attach/binding.json"},
+        {"name":"ALASIO_HARNESS_PORT","value":"8080"},
+        {"name":"ALASIO_STATE_DIR","value":"/var/lib/alasio/state"},
+        {"name":"ALASIO_RECEIVED_DIR","value":"/var/lib/alasio/home/.alasio/received"},
+        {"name":"HOME","value":"/var/lib/alasio/home"},
+        {"name":"CODEX_HOME","value":"/var/lib/alasio/codex"},
+        {"name":"ALASIO_DATABASE_URL_FILE","value":"/run/alasio/database/url"},
+        {"name":"ALASIO_BRANCH","value":"try"},
+        {"name":"ALASIO_GATEWAY_URL","value":"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080"},
+        {"name":"CLAUDE_CODE_OAUTH_TOKEN","valueFrom":{"secretKeyRef":{"name":"alasio-claude","key":"token"}}},
+        {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},
+        {"name":"OTEL_EXPORTER_OTLP_PROTOCOL","value":"http/protobuf"},
+        {"name":"OTEL_RESOURCE_ATTRIBUTES","value":"alasio.branch=try"}
+       ],
+       "ports": [{"name":"host","containerPort":8080}],
+       "readinessProbe": {"httpGet":{"path":"/healthz","port":"host"},"periodSeconds":2},
+       "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+       "resources": {"requests":{"cpu":"100m","memory":"384Mi"},"limits":{"memory":"1536Mi"}},
+       "volumeMounts": [
+        {"name":"attach","mountPath":"/attach","subPathExpr":"$(POD_NAMESPACE)/$(POD_NAME)","readOnly":true},
+        {"name":"state","mountPath":"/var/lib/alasio/state"},
+        {"name":"codex","mountPath":"/var/lib/alasio/codex"},
+        {"name":"home","mountPath":"/var/lib/alasio/home"},
+        {"name":"database","mountPath":"/run/alasio/database","readOnly":true}
+       ]
+      }
+     ],
+     "volumes": [
+      {"name":"attach","hostPath":{"path":"/var/lib/alasio/attach","type":"DirectoryOrCreate"}},
+      {"name":"state","emptyDir":{}},
+      {"name":"codex","emptyDir":{}},
+      {"name":"home","emptyDir":{}},
+      {"name":"database","secret":{"secretName":"alasio-harness-database","items":[{"key":"url","path":"url"}]}}
+     ]
+    }
+   }
+  }
+ },
+ "ScaledObject/alasio-branch-try/harness-claude": {
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+   "name": "harness-claude",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "scaleTargetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"harness-claude"},
+   "minReplicaCount": 1,
+   "maxReplicaCount": 5,
+   "pollingInterval": 1,
+   "cooldownPeriod": 0,
+   "triggers": [
+    {
+     "type": "metrics-api",
+     "metadata": {"url":"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080/counts/alasio-branch-try/harness-claude","valueLocation":"waiting","targetValue":"1"}
+    }
+   ]
+  }
+ },
+ "VerticalPodAutoscaler/alasio-branch-try/harness-claude": {
+  "apiVersion": "autoscaling.k8s.io/v1",
+  "kind": "VerticalPodAutoscaler",
+  "metadata": {
+   "name": "harness-claude",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {
+   "targetRef": {"apiVersion":"apps/v1","kind":"Deployment","name":"harness-claude"},
+   "updatePolicy": {"updateMode":"Off"},
+   "resourcePolicy": {
+    "containerPolicies": [{"containerName":"harness","minAllowed":{"cpu":"5m","memory":"16Mi"},"maxAllowed":{"cpu":"500m","memory":"1536Mi"},"controlledValues":"RequestsOnly"}]
+   }
+  }
+ },
+ "PodDisruptionBudget/alasio-branch-try/alasio-bound": {
+  "apiVersion": "policy/v1",
+  "kind": "PodDisruptionBudget",
+  "metadata": {
+   "name": "alasio-bound",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "session",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {"maxUnavailable":0,"selector":{"matchExpressions":[{"key":"alasio.dev/binding","operator":"Exists"}]},"unhealthyPodEvictionPolicy":"AlwaysAllow"}
+ },
+ "ValidatingAdmissionPolicy/alasio-harness-pool-pods-try": {
+  "apiVersion": "admissionregistration.k8s.io/v1",
+  "kind": "ValidatingAdmissionPolicy",
+  "metadata": {
+   "name": "alasio-harness-pool-pods-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   },
+   "annotations": {
+    "alasio.dev/policy-revision": "dfb5253b0e435a28",
+    "alasio.dev/policy-probe-pod": {"json":{"namespace":"alasio-branch-try","labels":{"alasio.dev/pool":"harness-codex"}}}
+   }
+  },
+  "spec": {
+   "failurePolicy": "Fail",
+   "matchConstraints": {
+    "resourceRules": [
+     {"apiGroups":[""],"apiVersions":["*"],"resources":["pods"],"operations":["CREATE","UPDATE"]},
+     {"apiGroups":[""],"apiVersions":["*"],"resources":["pods/ephemeralcontainers"],"operations":["CREATE","UPDATE"]}
+    ]
+   },
+   "matchConditions": [
+    {"name":"of-the-environment","expression":"request.namespace == \"alasio-branch-try\""},
+    {
+     "name": "of-harness-pools",
+     "expression": "(has(object.metadata.labels) && \"alasio.dev/pool\" in object.metadata.labels && object.metadata.labels[\"alasio.dev/pool\"] in [\"harness-codex\",\"harness-claude\"]) || (request.operation == 'UPDATE' && has(oldObject.metadata.labels) && \"alasio.dev/pool\" in oldObject.metadata.labels && oldObject.metadata.labels[\"alasio.dev/pool\"] in [\"harness-codex\",\"harness-claude\"])"
+    }
+   ],
+   "variables": [
+    {"name":"labels","expression":"object.metadata.?labels.orValue({})"},
+    {"name":"annotations","expression":"object.metadata.?annotations.orValue({})"},
+    {"name":"oldLabels","expression":"request.operation == 'UPDATE' ? oldObject.metadata.?labels.orValue({}) : {}"},
+    {"name":"newLabels","expression":"object.metadata.?labels.orValue({})"},
+    {"name":"oldAnnotations","expression":"request.operation == 'UPDATE' ? oldObject.metadata.?annotations.orValue({}) : {}"},
+    {"name":"newAnnotations","expression":"object.metadata.?annotations.orValue({})"},
+    {
+     "name": "part0",
+     "expression": "object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"][\"fieldRef\"].all(key, key in [\"fieldPath\",\"apiVersion\"]) && \"fieldPath\" in object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"][\"fieldRef\"] && object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"][\"fieldRef\"][\"fieldPath\"] == \"metadata.name\" && (!(\"apiVersion\" in object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"][\"fieldRef\"]) || object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"][\"fieldRef\"][\"apiVersion\"] == \"v1\")"
+    },
+    {
+     "name": "part1",
+     "expression": "object.spec[\"containers\"][0][\"env\"][0].all(key, key in [\"name\",\"valueFrom\"]) && \"name\" in object.spec[\"containers\"][0][\"env\"][0] && object.spec[\"containers\"][0][\"env\"][0][\"name\"] == \"POD_NAME\" && \"valueFrom\" in object.spec[\"containers\"][0][\"env\"][0] && object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"].all(key, key in [\"fieldRef\"]) && \"fieldRef\" in object.spec[\"containers\"][0][\"env\"][0][\"valueFrom\"] && variables.part0"
+    },
+    {
+     "name": "part2",
+     "expression": "object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"][\"fieldRef\"].all(key, key in [\"fieldPath\",\"apiVersion\"]) && \"fieldPath\" in object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"][\"fieldRef\"] && object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"][\"fieldRef\"][\"fieldPath\"] == \"metadata.namespace\" && (!(\"apiVersion\" in object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"][\"fieldRef\"]) || object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"][\"fieldRef\"][\"apiVersion\"] == \"v1\")"
+    },
+    {
+     "name": "part3",
+     "expression": "object.spec[\"containers\"][0][\"env\"][1].all(key, key in [\"name\",\"valueFrom\"]) && \"name\" in object.spec[\"containers\"][0][\"env\"][1] && object.spec[\"containers\"][0][\"env\"][1][\"name\"] == \"POD_NAMESPACE\" && \"valueFrom\" in object.spec[\"containers\"][0][\"env\"][1] && object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"].all(key, key in [\"fieldRef\"]) && \"fieldRef\" in object.spec[\"containers\"][0][\"env\"][1][\"valueFrom\"] && variables.part2"
+    },
+    {
+     "name": "part4",
+     "expression": "size(object.spec[\"containers\"][0][\"env\"]) == 15 && variables.part1 && variables.part3 && object.spec[\"containers\"][0][\"env\"][2] == {\"name\":\"ALASIO_HARNESS_BINDING_FILE\",\"value\":\"/attach/binding.json\"} && object.spec[\"containers\"][0][\"env\"][3] == {\"name\":\"ALASIO_HARNESS_PORT\",\"value\":\"8080\"} && object.spec[\"containers\"][0][\"env\"][4] == {\"name\":\"ALASIO_STATE_DIR\",\"value\":\"/var/lib/alasio/state\"} && object.spec[\"containers\"][0][\"env\"][5] == {\"name\":\"ALASIO_RECEIVED_DIR\",\"value\":\"/var/lib/alasio/home/.alasio/received\"} && object.spec[\"containers\"][0][\"env\"][6] == {\"name\":\"HOME\",\"value\":\"/var/lib/alasio/home\"} && object.spec[\"containers\"][0][\"env\"][7] == {\"name\":\"CODEX_HOME\",\"value\":\"/var/lib/alasio/codex\"} && object.spec[\"containers\"][0][\"env\"][8] == {\"name\":\"ALASIO_DATABASE_URL_FILE\",\"value\":\"/run/alasio/database/url\"} && object.spec[\"containers\"][0][\"env\"][9] == {\"name\":\"ALASIO_BRANCH\",\"value\":\"try\"} && object.spec[\"containers\"][0][\"env\"][10] == {\"name\":\"ALASIO_GATEWAY_URL\",\"value\":\"http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080\"} && object.spec[\"containers\"][0][\"env\"][11] == {\"name\":dyn(\"CLAUDE_CODE_OAUTH_TOKEN\"),\"valueFrom\":dyn({\"secretKeyRef\":dyn({\"name\":\"alasio-claude\",\"key\":\"token\"})})} && object.spec[\"containers\"][0][\"env\"][12] == {\"name\":\"OTEL_EXPORTER_OTLP_ENDPOINT\",\"value\":\"http://alasio-collector.alasio.svc:4318\"} && object.spec[\"containers\"][0][\"env\"][13] == {\"name\":\"OTEL_EXPORTER_OTLP_PROTOCOL\",\"value\":\"http/protobuf\"} && object.spec[\"containers\"][0][\"env\"][14] == {\"name\":\"OTEL_RESOURCE_ATTRIBUTES\",\"value\":\"alasio.branch=try\"}"
+    },
+    {
+     "name": "part5",
+     "expression": "object.spec[\"containers\"][0][\"ports\"][0].all(key, key in [\"name\",\"containerPort\",\"protocol\"]) && \"name\" in object.spec[\"containers\"][0][\"ports\"][0] && object.spec[\"containers\"][0][\"ports\"][0][\"name\"] == \"host\" && \"containerPort\" in object.spec[\"containers\"][0][\"ports\"][0] && object.spec[\"containers\"][0][\"ports\"][0][\"containerPort\"] == 8080 && (!(\"protocol\" in object.spec[\"containers\"][0][\"ports\"][0]) || object.spec[\"containers\"][0][\"ports\"][0][\"protocol\"] == \"TCP\")"
+    },
+    {
+     "name": "part6",
+     "expression": "object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"].all(key, key in [\"path\",\"port\",\"scheme\"]) && \"path\" in object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"] && object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"][\"path\"] == \"/healthz\" && \"port\" in object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"] && object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"][\"port\"] == \"host\" && (!(\"scheme\" in object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"]) || object.spec[\"containers\"][0][\"readinessProbe\"][\"httpGet\"][\"scheme\"] == \"HTTP\")"
+    },
+    {
+     "name": "part7",
+     "expression": "object.spec[\"containers\"][0][\"readinessProbe\"].all(key, key in [\"httpGet\",\"periodSeconds\",\"timeoutSeconds\",\"successThreshold\",\"failureThreshold\"]) && \"httpGet\" in object.spec[\"containers\"][0][\"readinessProbe\"] && variables.part6 && \"periodSeconds\" in object.spec[\"containers\"][0][\"readinessProbe\"] && object.spec[\"containers\"][0][\"readinessProbe\"][\"periodSeconds\"] == 2 && (!(\"timeoutSeconds\" in object.spec[\"containers\"][0][\"readinessProbe\"]) || object.spec[\"containers\"][0][\"readinessProbe\"][\"timeoutSeconds\"] == 1) && (!(\"successThreshold\" in object.spec[\"containers\"][0][\"readinessProbe\"]) || object.spec[\"containers\"][0][\"readinessProbe\"][\"successThreshold\"] == 1) && (!(\"failureThreshold\" in object.spec[\"containers\"][0][\"readinessProbe\"]) || object.spec[\"containers\"][0][\"readinessProbe\"][\"failureThreshold\"] == 3)"
+    },
+    {
+     "name": "part8",
+     "expression": "object.spec[\"containers\"][0][\"volumeMounts\"] == [dyn({\"name\":dyn(\"attach\"),\"mountPath\":dyn(\"/attach\"),\"subPathExpr\":dyn(\"$(POD_NAMESPACE)/$(POD_NAME)\"),\"readOnly\":dyn(true)}),dyn({\"name\":\"state\",\"mountPath\":\"/var/lib/alasio/state\"}),dyn({\"name\":\"codex\",\"mountPath\":\"/var/lib/alasio/codex\"}),dyn({\"name\":\"home\",\"mountPath\":\"/var/lib/alasio/home\"}),dyn({\"name\":dyn(\"database\"),\"mountPath\":dyn(\"/run/alasio/database\"),\"readOnly\":dyn(true)})]"
+    },
+    {
+     "name": "part9",
+     "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"args\",\"workingDir\",\"env\",\"ports\",\"readinessProbe\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"harness\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"node\",\"/opt/alasio/src/harness/main.ts\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/var/lib/alasio/home\" && \"env\" in object.spec[\"containers\"][0] && variables.part4 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"readinessProbe\" in object.spec[\"containers\"][0] && variables.part7 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && variables.part8 && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
+    },
+    {
+     "name": "part10",
+     "expression": "object.spec[\"volumes\"][4][\"secret\"].all(key, key in [\"secretName\",\"items\",\"defaultMode\"]) && \"secretName\" in object.spec[\"volumes\"][4][\"secret\"] && object.spec[\"volumes\"][4][\"secret\"][\"secretName\"] == \"alasio-harness-database\" && \"items\" in object.spec[\"volumes\"][4][\"secret\"] && object.spec[\"volumes\"][4][\"secret\"][\"items\"] == [dyn({\"key\":\"url\",\"path\":\"url\"})] && (!(\"defaultMode\" in object.spec[\"volumes\"][4][\"secret\"]) || object.spec[\"volumes\"][4][\"secret\"][\"defaultMode\"] == 420)"
+    },
+    {
+     "name": "part11",
+     "expression": "size(object.spec[\"volumes\"]) == 5 && object.spec[\"volumes\"][0] == {\"name\":dyn(\"attach\"),\"hostPath\":dyn({\"path\":\"/var/lib/alasio/attach\",\"type\":\"DirectoryOrCreate\"})} && object.spec[\"volumes\"][1] == {\"name\":dyn(\"state\"),\"emptyDir\":dyn({})} && object.spec[\"volumes\"][2] == {\"name\":dyn(\"codex\"),\"emptyDir\":dyn({})} && object.spec[\"volumes\"][3] == {\"name\":dyn(\"home\"),\"emptyDir\":dyn({})} && object.spec[\"volumes\"][4].all(key, key in [\"name\",\"secret\"]) && \"name\" in object.spec[\"volumes\"][4] && object.spec[\"volumes\"][4][\"name\"] == \"database\" && \"secret\" in object.spec[\"volumes\"][4] && variables.part10"
+    },
+    {
+     "name": "part12",
+     "expression": "(object.spec[\"tolerations\"] == [dyn({\"key\":dyn(\"node.kubernetes.io/not-ready\"),\"operator\":dyn(\"Exists\"),\"effect\":dyn(\"NoExecute\"),\"tolerationSeconds\":dyn(300)}),dyn({\"key\":dyn(\"node.kubernetes.io/unreachable\"),\"operator\":dyn(\"Exists\"),\"effect\":dyn(\"NoExecute\"),\"tolerationSeconds\":dyn(300)})] || object.spec[\"tolerations\"] == [dyn({\"key\":dyn(\"node.kubernetes.io/unreachable\"),\"operator\":dyn(\"Exists\"),\"effect\":dyn(\"NoExecute\"),\"tolerationSeconds\":dyn(300)}),dyn({\"key\":dyn(\"node.kubernetes.io/not-ready\"),\"operator\":dyn(\"Exists\"),\"effect\":dyn(\"NoExecute\"),\"tolerationSeconds\":dyn(300)})])"
+    },
+    {
+     "name": "pin0",
+     "expression": "object.spec.all(key, key in [\"priorityClassName\",\"securityContext\",\"automountServiceAccountToken\",\"enableServiceLinks\",\"containers\",\"volumes\",\"tolerations\",\"restartPolicy\",\"terminationGracePeriodSeconds\",\"schedulerName\",\"serviceAccountName\",\"serviceAccount\",\"priority\",\"preemptionPolicy\",\"dnsPolicy\"]) && \"priorityClassName\" in object.spec && object.spec[\"priorityClassName\"] == \"alasio-turn\" && \"securityContext\" in object.spec && object.spec[\"securityContext\"] == {\"runAsNonRoot\":dyn(true),\"runAsUser\":dyn(1000),\"runAsGroup\":dyn(1000),\"fsGroup\":dyn(1000),\"seccompProfile\":dyn({\"type\":\"RuntimeDefault\"})} && \"automountServiceAccountToken\" in object.spec && object.spec[\"automountServiceAccountToken\"] == false && \"enableServiceLinks\" in object.spec && object.spec[\"enableServiceLinks\"] == false && \"containers\" in object.spec && size(object.spec[\"containers\"]) == 1 && variables.part9 && \"volumes\" in object.spec && variables.part11 && \"tolerations\" in object.spec && variables.part12 && (!(\"restartPolicy\" in object.spec) || object.spec[\"restartPolicy\"] == \"Always\") && (!(\"terminationGracePeriodSeconds\" in object.spec) || object.spec[\"terminationGracePeriodSeconds\"] == 30) && (!(\"schedulerName\" in object.spec) || object.spec[\"schedulerName\"] == \"default-scheduler\") && (!(\"serviceAccountName\" in object.spec) || object.spec[\"serviceAccountName\"] == \"default\") && (!(\"serviceAccount\" in object.spec) || object.spec[\"serviceAccount\"] == \"default\") && (!(\"priority\" in object.spec) || type(object.spec[\"priority\"]) == int || type(object.spec[\"priority\"]) == double) && (!(\"preemptionPolicy\" in object.spec) || (object.spec[\"preemptionPolicy\"] == \"PreemptLowerPriority\" || object.spec[\"preemptionPolicy\"] == \"Never\")) && (!(\"dnsPolicy\" in object.spec) || object.spec[\"dnsPolicy\"] == \"ClusterFirst\") && variables.labels.all(key, key in [\"app.kubernetes.io/name\",\"app.kubernetes.io/instance\",\"app.kubernetes.io/version\",\"app.kubernetes.io/managed-by\",\"app.kubernetes.io/part-of\",\"app.kubernetes.io/component\",\"alasio.dev/pool\",\"alasio.dev/free\",\"alasio.dev/movable\",\"pod-template-hash\"]) && \"app.kubernetes.io/name\" in variables.labels && variables.labels[\"app.kubernetes.io/name\"] == \"alasio\" && \"app.kubernetes.io/instance\" in variables.labels && variables.labels[\"app.kubernetes.io/instance\"] == \"alasio\" && \"app.kubernetes.io/version\" in variables.labels && variables.labels[\"app.kubernetes.io/version\"] == \"<version>\" && \"app.kubernetes.io/managed-by\" in variables.labels && variables.labels[\"app.kubernetes.io/managed-by\"] == \"alasio\" && \"app.kubernetes.io/part-of\" in variables.labels && variables.labels[\"app.kubernetes.io/part-of\"] == \"alasio\" && \"app.kubernetes.io/component\" in variables.labels && variables.labels[\"app.kubernetes.io/component\"] == \"harness\" && \"alasio.dev/pool\" in variables.labels && (variables.labels[\"alasio.dev/pool\"] == \"harness-codex\" || variables.labels[\"alasio.dev/pool\"] == \"harness-claude\") && \"alasio.dev/free\" in variables.labels && variables.labels[\"alasio.dev/free\"] == \"true\" && \"alasio.dev/movable\" in variables.labels && variables.labels[\"alasio.dev/movable\"] == \"true\" && \"pod-template-hash\" in variables.labels && type(variables.labels[\"pod-template-hash\"]) == string && variables.annotations.all(key, key in [\"vpaObservedContainers\",\"vpaUpdates\"]) && (!(\"vpaObservedContainers\" in variables.annotations) || type(variables.annotations[\"vpaObservedContainers\"]) == string) && (!(\"vpaUpdates\" in variables.annotations) || type(variables.annotations[\"vpaUpdates\"]) == string)"
+    }
+   ],
+   "validations": [
+    {
+     "expression": "!(\"alasio.dev/policy-probe\" in object.metadata.?annotations.orValue({}))",
+     "message": "a probe of whether this policy holds pods, at revision dfb5253b0e435a28"
+    },
+    {"expression":"request.?subResource.orValue('') != 'ephemeralcontainers'","message":"no pod of a harness pool gets an ephemeral container"},
+    {
+     "expression": "request.operation != 'CREATE' || variables.pin0",
+     "message": "a pod of a harness pool is its pool's template, as alasio up renders it, and nothing else"
+    },
+    {"expression":"request.operation != 'UPDATE' || object.spec == oldObject.spec","message":"no harness pool's pod's spec changes"},
+    {
+     "expression": "request.operation != 'UPDATE' || (variables.newLabels.all(key, key in [\"alasio.dev/binding\",\"alasio.dev/free\"] || (key in variables.oldLabels && variables.oldLabels[key] == variables.newLabels[key])) && variables.oldLabels.all(key, key in [\"alasio.dev/binding\",\"alasio.dev/free\"] || key in variables.newLabels))",
+     "message": "no label of a harness pool's pod changes but alasio.dev/binding and alasio.dev/free, as it is bound"
+    },
+    {
+     "expression": "request.operation != 'UPDATE' || (variables.newAnnotations.all(key, key in [\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\"] || (key in variables.oldAnnotations && variables.oldAnnotations[key] == variables.newAnnotations[key])) && variables.oldAnnotations.all(key, key in [\"alasio.dev/binding-key\",\"cluster-autoscaler.kubernetes.io/safe-to-evict\",\"karpenter.sh/do-not-disrupt\"] || key in variables.newAnnotations))",
+     "message": "no annotation of a harness pool's pod changes but alasio.dev/binding-key and what keeps its node, as it is bound"
+    },
+    {
+     "expression": "request.operation != 'UPDATE' || object.metadata.?ownerReferences.orValue([]).all(owner, owner in oldObject.metadata.?ownerReferences.orValue([]))",
+     "message": "a harness pool's pod gets no owner it had not"
+    }
+   ]
+  }
+ },
+ "ValidatingAdmissionPolicyBinding/alasio-harness-pool-pods-try": {
+  "apiVersion": "admissionregistration.k8s.io/v1",
+  "kind": "ValidatingAdmissionPolicyBinding",
+  "metadata": {
+   "name": "alasio-harness-pool-pods-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "harness",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "spec": {"policyName":"alasio-harness-pool-pods-try","validationActions":["Deny"]}
+ },
+ "Role/alasio-branch-try/alasio-node-agent": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-node-agent",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "node-agent",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]}]
+ },
+ "RoleBinding/alasio-branch-try/alasio-node-agent": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-node-agent",
+   "namespace": "alasio-branch-try",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "node-agent",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-node-agent","namespace":"alasio"}],
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-node-agent"}
+ },
+ "Role/alasio-branch-try-sessions/alasio-node-agent": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "Role",
+  "metadata": {
+   "name": "alasio-node-agent",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "node-agent",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "rules": [{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch"]}]
+ },
+ "RoleBinding/alasio-branch-try-sessions/alasio-node-agent": {
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+   "name": "alasio-node-agent",
+   "namespace": "alasio-branch-try-sessions",
+   "labels": {
+    "app.kubernetes.io/name": "alasio",
+    "app.kubernetes.io/instance": "alasio",
+    "app.kubernetes.io/version": "<version>",
+    "app.kubernetes.io/managed-by": "alasio",
+    "app.kubernetes.io/part-of": "alasio",
+    "app.kubernetes.io/component": "node-agent",
+    "alasio.dev/branch": "try"
+   }
+  },
+  "subjects": [{"kind":"ServiceAccount","name":"alasio-node-agent","namespace":"alasio"}],
+  "roleRef": {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"alasio-node-agent"}
+ }
+}
