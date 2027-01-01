@@ -167,7 +167,7 @@ test("alasio harness binds its conversation and serves its host to the bearer of
     mkdirSync(attach);
     const bindingFile = join(attach, "binding.json");
     const starting = await inScope(startHarness(
-      { bindingFile, port: 0, stateDir: stateDir!, branch: null, gatewayUrl },
+      { bindingFile, port: 0, stateDir: stateDir!, receivedDir: join(home!, ".alasio", "received"), branch: null, gatewayUrl },
       { overrides: { [CODEX_HARNESS]: answeringHarness(() => held) } },
     ).pipe(Effect.provide(neonEnv(as(HARNESS_ROLE, "harness-password"))), Effect.forkScoped));
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -178,7 +178,7 @@ test("alasio harness binds its conversation and serves its host to the bearer of
     // Its binding's directory read alone, its node's agent's to write: served, as it marks it, in a directory of its own.
     assert.deepEqual(readdirSync(attach), ["binding.json"]);
     // Its pod's binding served once: a host started again in it, as its container restarted, binds it no more.
-    const again = await Effect.runPromise(Effect.flip(Effect.scoped(startHarness({ bindingFile, port: 0, stateDir: stateDir!, branch: null, gatewayUrl }))));
+    const again = await Effect.runPromise(Effect.flip(Effect.scoped(startHarness({ bindingFile, port: 0, stateDir: stateDir!, receivedDir: join(home!, ".alasio", "received"), branch: null, gatewayUrl }))));
     assert.equal((again as { readonly _tag?: string })._tag, "BindingServed");
 
     const call = (path: string, body: object | null, { token = "harness-token", signal, granting }: { readonly token?: string; readonly signal?: AbortSignal; readonly granting?: string } = {}) =>
@@ -287,8 +287,8 @@ test("alasio harness binds its conversation and serves its host to the bearer of
 });
 
 test("a pool's host is configured from its environment: its binding's file, its state, and the gateway", () => {
-  const base = { ALASIO_HARNESS_BINDING_FILE: "/attach/binding.json", ALASIO_STATE_DIR: "/var/lib/alasio/state" };
-  assert.deepEqual(loadHarnessConfig(base), { bindingFile: "/attach/binding.json", port: 8080, stateDir: "/var/lib/alasio/state", branch: null, gatewayUrl: null });
+  const base = { ALASIO_HARNESS_BINDING_FILE: "/attach/binding.json", ALASIO_STATE_DIR: "/var/lib/alasio/state", ALASIO_RECEIVED_DIR: "/home/operator/.alasio/received" };
+  assert.deepEqual(loadHarnessConfig(base), { bindingFile: "/attach/binding.json", port: 8080, stateDir: "/var/lib/alasio/state", receivedDir: "/home/operator/.alasio/received", branch: null, gatewayUrl: null });
   const pooled = loadHarnessConfig({ ...base, ALASIO_BRANCH: "try", ALASIO_GATEWAY_URL: "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080" });
   assert.deepEqual([pooled.branch, pooled.gatewayUrl], ["try", "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080"]);
   assert.throws(() => loadHarnessConfig({ ALASIO_STATE_DIR: "/state" }), /ALASIO_HARNESS_BINDING_FILE/u);

@@ -4,7 +4,6 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join, relative } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -60,10 +59,9 @@ test("two photos of one album are one turn, whose prompt is the caption and both
   const [, firstPath = "", secondPath = ""] = prompt;
   assert.ok(firstPath.endsWith(`/photo-${first.message_id}.jpg`), firstPath);
   assert.ok(secondPath.endsWith(`/photo-${second.message_id}.jpg`), secondPath);
-  // Written where the prompt names them, of the conversation's pod's own filesystem, alasio's path there.
-  const podStateDir = alasio.pools.stateDir(`telegram:${OPERATOR_ID}`) ?? assert.fail("the conversation has no pod bound");
-  const onPod = (path: string) => join(podStateDir, relative(alasio.stateDir, path));
-  assert.deepEqual([readFileSync(onPod(firstPath)), readFileSync(onPod(secondPath))], [firstPhoto, secondPhoto]);
+  // Written by the conversation's pod where the prompt names them, in the operator's home.
+  assert.match(firstPath, /\/home\/\.alasio\/received\//u);
+  assert.deepEqual([readFileSync(firstPath), readFileSync(secondPath)], [firstPhoto, secondPhoto]);
   assert.deepEqual(telegram.callsTo("getFile", mark).map((call) => call.params.file_id), ["photo-a", "photo-b"]);
 
   answerTurn(codex, "thread-1", "turn-1", "Two photos.");

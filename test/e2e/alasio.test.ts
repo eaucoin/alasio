@@ -44,6 +44,7 @@ import { TOKEN_TTL_MS } from "../../src/sandbox/gateway-client.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
 import type { Manifest } from "../../src/node-agent/agent.ts";
 import { NODE_PATH } from "../../src/node-agent/host.ts";
+import { RECEIVED_IN_SESSION } from "../../src/telegram/files.ts";
 import { STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS, standbySocket } from "../../src/kube/sandbox-shape.ts";
 import { STANDBY_AFTER_MS } from "../../src/gateway/standbys.ts";
 import { GVISOR_RELEASE_ANNOTATION, GVISOR_RUNTIME_CLASS_LABELS, SANDBOX_IMAGE } from "../../cli/src/cluster/k3s.ts";
@@ -82,7 +83,7 @@ import { bindBranchSession, bindInBranch, mainSandboxService, sandboxService, se
 import type { ReleaseSeen } from "./claude-mcp-release.ts";
 import type { FolderBaymaSeen } from "./folder-bayma.ts";
 import type { FolderRestartSeen } from "./folder-gateway-restart.ts";
-import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes } from "./folder-repl.ts";
+import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes, FolderUnzipped } from "./folder-repl.ts";
 import {
   AGENTS,
   alasio,
@@ -6029,6 +6030,10 @@ if (inShard("agents")) {
       assert.equal((await inSession(session, `console.log(require("fs").readFileSync("/home/agent/.alasio/received/${name}").toString("base64"))`)).trim(), png);
     });
 
+    test("a zip file the operator sends a session conversation, its agent's code opens, in its session, on Codex", async () => {
+      await opensTheZipSent("e2e-session-codex.zip", { answer: ANSWER, token: await mainToken(session), received: RECEIVED_IN_SESSION });
+    });
+
     test("an idle harness is released once its wait has passed, alasio told on its events topic, and the next prompt binds another, its session resumed", { timeout: 15 * 60_000 }, async () => {
       const before = await harnessPod();
       for (const deadline = Date.now() + 10 * 60_000; (await harnessPods()).length > 0; await sleep(5_000)) assert.ok(Date.now() < deadline, "the idle harness was not released");
@@ -6150,6 +6155,24 @@ if (inShard("agents")) {
     /** Whether `call` is a reply of `markdown`, in the chat `chat`, the operator's unless given. */
     const replied = (call: RecordedCall, markdown: string, chat?: number) =>
       call.method === "sendRichMessage" && call.payload.rich_message?.markdown === markdown && (chat === undefined || Number(call.payload.chat_id) === chat);
+    /**
+     * Sends the zip file `name`, as the operator sends a document, in the chat `chat`, theirs unless
+     * given, and, its turn answered with `answer`, opens it by code in the bayma the gateway binds to
+     * `token`, the conversation's, in `received`, where its agent's prompt says it is.
+     */
+    const opensTheZipSent = async (name: string, { chat, answer, token, received }: { readonly chat?: number; readonly answer: string; readonly token: string; readonly received: string }) => {
+      // Of one file, note.txt, compressed.
+      const zip = "UEsDBBQAAAAIAAAAIV4OOuZXFQAAABMAAAAIAAAAbm90ZS50eHTLL0jNS01RSCvKz1UoyUhVqMosAABQSwECFAMUAAAACAAAACFeDjrmVxUAAAATAAAACAAAAAAAAAAAAAAAgAEAAAAAbm90ZS50eHRQSwUGAAAAAAEAAQA2AAAAOwAAAAAA";
+      await tg.calls();
+      await throughForward("POST", `${telegram?.base}/control/file`, { fileId: name, content: zip });
+      await throughForward("POST", `${telegram?.base}/control/message`, { document: { fileId: name, name }, ...(chat === undefined ? {} : { chatId: chat, userId: chat }) });
+      await tg.waitFor((call) => replied(call, answer, chat));
+      const [opened, ...others] = await inAlasio<FolderUnzipped>("./folder-repl.ts", "unzip", GATEWAY_MCP, token, received, name);
+      assert.ok(opened, `${name} is not in ${received}, as the agent's code sees it`);
+      assert.deepEqual(others, []);
+      assert.deepEqual(opened.files, { "note.txt": "opened from the zip" });
+      return opened.path;
+    };
     /** Says `prompt` to a turn running, and steers it into the turn, as the operator chooses Steer for it. */
     const steer = async (prompt: string) => {
       await tg.say(prompt);
@@ -6292,6 +6315,8 @@ if (inShard("agents")) {
       const options = await tg.waitFor((call) => call.method === "sendRichMessage" && (call.payload.rich_message?.markdown ?? "").startsWith(`${CLAUDE_ANSWER}\n\noptions: `));
       const started = JSON.parse((options.payload.rich_message?.markdown ?? "").slice(`${CLAUDE_ANSWER}\n\noptions: `.length)) as { tools: string[] | null; settingSources: string[] | null; strictMcpConfig: boolean; mcpServers: string[] };
       assert.deepEqual([started.tools, started.settingSources, started.strictMcpConfig, started.mcpServers], [[...SESSION_FS_CLAUDE_TOOLS], [], true, ["bayma"]]);
+      // A zip file sent it, its code opens in its session, as Codex's does.
+      await opensTheZipSent("e2e-session-claude.zip", { answer: CLAUDE_ANSWER, token: await mainToken(session), received: RECEIVED_IN_SESSION });
       await tg.say("/service codex");
       await tg.waitFor((call) => /^Active: Codex$/mu.test(call.payload.text ?? ""));
     });
@@ -6313,6 +6338,12 @@ if (inShard("agents")) {
       const codex = await folderChatPod();
       assert.equal(codex.metadata?.labels?.["alasio.dev/pool"], "harness-folder-codex");
       assert.equal(codex.spec?.securityContext?.runAsUser, HOST_USER);
+      // A zip file sent it is in the operator's home on the machine, theirs alone, where the folder's bayma, a pod of its own, opens it.
+      const received = join(home, ".alasio/received");
+      const sent = await opensTheZipSent("e2e-folder-codex.zip", { chat: FOLDER_CHAT, answer: ANSWER, token: await mainKeyToken(`folder:codex:telegram:${FOLDER_CHAT}`), received });
+      // Asked as the operator, as the test's own user may be another, who may not read there.
+      const whose = await kube.execOk(NAMESPACE, codex.metadata?.name ?? "", ["stat", "-c", "%u %a", received, sent], { container: "harness" });
+      assert.deepEqual(whose.trim().split("\n"), [`${HOST_USER} 700`, `${HOST_USER} 600`]);
       // The operator's memory and a skill of theirs, in their Claude config, written as them, through their home the pod has.
       const config = join(home, ".claude");
       await kube.execOk(NAMESPACE, codex.metadata?.name ?? "", ["sh", "-c", `mkdir -p '${config}/skills/e2e-skill' && printf '%s\\n' 'Remembered by the e2e operator.' >'${config}/CLAUDE.md'`], { container: "harness" });
@@ -6329,6 +6360,7 @@ if (inShard("agents")) {
       assert.equal(started.settingSources, null, JSON.stringify(started));
       const claude = await folderChatPod();
       assert.equal(claude.metadata?.labels?.["alasio.dev/pool"], "harness-folder-claude");
+      await opensTheZipSent("e2e-folder-claude.zip", { chat: FOLDER_CHAT, answer: CLAUDE_ANSWER, token: await mainKeyToken(`folder:claude:telegram:${FOLDER_CHAT}`), received });
       await tg.say("memory", FOLDER_CHAT);
       await tg.waitFor((call) => replied(call, `${CLAUDE_ANSWER}\n\nmemory: Remembered by the e2e operator.; skills: e2e-skill`, FOLDER_CHAT));
       await tg.say("edit e2e-note written in the folder", FOLDER_CHAT);

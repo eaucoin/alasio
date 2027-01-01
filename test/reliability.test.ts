@@ -296,6 +296,7 @@ test("alasio's services wire the durable outbox into final response delivery", a
       workingDirectory: root,
       workspaceRoot: root,
       stateDir: join(root, ".alasio"),
+      receivedDir: join(root, ".alasio", "received"),
       pool: database.pool,
       stateSchema: newSchema(),
       keepCodexLogin: false,

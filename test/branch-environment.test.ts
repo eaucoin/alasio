@@ -226,7 +226,7 @@ test("an alasio forks a session one of its conversations knows for the branch wh
       Layer.buildWithScope(Layer.mergeAll(Layer.succeed(SessionSandboxes, sandboxes), Layer.succeed(Turns, turns)).pipe(
         Layer.provideMerge(HarnessHost.layer),
         Layer.provideMerge(Harnesses.layer({})),
-        Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir: "/nonexistent-state-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
+        Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir: "/nonexistent-received-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
         Layer.provideMerge(Layer.mergeAll(ForkRequests.layer(logOf("forks.main", "alasio-forks.main"), forks.joinTopic), Layer.succeed(Events, events))),
       ), scope),
     );

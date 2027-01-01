@@ -527,6 +527,14 @@ describe("alasio", () => {
     // A folder conversation's pool keeps every mount, as its harness runs there.
     const folder = one<V1Deployment>(objects, "Deployment", "harness-folder-claude").spec?.template.spec;
     for (const { mountPath } of mounts) assert.ok(folder?.containers[0]?.volumeMounts?.some((mount) => mount.mountPath === mountPath), mountPath);
+    // The files they are sent: named by alasio and written by the harness's pod at one path, of their home, which the folder's bayma opens them at, of the same mount.
+    const received = (of: V1PodSpec | undefined) => of?.containers[0]?.env?.find(({ name }) => name === "ALASIO_RECEIVED_DIR")?.value;
+    assert.deepEqual([received(spec), received(folder)], ["/home/op/.alasio/received", "/home/op/.alasio/received"]);
+    const instance: V1PodSpec = JSON.parse(one<V1ConfigMap>(objects, "ConfigMap", "alasio-sandbox-gateway").data?.["config.json"] ?? "{}").folders.template.spec;
+    for (const pod of [folder, instance]) {
+      assert.deepEqual(pod?.containers[0]?.volumeMounts?.find(({ mountPath }) => mountPath === "/home"), { name: "home", mountPath: "/home" });
+      assert.deepEqual(pod?.volumes?.find(({ name }) => name === "home"), { name: "home", hostPath: { path: "/home" } });
+    }
 
     // A root outside their home: it, and of their home their Claude and Codex homes alone, the rest its own.
     const apart = one<V1Deployment>(install({ host: { enabled: true, home: "/home/op", workspaceRoot: "/srv/work", mounts: [...mounts, { name: "srv", hostPath: "/data/srv", mountPath: "/srv", readOnly: true }] } }), "Deployment", "alasio").spec?.template.spec;
@@ -542,6 +550,8 @@ describe("alasio", () => {
     // A home of alasio's own, the root under it no mount gives: none of the machine.
     const own = one<V1Deployment>(install({ host: { enabled: true, alasioHome: false, mounts } }), "Deployment", "alasio").spec?.template.spec;
     assert.deepEqual(machine(own), { mounts: [], volumes: [] });
+    // Its home its own, it names the files the operator is sent in theirs still.
+    assert.equal(received(own), "/home/operator/.alasio/received");
   });
 
   test("gives alasio no template of workspaces, whose pods are the sandbox gateway's, and tells main's alone that the gateway serves folder instances, where it does", () => {
@@ -4646,8 +4656,8 @@ describe("conversations' harnesses' pools", () => {
       assert.deepEqual(host.args, ["node", "/opt/alasio/src/harness/main.ts"]);
       const env = Object.fromEntries((host.env ?? []).map(({ name, value, valueFrom }) => [name, value ?? valueFrom?.secretKeyRef ?? valueFrom?.fieldRef?.fieldPath]));
       assert.deepEqual(
-        [env["ALASIO_HARNESS_BINDING_FILE"], env["ALASIO_HARNESS_PORT"], env["ALASIO_STATE_DIR"], env["ALASIO_DATABASE_URL_FILE"], env["ALASIO_GATEWAY_URL"], env["ALASIO_BRANCH"]],
-        ["/attach/binding.json", "8080", "/var/lib/alasio/state", "/run/alasio/database/url", "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", undefined],
+        [env["ALASIO_HARNESS_BINDING_FILE"], env["ALASIO_HARNESS_PORT"], env["ALASIO_STATE_DIR"], env["ALASIO_RECEIVED_DIR"], env["ALASIO_DATABASE_URL_FILE"], env["ALASIO_GATEWAY_URL"], env["ALASIO_BRANCH"]],
+        ["/attach/binding.json", "8080", "/var/lib/alasio/state", "/var/lib/alasio/home/.alasio/received", "/run/alasio/database/url", "http://alasio-sandbox-gateway.alasio.svc.cluster.local:8080", undefined],
       );
       // Nothing of the log: what it tells goes through the gateway, and alasio wakes its lake's loader for it.
       assert.deepEqual(Object.keys(env).filter((name) => /^(EVENTS_|ALASIO_LOG_|ALASIO_LAKE_WAKE)/u.test(name)), []);

@@ -61,6 +61,7 @@ import {
   MOVABLE,
   NAMESPACE,
   otelEnv,
+  receivedDir,
   restrictedContainer,
   restrictedPod,
 } from "./common.ts";
@@ -83,7 +84,7 @@ const DRAIN_SECONDS = 120;
 export const HARNESS_POOLS: Readonly<Record<HarnessName, string>> = { codex: "harness-codex", claude: "harness-claude" };
 export const FOLDER_HARNESS_POOLS: Readonly<Record<HarnessName, string>> = { codex: "harness-folder-codex", claude: "harness-folder-claude" };
 
-/** Where a harness pool's pod keeps what it writes as it runs (received files, its session filesystems' Codex home): alasio's own, so a session's harness directory is where alasio's would be. */
+/** Where a harness pool's pod keeps what it writes as it runs (its session filesystems' Codex home, its binding's mark): alasio's own, so a session's harness directory is where alasio's would be. */
 const STATE_DIR = "/var/lib/alasio/state";
 /** Where a pool's pod's Codex has its home, of its own: no login in it, alasio's relayed to it (src/harness/given-codex-login.ts). */
 const CODEX_HOME = "/var/lib/alasio/codex";
@@ -108,6 +109,7 @@ function harnessTemplate(config: InstallConfig, environment: Environment, pool: 
     { name: "ALASIO_HARNESS_BINDING_FILE", value: `/attach/${BINDING_FILE}` },
     { name: "ALASIO_HARNESS_PORT", value: String(HARNESS_POD_PORT) },
     { name: "ALASIO_STATE_DIR", value: STATE_DIR },
+    { name: "ALASIO_RECEIVED_DIR", value: receivedDir(home) },
     { name: "HOME", value: home },
     // Its Codex's home, its own, which holds no login: a folder conversation's is given the operator's configuration each turn.
     { name: "CODEX_HOME", value: CODEX_HOME },

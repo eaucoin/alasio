@@ -94,7 +94,7 @@ test("a turn run through the harness host as its own role writes all a turn writ
   // As a pool's pod reaches it: by the grant of its conversation's binding, which alasio keeps.
   const harnessPool = new GrantedPool({ connectionString: as(HARNESS_ROLE, "harness-password") });
   // Where the host writes the files a prompt names, as its harness reads them.
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-harness-role-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-harness-role-"));
   try {
     await run(database.url, "create role alasio login password 'alasio-password' createrole createdb", "create database alasio owner alasio");
     const env = { ALASIO_DATABASE_URL: as("alasio", "alasio-password"), ALASIO_LAKE_VERIFIER: scramVerifier("lake-password"), ALASIO_HARNESS_VERIFIER: scramVerifier("harness-password"), ALASIO_CODEX_LOGIN_VERIFIER: scramVerifier("codex-login-password") };
@@ -126,7 +126,7 @@ test("a turn run through the harness host as its own role writes all a turn writ
       // The host, on a store of the harness's role, of the state alasio made: it makes none of it.
       const services = yield* Layer.build(HarnessHost.layer.pipe(
         Layer.provideMerge(Harnesses.layer({ overrides: { [CODEX_HARNESS]: writingHarness(own) } })),
-        Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir }))),
+        Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir }))),
         Layer.provideMerge(Store.layer({ pool: harnessPool, makesSchema: false })),
       ));
       const harness = { host: Context.get(services, HarnessHost), store: Context.get(services, Store) };
@@ -162,7 +162,7 @@ test("a turn run through the harness host as its own role writes all a turn writ
       assert.deepEqual([(yield* harness.host.status(conversationId)).busy, (yield* harness.host.status(conversationId)).held], [true, true]);
       yield* alasio.releaseHolds(holder);
       // The file the prompt named, written where its harness reads it.
-      assert.equal(readFileSync(join(stateDir, "telegram-files", fileId, "report.txt"), "utf8"), "a report");
+      assert.equal(readFileSync(join(receivedDir, fileId, "report.txt"), "utf8"), "a report");
     }).pipe(
       Effect.provideService(LakeWake, LakeWake.none),
       Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
@@ -193,6 +193,6 @@ test("a turn run through the harness host as its own role writes all a turn writ
   } finally {
     await harnessPool.end();
     await database.stop();
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });

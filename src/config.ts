@@ -33,6 +33,8 @@ export interface AlasioConfig {
   readonly workingDirectory: string | null;
   readonly workspaceRoot: string;
   readonly stateDir: string;
+  /** Where the files the operator sends a folder conversation are written, for its agent and its bayma both to read (src/telegram/files.ts). */
+  readonly receivedDir: string;
   /** Whether Codex's login is kept in alasio's store, as its Codex home does not outlast its pod. */
   readonly keepCodexLogin: boolean;
   readonly defaultHarness: HarnessName | null;
@@ -115,9 +117,10 @@ export function loadAlasioConfig(env: NodeJS.ProcessEnv = process.env): AlasioCo
     workingDirectory: env["WORKING_DIRECTORY"]?.trim() || null,
     // Every folder chosen or created from Telegram must live directly under this root.
     workspaceRoot: env["ALASIO_WORKSPACE_ROOT"]?.trim() || homedir(),
-    // What alasio writes to disk as it runs (received files, the session filesystems'
-    // Codex home), none of which outlasts it: its state is in Neon.
+    // What alasio writes to disk as it runs (the session filesystems' Codex home), none of
+    // which outlasts it: its state is in Neon.
     stateDir: env["ALASIO_STATE_DIR"]?.trim() || join(homedir(), ".alasio"),
+    receivedDir: env["ALASIO_RECEIVED_DIR"]?.trim() || join(homedir(), ".alasio", "received"),
     keepCodexLogin: env["ALASIO_KEEP_CODEX_LOGIN"] === "1",
     defaultHarness: getDefaultHarness(env),
     branch: branch ? { name: branch, tokenFile: requireEnv(env, "ALASIO_BRANCH_FORK_TOKEN_FILE") } : null,

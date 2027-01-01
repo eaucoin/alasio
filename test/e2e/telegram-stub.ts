@@ -86,13 +86,15 @@ export interface CallsListing {
 
 /**
  * What /control/message is posted: a message the operator sends. A photo is the id of a
- * file given to the stand-in; photos of one album share a media group.
+ * file given to the stand-in; photos of one album share a media group. A document is one too,
+ * under the name it was sent with.
  */
 export interface ControlMessage {
   readonly text?: string;
   readonly chatId?: number;
   readonly userId?: number;
   readonly photo?: string;
+  readonly document?: { readonly fileId: string; readonly name: string };
   readonly mediaGroupId?: string;
 }
 
@@ -122,8 +124,8 @@ export interface Press extends Omit<CallbackQuery, "message" | "data"> {
   readonly data: string | undefined;
 }
 
-/** A message the operator sends: text, or a photo with an optional caption. */
-export type OperatorMessage = Message.TextMessage | Message.PhotoMessage;
+/** A message the operator sends: text, or a photo or a document with an optional caption. */
+export type OperatorMessage = Message.TextMessage | Message.PhotoMessage | Message.DocumentMessage;
 
 /** An update the test queued: a message the operator sent, or a button they pressed. */
 type QueuedUpdate = { readonly message: OperatorMessage } | { readonly callback_query: Press };
@@ -280,7 +282,7 @@ export function createTelegramStub({ state }: { readonly state?: string } = {}):
     void deliver();
   }
 
-  function message({ text, chatId = CHAT, userId = USER, photo, mediaGroupId }: ControlMessage): OperatorMessage {
+  function message({ text, chatId = CHAT, userId = USER, photo, document, mediaGroupId }: ControlMessage): OperatorMessage {
     const from: User = { id: userId, is_bot: false, first_name: "Operator", username: "operator" };
     const base = {
       message_id: ++messageId,
@@ -292,6 +294,10 @@ export function createTelegramStub({ state }: { readonly state?: string } = {}):
     if (photo !== undefined) {
       const size: PhotoSize = { file_id: photo, file_unique_id: `unique-${photo}`, width: 1, height: 1, file_size: files.get(photo)?.length ?? 0 };
       return { ...base, photo: [size], ...(text === undefined ? {} : { caption: text }) };
+    }
+    if (document !== undefined) {
+      const { fileId, name } = document;
+      return { ...base, document: { file_id: fileId, file_unique_id: `unique-${fileId}`, file_name: name, file_size: files.get(fileId)?.length ?? 0 }, ...(text === undefined ? {} : { caption: text }) };
     }
     const body = text ?? "";
     return {

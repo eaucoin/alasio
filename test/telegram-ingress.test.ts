@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -69,16 +69,16 @@ test("Bot API download refusals are reported and a file-only message ends there"
   assert.equal(prompt, null);
 });
 
-test("a file a message carries is kept in the store, its prompt naming where its turn's host writes it, under the state directory, where alasio writes nothing", async () => {
+test("a file a message carries is kept in the store, its prompt naming where its turn's host writes it, in the operator's home, where alasio writes nothing", async () => {
   const store = await testStore();
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
   const content = Buffer.from("a photo");
   const telegram = recordingTelegram({
     downloadTelegramFile: () =>
       Effect.succeed({ name: "photo.jpg", content, sha256: createHash("sha256").update(content).digest("hex"), remote: { file_id: "photo", file_unique_id: "photo" } }),
   });
   try {
-    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), stateDir }, async (alasio) => {
+    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), receivedDir }, async (alasio) => {
       const prompt = await alasio.runPromise(handled({
         message_id: 12,
         date: 0,
@@ -88,18 +88,18 @@ test("a file a message carries is kept in the store, its prompt naming where its
       }, 3));
       const [file] = prompt?.files ?? [];
       assert.ok(file);
-      assert.equal(file.path, join(stateDir, "telegram-files", file.id, "photo.jpg"));
+      assert.equal(file.path, join(receivedDir, file.id, "photo.jpg"));
       assert.deepEqual((await run(store.getFileContents([file.id]))).map(({ content: kept }) => Buffer.from(kept)), [content]);
-      assert.equal(existsSync(join(stateDir, "telegram-files")), false);
+      assert.deepEqual(readdirSync(receivedDir), []);
     });
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });
 
-test("a file sent to a conversation on a session workspace is kept, its prompt naming where its turn's host writes it, in its session, under its home; alasio writes it neither there nor under its state directory", async () => {
+test("a file sent to a conversation on a session workspace is kept, its prompt naming where its turn's host writes it, in its session, under its home; alasio writes it neither there nor in the operator's home", async () => {
   const store = await testStore();
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
   const content = Buffer.from("a photo");
   const written: string[] = [];
   const unused = () => Effect.die("only a file is written");
@@ -120,17 +120,17 @@ test("a file sent to a conversation on a session workspace is kept, its prompt n
   try {
     const conversationId = await run(store.upsertConversation({ chatId: CHAT.id, user: OPERATOR }));
     await run(store.setWorkingDirectory(conversationId, "sessionfs:fs-abc123"));
-    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), stateDir, sandbox }, async (alasio) => {
+    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), receivedDir, sandbox }, async (alasio) => {
       const prompt = await alasio.runPromise(handled({ message_id: 12, date: 0, chat: CHAT, from: OPERATOR, photo: [{ file_id: "photo", file_unique_id: "photo", width: 1, height: 1 }] }, 3));
       const [file] = prompt?.files ?? [];
       assert.ok(file);
       // Where the session's agent reads it, which its prompt names.
       assert.equal(file.path, `/home/agent/.alasio/received/${file.id}/photo.jpg`);
       assert.deepEqual(written, []);
-      assert.equal(existsSync(join(stateDir, "telegram-files")), false);
+      assert.deepEqual(readdirSync(receivedDir), []);
     });
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });
 
@@ -138,7 +138,7 @@ test("a file sent to a conversation on a session workspace is kept, its prompt n
 test("a message handled again, as an update whose handling lock was lost is, is kept once, its file once, and its prompt names the file kept", async () => {
   const schema = newSchema();
   const store = await testStore({ schema });
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
   const content = Buffer.from("a photo");
   const telegram = recordingTelegram({
     downloadTelegramFile: () =>
@@ -146,7 +146,7 @@ test("a message handled again, as an update whose handling lock was lost is, is 
   });
   const message: Message = { message_id: 14, date: 0, chat: CHAT, from: OPERATOR, caption: "look", photo: [{ file_id: "photo", file_unique_id: "photo", width: 1, height: 1 }] };
   try {
-    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), stateDir }, async (alasio) => {
+    await withServices({ store, telegram: telegram.layer, allowedUserIds: String(OPERATOR.id), receivedDir }, async (alasio) => {
       const first = await alasio.runPromise(handled(message, 4));
       const again = await alasio.runPromise(handled(message, 4));
       assert.deepEqual(again?.files.map(({ id }) => id), first?.files.map(({ id }) => id));
@@ -154,7 +154,7 @@ test("a message handled again, as an update whose handling lock was lost is, is 
     const count = async (table: string) => Number((await (await testPool()).query<{ n: string }>(`select count(*) as n from ${schema}.${table}`)).rows[0]?.n);
     assert.deepEqual([await count("messages"), await count("files")], [1, 1]);
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });
 
@@ -186,9 +186,9 @@ test("a message two alasios keep at once, as a rebalance mid-handling has them, 
 test("a message whose id one sent earlier had, as a branch's bot's has one its parent's state holds, is kept as a message of its own", async () => {
   const schema = newSchema();
   const store = await testStore({ schema });
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-ingress-"));
   try {
-    await withServices({ store, allowedUserIds: String(OPERATOR.id), stateDir }, async (alasio) => {
+    await withServices({ store, allowedUserIds: String(OPERATOR.id), receivedDir }, async (alasio) => {
       // The parent's, sent to its own bot before the branch was made; the branch's bot numbers its chat's messages from 1 again.
       await alasio.runPromise(handled({ message_id: 1, date: 1_000, chat: CHAT, from: OPERATOR, text: "hello" }, 1));
       await alasio.runPromise(handled({ message_id: 1, date: 2_000, chat: CHAT, from: OPERATOR, text: "again" }, 1));
@@ -196,7 +196,7 @@ test("a message whose id one sent earlier had, as a branch's bot's has one its p
     const { rows } = await (await testPool()).query<{ text: string }>(`select text from ${schema}.messages order by created_at`);
     assert.deepEqual(rows.map(({ text }) => text), ["hello", "again"]);
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });
 

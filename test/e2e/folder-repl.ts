@@ -16,6 +16,9 @@
  *   the session held after, and what bayma told that exec of how its session came back.
  * - `runtimes <url> <token>`: a session in each of bayma's runtimes, whose cell says three;
  *   prints what each printed, or how it failed, by its runtime.
+ * - `unzip <url> <token> <received> <name>`: a Python session, in the bayma of whichever kind of
+ *   workspace `token` is for, whose cell opens the zip file `name` the operator sent, in a
+ *   directory of its own of `received`; prints what it holds.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -44,6 +47,9 @@ export interface FolderReplsRead {
   readonly bun: { readonly live: string | null; readonly checkpointed: string | null; readonly notice: string | null };
 }
 
+/** The zip files of the name `unzip` found, each at its path, with the text of every file in it by its name. */
+export type FolderUnzipped = readonly { readonly path: string; readonly files: Readonly<Record<string, string>> }[];
+
 /** A cell of each of bayma's runtimes that prints three. */
 const CELLS = {
   bun: "console.log(1 + 2)",
@@ -60,8 +66,8 @@ const CELLS = {
 export type FolderRuntimes = Readonly<Record<keyof typeof CELLS, string>>;
 
 const [verb, url, token, ...rest] = process.argv.slice(2);
-if (!url || !token || !(((verb === "set" || verb === "runaway") && rest.length === 1) || (verb === "read" && rest.length === 2) || (verb === "runtimes" && rest.length === 0))) {
-  throw new Error("usage: folder-repl.ts set <url> <token> <value> | read <url> <token> <python> <bun> | runaway <url> <token> <mib> | runtimes <url> <token>");
+if (!url || !token || !(((verb === "set" || verb === "runaway") && rest.length === 1) || ((verb === "read" || verb === "unzip") && rest.length === 2) || (verb === "runtimes" && rest.length === 0))) {
+  throw new Error("usage: folder-repl.ts set <url> <token> <value> | read <url> <token> <python> <bun> | runaway <url> <token> <mib> | runtimes <url> <token> | unzip <url> <token> <received> <name>");
 }
 
 /** The text of a part of a tool's answer, where bayma gives its JSON. */
@@ -133,6 +139,20 @@ try {
     await call(client, "session.close", { session_id: session.session_id });
     const seen: FolderRunaway = { returncode: Number(ran.stdout.trim()), kept: after.stdout.trim() || null, notice: after.notice };
     console.log(JSON.stringify(seen));
+  } else if (verb === "unzip") {
+    const [received = "", name = ""] = rest;
+    const { session } = await call<BaymaSessionCreated>(client, "session.create", { runtime: "python", title: "e2e", cwd: "/tmp" });
+    const opened = await exec(client, session.session_id, [
+      "import json, pathlib, zipfile",
+      "def opened(path):",
+      "    with zipfile.ZipFile(path) as archive:",
+      '        return {"path": str(path), "files": {name: archive.read(name).decode() for name in archive.namelist()}}',
+      "",
+      `print(json.dumps([opened(path) for path in pathlib.Path(${JSON.stringify(received)}).glob("*/" + ${JSON.stringify(name)})]))`,
+    ].join("\n"));
+    await call(client, "session.close", { session_id: session.session_id });
+    const unzipped: FolderUnzipped = JSON.parse(opened.stdout);
+    console.log(JSON.stringify(unzipped));
   } else if (verb === "runtimes") {
     const printed: Record<string, string> = {};
     // One after another, as Go's and Rust's first compile their standard library and support, of the folder's own cache.

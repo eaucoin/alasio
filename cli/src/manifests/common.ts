@@ -7,6 +7,7 @@
  * are from one version to the next, as a workload's selector cannot change.
  */
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 
 import type {
   V1Container,
@@ -299,6 +300,13 @@ export function hostVolumes(config: InstallConfig): V1Volume[] {
 export function hostVolumeMounts(config: InstallConfig): V1VolumeMount[] {
   return config.host.mounts.map((mount) => ({ name: mount.name, mountPath: mount.mountPath, ...(mount.readOnly ? { readOnly: true } : {}) }));
 }
+
+/**
+ * Where the files the operator sends are written in `home` (src/telegram/files.ts): of a folder
+ * conversation's, the operator's own, which its harness's pod and its folder instance both mount,
+ * so that its agent's tools and its bayma's code open the same file.
+ */
+export const receivedDir = (home: string): string => posix.join(home, ".alasio", "received");
 
 /** The spec of a claim of `storage`. */
 export function claimSpec(storage: InstallConfig["neon"]["pageserver"]["storage"]): V1PersistentVolumeClaimSpec {

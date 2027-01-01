@@ -81,18 +81,18 @@ function recordingHarness(seen: TurnParams[], onRun: () => void = () => {}): Har
 
 /**
  * Runs `effect` on the host a harness pool's pod serves (HarnessHost.layer, src/harness/program.ts),
- * its Codex `harness`, on `store`, the files a prompt names written under `stateDir`, what it
+ * its Codex `harness`, on `store`, the files a prompt names written in `receivedDir`, what it
  * tells heard in the test's process (inProcessEvents).
  */
 const onPodHost = <A, E>(
-  { store, harness, stateDir = "/nonexistent-state-dir", binding }: { readonly store: Store["Service"]; readonly harness: Harness; readonly stateDir?: string; readonly binding?: string },
+  { store, harness, receivedDir = "/nonexistent-received-dir", binding }: { readonly store: Store["Service"]; readonly harness: Harness; readonly receivedDir?: string; readonly binding?: string },
   effect: Effect.Effect<A, E, HarnessHost | HarnessEvents | Scope.Scope>,
 ): Promise<A> =>
   Effect.runPromise(Effect.scoped(effect).pipe(Effect.provide(HarnessHost.layer.pipe(
     Layer.provideMerge(binding === undefined ? Layer.empty : Layer.succeed(HostBinding, HostBinding.of({ binding }))),
     Layer.provideMerge(Harnesses.layer({ overrides: { [CODEX_HARNESS]: harness } })),
     Layer.provideMerge(inProcessEvents),
-    Layer.provideMerge(Layer.mergeAll(ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir }))),
+    Layer.provideMerge(Layer.mergeAll(ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir }))),
     Layer.provideMerge(Layer.succeed(Store, store)),
   ))));
 
@@ -350,7 +350,7 @@ test("a host tells what its harness does on its own as the HostEvents it is give
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const host = Context.get(yield* Layer.build(HarnessHost.layer.pipe(
       Layer.provideMerge(Harnesses.layer({ overrides: { [CODEX_HARNESS]: recordingHarness([]) } })),
-      Layer.provideMerge(Layer.mergeAll(ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir: "/nonexistent-state-dir" }))),
+      Layer.provideMerge(Layer.mergeAll(ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir: "/nonexistent-received-dir" }))),
       Layer.provideMerge(Layer.mergeAll(Layer.succeed(Store, store), Layer.succeed(HostEvents, telling))),
     )), HarnessHost);
     yield* host.startTurn({ conversationId, chatId: "41", messageId: "10", harness: CODEX_HARNESS, workingDirectory: "/work", prompt: "go", fileIds: [], resumeSession: null, modelChoice: null, epoch, jobId: null, attachedTurn: null });
@@ -375,7 +375,7 @@ test("a host elsewhere not reached says nothing of its conversation and stops no
 
 test("the files a turn's prompt names, and a steer's, are written where the harness reads them before it runs, or is steered", async () => {
   const store = await testStore();
-  const stateDir = mkdtempSync(join(tmpdir(), "alasio-host-files-"));
+  const receivedDir = mkdtempSync(join(tmpdir(), "alasio-host-files-"));
   try {
     const conversationId = await run(store.upsertConversation({ chatId: "41", user: { id: 41 } }));
     await run(store.setActiveHarness(conversationId, CODEX_HARNESS));
@@ -395,11 +395,11 @@ test("the files a turn's prompt names, and a steer's, are written where the harn
     };
     const report = await kept("report.txt", "a report");
     const notes = await kept("notes.txt", "some notes");
-    const written = (id: string, name: string) => join(stateDir, "telegram-files", id, name);
+    const written = (id: string, name: string) => join(receivedDir, id, name);
     const epoch = await run(store.claimTurn({ conversationId, chatId: "41", messageId: "10", sessionId: null, harness: CODEX_HARNESS, prompt: "go" }));
     let found: string | null = null;
     const harness = recordingHarness([], () => (found = existsSync(written(report, "report.txt")) ? readFileSync(written(report, "report.txt"), "utf8") : null));
-    await onPodHost({ store, stateDir, harness }, Effect.gen(function*() {
+    await onPodHost({ store, receivedDir, harness }, Effect.gen(function*() {
       const host = yield* HarnessHost;
       yield* host.startTurn({
         conversationId,
@@ -421,7 +421,7 @@ test("the files a turn's prompt names, and a steer's, are written where the harn
       assert.equal(readFileSync(written(notes, "notes.txt"), "utf8"), "some notes");
     }));
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(receivedDir, { recursive: true, force: true });
   }
 });
 

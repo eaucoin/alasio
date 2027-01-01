@@ -122,8 +122,10 @@ export interface TestServicesOptions {
   /** Stands in for alasio's turns. */
   readonly turns?: Turns["Service"] | undefined;
   readonly workspaceRoot?: string | undefined;
-  /** Where a reply's media are copied, and received files written; replies go as text only without it. */
+  /** Where a reply's media are copied; replies go as text only without it. */
   readonly stateDir?: string | undefined;
+  /** Where a folder conversation's received files are written. */
+  readonly receivedDir?: string | undefined;
   readonly allowedUserIds?: string | undefined;
   /** The outbox replies are queued to: unusedOutbox unless given. */
   readonly outbox?: Layer.Layer<Outbox, never, Store> | undefined;
@@ -151,6 +153,7 @@ function testServices({
   turns,
   workspaceRoot = "/nonexistent-workspace-root",
   stateDir,
+  receivedDir = "/nonexistent-received-dir",
   allowedUserIds = "",
   outbox = unusedOutbox,
   sandbox,
@@ -168,7 +171,7 @@ function testServices({
     // Its harnesses run where a pool's do: in a pod's host, bound for the conversation, reached through the sandbox gateway's front.
     Layer.provideMerge(pooledHost({ standIns: { overrides: harnesses }, branch, host })),
     // Received files are written nowhere a test does not say; into a session through the test's session filesystems.
-    Layer.provideMerge(ReceivedFiles.layer({ stateDir: stateDir ?? "/nonexistent-state-dir" })),
+    Layer.provideMerge(ReceivedFiles.layer({ receivedDir })),
     Layer.provideMerge(Layer.mergeAll(
       // The running turns the stand-in's pods keep, for a test to say a turn runs in a conversation as a pod's harness would.
       ActiveTurns.layer,

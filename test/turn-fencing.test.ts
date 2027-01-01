@@ -188,7 +188,7 @@ test("a fork's hold is a row of the store while it lasts, held only where no tur
     }));
   }).pipe(Effect.provide(HarnessHost.layer.pipe(
     Layer.provideMerge(Harnesses.layer({})),
-    Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir: "/nonexistent-state-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
+    Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir: "/nonexistent-received-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
   ))));
 });
 
@@ -196,7 +196,7 @@ test("a fork's hold is a row of the store while it lasts, held only where no tur
 const withHost = <A>(store: Store["Service"], body: (host: HarnessHost["Service"]) => Effect.Effect<A, unknown>) =>
   Effect.runPromise(Effect.flatMap(HarnessHost, body).pipe(Effect.provide(HarnessHost.layer.pipe(
     Layer.provideMerge(Harnesses.layer({})),
-    Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ stateDir: "/nonexistent-state-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
+    Layer.provideMerge(Layer.mergeAll(inProcessEvents, ActiveTurns.layer, CodexAppServer.layer, ReceivedFiles.layer({ receivedDir: "/nonexistent-received-dir" }).pipe(Layer.provideMerge(Layer.succeed(Store, store))))),
   ))));
 
 test("a fork's hold whose letting go fails is let go of once the store takes it, tried until it is through", async () => {

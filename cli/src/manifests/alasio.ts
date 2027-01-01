@@ -55,6 +55,7 @@ import {
   MAIN_ENVIRONMENT,
   NAMESPACE,
   otelEnv,
+  receivedDir,
   RELEASE,
   replicasOf,
   restrictedContainer,
@@ -174,6 +175,8 @@ function alasioEnv(config: InstallConfig, home: string, operatorHome: boolean, e
   const { alasio, host } = config;
   return [
     { name: "ALASIO_STATE_DIR", value: "/var/lib/alasio/state" },
+    // Named in a folder conversation's prompts, and written by its harness's pod, in the operator's home, whether or not alasio's is.
+    { name: "ALASIO_RECEIVED_DIR", value: receivedDir(host.enabled ? host.home : home) },
     { name: "HOME", value: home },
     // A home of alasio's own does not outlast its pod; the operator's keeps their login.
     ...(operatorHome ? [] : [{ name: "ALASIO_KEEP_CODEX_LOGIN", value: "1" }]),
@@ -267,8 +270,8 @@ export function hostPaths(config: InstallConfig, home: string): { readonly mount
  * where they are apart (alasioScaling). At one at most, an update stops the old pod before the
  * new one starts; beyond, the new one starts beside the old, which drains as it stops, within
  * STOP_GRACE_SECONDS (src/telegram/stop.ts, src/telegram/drain.ts). It keeps no volume: its state is in Neon,
- * and what it writes to disk (received files written for the agent, its home unless it
- * is the operator's) is written again as needed, on emptyDirs. Under the
+ * and what it writes to disk (its home unless it is the operator's) is written again as
+ * needed, on emptyDirs. Under the
  * host profile it runs as the operator, in their home, with what of the machine it reads
  * itself (hostPaths), no more of the machine's mounts. A
  * branch environment's runs in its namespace on the branch's database, told it is the

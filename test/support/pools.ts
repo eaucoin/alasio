@@ -208,7 +208,7 @@ interface Pod {
   readonly name: string;
   readonly port: number;
   binding: Fiber.Fiber<Bound> | null;
-  bound: { readonly binding: string; readonly scope: Scope.Closeable; readonly stateDir?: string } | null;
+  bound: { readonly binding: string; readonly scope: Scope.Closeable } | null;
 }
 
 /**
@@ -234,12 +234,6 @@ export class Pools extends Context.Service<Pools, {
   readonly binding: () => ReadonlySet<string>;
   /** The port each conversation's pod serves on, or is to. */
   readonly ports: () => ReadonlyMap<string, number>;
-  /**
-   * The state directory of the conversation's pod bound now, where it writes the files a prompt
-   * names: a pool's pod's is alasio's own path, where the prompt names them, on a filesystem of its
-   * own, which the stand-in's pods, on the test's one, each have a directory of their own for.
-   */
-  readonly stateDir: (conversationId: string) => string | undefined;
   /** Tells of what the conversation's harness did on its own, as its pod tells the front and the gateway relays it, once each time. */
   readonly tell: (kind: "harness.idle" | "harness.background-response", conversationId: string) => Effect.Effect<void>;
   /**
@@ -266,6 +260,8 @@ export interface StandInPoolsOptions {
   readonly database?: PooledDatabase | undefined;
   readonly standIns?: HarnessStandIns | undefined;
   readonly branch?: string | undefined;
+  /** Where its pods write the files a folder conversation is sent, alasio's own path, as the operator's home is on each: of each pod's own unless given. */
+  readonly receivedDir?: string | undefined;
 }
 
 /**
@@ -273,7 +269,7 @@ export interface StandInPoolsOptions {
  * ended as it closes: for alasio's services in the test's process (pooledHost), or for an alasio
  * of its own process (./alasio.ts), which they outlast.
  */
-export const standInPools = ({ database, standIns = {}, branch }: StandInPoolsOptions): Effect.Effect<StandInPools, never, Scope.Scope> =>
+export const standInPools = ({ database, standIns = {}, branch, receivedDir }: StandInPoolsOptions): Effect.Effect<StandInPools, never, Scope.Scope> =>
   Effect.gen(function*() {
     const callerKey = randomBytes(32);
     const bindingKey = randomBytes(32);
@@ -320,13 +316,13 @@ export const standInPools = ({ database, standIns = {}, branch }: StandInPoolsOp
         const scope = yield* Scope.make();
         const env = ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ALASIO_DATABASE_URL: database.harnessUrl } }));
         // Its host's scope closed where it does not start, as one ended as it starts.
-        yield* startHarness({ bindingFile, port: pod.port, stateDir, branch: branch ?? null, gatewayUrl: front.url }, standIns).pipe(
+        yield* startHarness({ bindingFile, port: pod.port, stateDir, receivedDir: receivedDir ?? join(directory, "received"), branch: branch ?? null, gatewayUrl: front.url }, standIns).pipe(
           Effect.provide(env),
           Scope.provide(scope),
           Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Scope.close(scope, exit))),
           Effect.orDie,
         );
-        pod.bound = { binding, scope, stateDir };
+        pod.bound = { binding, scope };
         return { binding, pod: pod.name, address: "127.0.0.1" };
       });
 
@@ -429,7 +425,6 @@ export const standInPools = ({ database, standIns = {}, branch }: StandInPoolsOp
       bound: () => new Map(harnessPods().flatMap(([conversation, pod]) => (pod.bound ? [[conversation, pod.bound.binding] as const] : []))),
       binding: () => new Set(harnessPods().flatMap(([conversation, pod]) => (pod.binding && !pod.bound ? [conversation] : []))),
       ports: () => new Map(harnessPods().map(([conversation, pod]) => [conversation, pod.port] as const)),
-      stateDir: (conversationId) => harnessPods().find(([conversation]) => conversation === conversationId)?.[1].bound?.stateDir,
       tell: (kind, conversationId) =>
         Effect.map(Clock.currentTimeMillis, (at) => void events.write(eventRecord({ kind, environment: ENVIRONMENT, source: "harness", subject: { kind: "conversation", key: conversationId } }, at).value)),
       lose: (conversationId, reason) => Effect.flatMap(loseUntold(conversationId, reason), ({ binding, tell }) => Effect.as(tell, binding)),

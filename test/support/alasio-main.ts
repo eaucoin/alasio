@@ -32,6 +32,7 @@ export interface AlasioProcessConfig {
   readonly databaseUrl: string;
   readonly stateSchema: string;
   readonly stateDir: string;
+  readonly receivedDir: string;
   readonly workspaceRoot: string;
   readonly allowedUserIds: string;
   /** The harness pools' front, the key alasio's calls to it are made with, as base64, the environment it is of, and where alasio tells its pods its Codex login is relayed. */
@@ -66,6 +67,7 @@ if (import.meta.main) {
       workingDirectory: null,
       workspaceRoot: config.workspaceRoot,
       stateDir: config.stateDir,
+      receivedDir: config.receivedDir,
       pool,
       stateSchema: config.stateSchema,
       keepCodexLogin: false,

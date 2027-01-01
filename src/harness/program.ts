@@ -146,8 +146,10 @@ export interface HarnessConfig {
   readonly bindingFile: string;
   /** Where it serves: `ALASIO_HARNESS_PORT`, HARNESS_PORT unless set. */
   readonly port: number;
-  /** Where the files a prompt names are written, and its binding marked served: `ALASIO_STATE_DIR`, alasio's, where the prompt names them. */
+  /** Where it keeps what it writes as it runs, and its binding is marked served: `ALASIO_STATE_DIR`, alasio's. */
   readonly stateDir: string;
+  /** Where the files a folder conversation's prompt names are written: `ALASIO_RECEIVED_DIR`, alasio's, where the prompt names them. */
+  readonly receivedDir: string;
   /** The branch environment it is of, which gives no harness in a folder; null for main. */
   readonly branch: string | null;
   /** The sandbox gateway's address, its turns' workspaces' bayma reached through: `ALASIO_GATEWAY_URL`; null where it has none. */
@@ -169,6 +171,7 @@ export function loadHarnessConfig(env: NodeJS.ProcessEnv = process.env): Harness
     bindingFile: required(env, "ALASIO_HARNESS_BINDING_FILE"),
     port,
     stateDir: required(env, "ALASIO_STATE_DIR"),
+    receivedDir: required(env, "ALASIO_RECEIVED_DIR"),
     branch: env["ALASIO_BRANCH"]?.trim() || null,
     gatewayUrl: env[ALASIO_GATEWAY_URL_VARIABLE]?.trim() || null,
   };
@@ -226,7 +229,7 @@ export const startHarness = Effect.fnUntraced(function*(config: HarnessConfig, {
     : CodexAppServer.layer;
   const built = yield* Layer.build(HarnessHost.layer.pipe(
     Layer.provideMerge(Harnesses.layer({ ...standIns, ...(given ? { folderBayma: given.folderBayma } : {}), branch: config.branch, sessionStore: neon.sessionStore, codexRollouts, sessionFsCodexRollouts })),
-    Layer.provideMerge(Layer.mergeAll(activeTurns ? Layer.succeed(ActiveTurns, activeTurns) : ActiveTurns.layer, appServer, ReceivedFiles.layer({ stateDir: config.stateDir }), told)),
+    Layer.provideMerge(Layer.mergeAll(activeTurns ? Layer.succeed(ActiveTurns, activeTurns) : ActiveTurns.layer, appServer, ReceivedFiles.layer({ receivedDir: config.receivedDir }), told)),
     Layer.provideMerge(sessions),
     Layer.provideMerge(Layer.succeedContext(stores)),
     // Its own binding, as its binding's token, which its node's agent wrote beside it, says.

@@ -69,9 +69,8 @@ export interface RunningAlasio {
   readonly claude: FakeClaude;
   /** The harness pools alasio's conversations' harnesses run in, which outlast it. */
   readonly pools: StandInPools["pools"];
-  /** The directory every folder workspace is under, and alasio's state directory. */
+  /** The directory every folder workspace is under. */
   readonly workspaceRoot: string;
-  readonly stateDir: string;
   /** The path of the folder `name` under the workspace root, as alasio names it. */
   folder(name: string): string;
   /** Stops alasio as SIGTERM does in production; the stand-ins, and the pools' pods, stay up. How its process ended. */
@@ -94,6 +93,8 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
   const root = realpathSync(mkdtempSync(join(tmpdir(), "alasio-app-")));
   const workspaceRoot = join(root, "workspaces");
   const stateDir = join(root, "state");
+  // As the operator's home is, alasio's path and its harnesses' pods'.
+  const receivedDir = join(root, "home", ".alasio", "received");
   for (const directory of [workspaceRoot, stateDir, join(root, "codex-home"), join(root, "claude-config")]) {
     mkdirSync(directory, { recursive: true });
   }
@@ -105,7 +106,7 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
   process.env["ALASIO_CODEX_BIN"] = codex.bin;
   const database = await pooledDatabase();
   const poolsScope = await Effect.runPromise(Scope.make());
-  const standIn = await Effect.runPromise(Scope.provide(standInPools({ database, standIns: { claudeQueryFactory: bridgedQueryFactory(claude.socketPath) } }), poolsScope));
+  const standIn = await Effect.runPromise(Scope.provide(standInPools({ database, receivedDir, standIns: { claudeQueryFactory: bridgedQueryFactory(claude.socketPath) } }), poolsScope));
   const gateway = workspacesListed ? await holdingProxy(standIn.url, (request) => (request.method === "GET" && request.url?.startsWith("/workspace/all") ? workspacesListed : null)) : null;
   const events = await serveTopic(standIn.events);
 
@@ -122,6 +123,7 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
     databaseUrl: database.url,
     stateSchema,
     stateDir,
+    receivedDir,
     workspaceRoot,
     allowedUserIds: String(OPERATOR_ID),
     gatewayUrl: gateway?.url ?? standIn.url,
@@ -180,7 +182,6 @@ export async function startAlasio({ folders = [], workspacesListed }: AlasioOpti
     claude,
     pools: standIn.pools,
     workspaceRoot,
-    stateDir,
     folder: (name) => join(workspaceRoot, name),
     stop,
     start,
