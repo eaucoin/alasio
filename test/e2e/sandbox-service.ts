@@ -92,14 +92,14 @@ const SERVICE_COMPONENTS = ["sandbox-gateway", "receiver", "workspace-mount", "n
 
 /**
  * What of main's sandbox service runs, as a branch environment made or deleted must leave it:
- * each pod of its gateway, receiver, nodes' mount and node agents, and of main's pools, by its
- * uid and its containers' restarts, and each of their workloads by its generation.
+ * each pod of its gateway, receiver, nodes' mount and node agents, and of main's pools, but those
+ * already being deleted, by its uid and restarts, and each of their workloads by its generation.
  */
 export async function mainSandboxService(): Promise<string[]> {
   const pods = [
     ...(await Promise.all(SERVICE_COMPONENTS.map((component) => kube.list<V1Pod>("Pod", { namespace: NAMESPACE, labelSelector: selectorOf(selectorLabels(component)) })))).flat(),
     ...(await kube.list<V1Pod>("Pod", { namespace: SESSIONS, labelSelector: POOL_LABEL })),
-  ];
+  ].filter(({ metadata }) => metadata?.deletionTimestamp === undefined);
   assert.ok(pods.some(({ metadata }) => metadata?.labels?.["app.kubernetes.io/component"] === "sandbox-gateway"), "the sandbox gateway does not run");
   const restarts = ({ status }: V1Pod) => (status?.containerStatuses ?? []).reduce((sum, { restartCount }) => sum + restartCount, 0);
   const workloads = [
