@@ -47,7 +47,6 @@
       "@types/pg": "8.23.1",
       "effect": "4.2.3",
       "embedded-postgres": "17.10.0-beta.17",
-      "import-in-the-middle": "3.5.2",
       "pg": "8.23.0",
       "protobufjs": "7.6.6",
       "typescript": "7.0.2"
@@ -85,7 +84,6 @@
     "@smithy/hash-node": "catalog:",
     "@smithy/signature-v4": "catalog:",
     "effect": "catalog:",
-    "import-in-the-middle": "catalog:",
     "pg": "catalog:"
   },
   "overrides": {

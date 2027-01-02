@@ -8,9 +8,6 @@ import type { NodeSDK } from "@opentelemetry/sdk-node";
 
 import { resolveTelemetry, SIGNALS, telemetryEnabled } from "./config.ts";
 
-/** The modules alasio's instrumentations patch, which the import hook must intercept. */
-const INSTRUMENTED_MODULES = ["pg", "pg-pool", "http", "https", "node:http", "node:https"];
-
 let sdk: NodeSDK | null = null;
 
 /** The variable alasio's image says the commit it was built from in (Dockerfile's REVISION). */
@@ -48,25 +45,16 @@ export async function startTelemetry(env: NodeJS.ProcessEnv = process.env): Prom
     env[`OTEL_${signal.toUpperCase()}_EXPORTER`] = telemetry[signal] ? "otlp" : "none";
   }
   diag.setLogger(diagnostics, DiagLogLevel.WARN);
-  const { register } = await import("import-in-the-middle/register-hooks.mjs");
-  register({ include: INSTRUMENTED_MODULES });
-  const [{ NodeSDK }, { defaultResource, resourceFromAttributes }, { HttpInstrumentation }, { PgInstrumentation }, { RuntimeNodeInstrumentation }] = await Promise.all([
+  const [{ NodeSDK }, { defaultResource, resourceFromAttributes }, { RuntimeNodeInstrumentation }, { instrumentations }] = await Promise.all([
     import("@opentelemetry/sdk-node"),
     import("@opentelemetry/resources"),
-    import("@opentelemetry/instrumentation-http"),
-    import("@opentelemetry/instrumentation-pg"),
     import("@opentelemetry/instrumentation-runtime-node"),
+    import("./instrument.ts"),
   ]);
   sdk = new NodeSDK({
     // OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES, read by the SDK, override these.
     resource: defaultResource().merge(resourceFromAttributes(serviceAttributes(env))),
-    instrumentations: [
-      new HttpInstrumentation(),
-      // Queries outside a trace (the transcript indexer's polling) would each be a
-      // trace of their own; they still count in the pool's metrics.
-      new PgInstrumentation({ requireParentSpan: true }),
-      new RuntimeNodeInstrumentation(),
-    ],
+    instrumentations: [...(await instrumentations()), new RuntimeNodeInstrumentation()],
   });
   sdk.start();
 }
