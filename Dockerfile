@@ -52,6 +52,7 @@ RUN curl -fsSLo /tmp/juicefs.tar.gz "https://github.com/juicedata/juicefs/releas
 WORKDIR /opt/alasio
 COPY package.json ./
 COPY --from=packages /packages/node_modules node_modules
+COPY --parents packages-clients/*/src packages-core/core/src packages-generated/*/src packages-clients/*/package.json packages-core/core/package.json packages-generated/*/package.json ./
 COPY src src
 COPY neon/control neon/control
 

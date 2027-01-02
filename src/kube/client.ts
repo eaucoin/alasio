@@ -1,19 +1,17 @@
 /**
  * alasio's one door to the Kubernetes API (decision 001 of the Kubernetes design): a
- * narrow client over @kubernetes/client-node, so the modules that drive workloads take
+ * narrow client over @alasio/kubernetes, so the modules that drive workloads take
  * this small service and their tests a fake of it.
  *
  * In a pod it authenticates as the pod's ServiceAccount; elsewhere (tests, a developer's
  * machine) as the current context of `KUBECONFIG` or ~/.kube/config.
  */
-import { request, type RequestOptions } from "node:http";
-import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
-import { finished } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { CoreV1Api, Exec, KubeConfig, type KubernetesObject, KubernetesObjectApi, PatchStrategy, setHeaderOptions, type V1Status } from "@kubernetes/client-node";
-import { Cause, Context, Effect, Layer, Predicate, Queue, Result, Schema, Stream } from "effect";
+import { type Cluster, KINDS, type Kind, Kubernetes, type KubernetesObject as Described, type KubernetesError, layer, layerOf } from "@alasio/kubernetes";
+import { layer as machine } from "@effect/platform-node/NodeServices";
+import type { KubeConfig, KubernetesObject, V1Status } from "@kubernetes/client-node";
+import { Context, Effect, Layer, Option, Predicate, Redacted, Result, Schema, Stream } from "effect";
 
 /** What `exec` is given beyond the command. */
 export interface ExecOptions {
@@ -47,9 +45,10 @@ export class KubeApiError extends Schema.TaggedError<KubeApiError>()("KubeApiErr
   status: Schema.optional(Schema.Number),
   cause: Schema.Defect(),
 }) {
-  /** What a call failed with, read for the status the API answered with (the client's ApiException carries it as `code`). */
+  /** What a call failed with, with the status the API answered with, where it answered. */
   static of(cause: unknown): KubeApiError {
-    return new KubeApiError({ status: Predicate.hasProperty(cause, "code") && Predicate.isNumber(cause.code) ? cause.code : undefined, cause });
+    const status = Predicate.hasProperty(cause, "status") ? cause.status : Predicate.hasProperty(cause, "code") ? cause.code : undefined;
+    return new KubeApiError({ status: Predicate.isNumber(status) ? status : undefined, cause });
   }
 
   override get message(): string {
@@ -87,24 +86,12 @@ export function mergePatch(from: unknown, to: unknown): unknown {
   return patch;
 }
 
-/** The socket a `pods/exec` runs over. */
-type ExecSocket = Awaited<ReturnType<Exec["exec"]>>;
-
-const DEFAULT_EXEC_MAX_BYTES = 16 * 1024 * 1024;
-
 /**
  * How long a watch hears nothing before its connection is taken for lost and the watch
  * fails: one and a half times the minute between the bookmarks the API server sends a watch
  * that asks for them, however quiet what it watches.
  */
 export const WATCH_SILENCE_MS = 90_000;
-
-/** The kubeconfig alasio runs with: its ServiceAccount in a pod, the default elsewhere. */
-function loadKubeConfig(): KubeConfig {
-  const kubeConfig = new KubeConfig();
-  kubeConfig.loadFromDefault();
-  return kubeConfig;
-}
 
 const ref = (apiVersion: string, kind: string, namespace: string, name: string) => ({ apiVersion, kind, metadata: { namespace, name } });
 
@@ -117,10 +104,6 @@ export function patchBody(apiVersion: string, kind: string, namespace: string, n
   const metadata = Predicate.hasProperty(patch, "metadata") && isJsonObject(patch.metadata) ? patch.metadata : {};
   return { ...patch, ...target, metadata: { ...metadata, ...target.metadata } };
 }
-
-/** A call to the API, its rejection a KubeApiError. */
-const call = <A>(request: () => Promise<A>): Effect.Effect<A, KubeApiError> =>
-  Effect.tryPromise({ try: request, catch: KubeApiError.of });
 
 /**
  * The Kubernetes API, as alasio calls it. Objects are addressed by `apiVersion`, `kind`,
@@ -169,144 +152,72 @@ export class KubeClient extends Context.Service<KubeClient, {
     options?: ExecOptions,
   ) => Effect.Effect<ExecResult, KubeApiError | KubeExecError>;
 }>()("alasio/kube/KubeClient") {
-  /** The API alasio's kubeconfig (loadKubeConfig) reaches. */
-  static readonly layer: Layer.Layer<KubeClient> = Layer.sync(KubeClient, () => makeKubeClient(loadKubeConfig()));
+  /** The API of the cluster alasio runs in, or of the kubeconfig it is given (KUBECONFIG, or ~/.kube/config). */
+  static readonly layer: Layer.Layer<KubeClient> = Layer.effect(KubeClient, Effect.map(Kubernetes, overClient)).pipe(
+    Layer.provide(layer()),
+    Layer.provide(machine),
+    Layer.orDie,
+  );
+}
+
+/** An object, as its API has it. */
+type Ours = Described;
+
+/** An object as plain JSON, a date in it as Kubernetes writes one. */
+const plain = (object: object): Ours & Schema.JsonObject => JSON.parse(JSON.stringify(object)) as Ours & Schema.JsonObject;
+
+/** What was asked of the API, as the modules that drive workloads know its objects: client-node's types of them say dates where the API gives their text. */
+const asked = <A>(call: Effect.Effect<unknown, KubernetesError>): Effect.Effect<A, KubeApiError> => Effect.mapError(call, KubeApiError.of) as Effect.Effect<A, KubeApiError>;
+
+/** The kind that is `kind`, or of the plural `kind`, of `apiVersion`; one alasio asks nothing of is a defect of the caller's. */
+function kindOf(apiVersion: string | undefined, kind: string | undefined): Kind<Ours> {
+  const found = Object.values(KINDS).find((each) => each.apiVersion === apiVersion && (each.kind === kind || each.plural === kind));
+  if (found === undefined) throw new Error(`alasio does not know the kind ${kind} of ${apiVersion}`);
+  return found as unknown as Kind<Ours>;
+}
+
+/** `kube`, called as the modules that drive workloads call it. */
+function overClient(kube: Kubernetes["Service"]): KubeClient["Service"] {
+  return KubeClient.of({
+    read: (apiVersion, kind, namespace, name) => asked(Effect.map(kube.read(kindOf(apiVersion, kind), { namespace, name }), Option.getOrNull)),
+    list: (apiVersion, kind, namespace, labelSelector, fieldSelector) => asked(kube.list(kindOf(apiVersion, kind), { namespace, labelSelector, fieldSelector })),
+    create: (object) => asked(kube.create(kindOf(object.apiVersion, object.kind), plain(object))),
+    replace: (object) => asked(kube.replace(kindOf(object.apiVersion, object.kind), plain(object))),
+    patch: (apiVersion, kind, namespace, name, patch) => asked(kube.patch(kindOf(apiVersion, kind), { namespace, name }, plain(patchBody(apiVersion, kind, namespace, name, patch)))),
+    watch: (apiVersion, plural, namespace, labelSelector, from, fieldSelector) =>
+      kube.watch(kindOf(apiVersion, plural), { namespace, labelSelector, fieldSelector }, from).pipe(
+        Stream.map((event) =>
+          event.type === "BOOKMARK"
+            ? { type: event.type, object: { metadata: { resourceVersion: event.resourceVersion, ...(event.caughtUp ? { annotations: { [INITIAL_EVENTS_END]: "true" } } : {}) } } }
+            : { type: event.type, object: event.object as unknown as KubernetesObject }),
+        Stream.mapError(KubeApiError.of),
+      ),
+    patchPodStatus: (namespace, name, patch) => Effect.asVoid(asked(kube.patch(KINDS.Pod, { namespace, name }, plain(patch), { status: true, strategic: true }))),
+    remove: (apiVersion, kind, namespace, name, resourceVersion) => asked(kube.remove(kindOf(apiVersion, kind), { namespace, name }, { resourceVersion })),
+    exec: (namespace, pod, container, command, { maxBytes } = {}) =>
+      kube.run({ namespace, pod, container }, command, maxBytes === undefined ? {} : { maxBytes }).pipe(
+        Effect.map(({ exitCode, stdout, stderr }): ExecResult => ({ exitCode, stdout: Buffer.from(stdout), stderr })),
+        Effect.mapError((error) => (error._tag === "CommandLost" ? new KubeExecError({ message: error.message }) : KubeApiError.of(error))),
+      ),
+  });
+}
+
+/** The cluster, and who asks it, of `kubeConfig`'s current context. */
+function clusterOf(kubeConfig: KubeConfig): Cluster {
+  const cluster = kubeConfig.getCurrentCluster();
+  const user = kubeConfig.getCurrentUser();
+  const decoded = (data: string | undefined) => (data === undefined ? undefined : Buffer.from(data, "base64").toString("utf8"));
+  const [ca, cert, key] = [decoded(cluster?.caData), decoded(user?.certData), decoded(user?.keyData)];
+  return {
+    server: cluster?.server ?? "",
+    tls: { ...(ca === undefined ? {} : { ca }), ...(cert === undefined ? {} : { cert }), ...(key === undefined ? {} : { key }) },
+    authorization: Effect.succeed(user?.token === undefined ? Option.none() : Option.some(Redacted.make(`Bearer ${user.token}`))),
+  };
 }
 
 /** The client over `kubeConfig`, its watches failing after `watchSilenceMs` of silence. */
 export function makeKubeClient(kubeConfig: KubeConfig, { watchSilenceMs = WATCH_SILENCE_MS }: { readonly watchSilenceMs?: number } = {}): KubeClient["Service"] {
-  const objects = KubernetesObjectApi.makeApiClient(kubeConfig);
-  const core = kubeConfig.makeApiClient(CoreV1Api);
-  const executor = new Exec(kubeConfig);
-
-  const exec = Effect.fnUntraced(function*(
-    namespace: string,
-    pod: string,
-    container: string,
-    command: readonly string[],
-    { maxBytes = DEFAULT_EXEC_MAX_BYTES }: ExecOptions = {},
-  ): Effect.fn.Return<ExecResult, KubeApiError | KubeExecError> {
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let size = 0;
-    let socket: ExecSocket | null = null;
-    let overflowed = false;
-    stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > maxBytes) {
-        overflowed = true;
-        socket?.close();
-        return;
-      }
-      out.push(chunk);
-    });
-    stderr.on("data", (chunk: Buffer) => err.push(chunk));
-    // Held in an object: the status callback sets it where control flow cannot see.
-    const reported: { status: V1Status | null } = { status: null };
-    // The status arrives on its own channel before the socket closes; the output is
-    // whole once the socket has closed and both streams have drained.
-    yield* Effect.callback<void, KubeApiError>((resume) => {
-      executor
-        .exec(namespace, pod, container, [...command], stdout, stderr, null, false, (status) => { reported.status = status; })
-        .then((opened) => {
-          socket = opened;
-          opened.on("close", () => resume(Effect.void));
-          opened.on("error", (error) => resume(Effect.fail(KubeApiError.of(error))));
-        }, (error: unknown) => resume(Effect.fail(KubeApiError.of(error))));
-      return Effect.sync(() => socket?.close());
-    });
-    for (const stream of [stdout, stderr]) {
-      if (!stream.writableEnded) stream.end();
-    }
-    // Both were ended just above, so both finish.
-    yield* Effect.promise(() => Promise.all([finished(stdout), finished(stderr)]));
-    if (overflowed) {
-      return yield* new KubeExecError({ message: `the output of ${JSON.stringify(command[0])} in ${namespace}/${pod} is over ${maxBytes} bytes` });
-    }
-    if (!reported.status) return yield* new KubeExecError({ message: `exec in ${namespace}/${pod} ended without a status` });
-    return {
-      exitCode: yield* Effect.fromResult(exitCodeOf(reported.status)),
-      stdout: Buffer.concat(out),
-      stderr: Buffer.concat(err).toString("utf8"),
-    };
-  });
-
-  // Asked over node:http, as client-node's ProtoClient asks, not through its Watch: its request timeout, 30 s and not to be
-  // set, ends every watch of something quiet between two of the API server's bookmarks, so each would be listed anew twice a minute.
-  const watch = (apiVersion: string, plural: string, namespace: string, labelSelector: string, from?: string, fieldSelector?: string): Stream.Stream<WatchEvent, KubeApiError> =>
-    Stream.callback<WatchEvent, KubeApiError>((queue) =>
-      Effect.acquireRelease(
-        Effect.tryPromise({
-          try: async () => {
-            const url = new URL(`${kubeConfig.getCurrentCluster()?.server ?? ""}/${apiVersion.includes("/") ? "apis" : "api"}/${apiVersion}/namespaces/${namespace}/${plural}`);
-            const since = from === undefined ? { sendInitialEvents: "true", resourceVersionMatch: "NotOlderThan" } : { resourceVersion: from };
-            for (const [name, value] of Object.entries({ watch: "true", labelSelector, ...(fieldSelector === undefined ? {} : { fieldSelector }), allowWatchBookmarks: "true", ...since })) {
-              url.searchParams.set(name, value);
-            }
-            const options: RequestOptions = {};
-            await kubeConfig.applyToHTTPSOptions(options);
-            const fail = (error: unknown) => void Queue.failCauseUnsafe(queue, Cause.fail(KubeApiError.of(error)));
-            const asked = request(url, options, (response) => {
-              response.on("error", fail);
-              if (response.statusCode !== 200) {
-                response.resume();
-                return fail(Object.assign(new Error(`watching ${url.pathname} was answered ${response.statusCode} ${response.statusMessage}`), { code: response.statusCode }));
-              }
-              const lines = createInterface({ input: response, crlfDelay: Infinity });
-              // What ends the response, the watch ended or its connection lost, ends the lines, which say so as their own error.
-              lines.on("error", fail);
-              lines.on("line", (line) => {
-                try {
-                  const { type, object } = JSON.parse(line) as { readonly type: WatchEvent["type"] | "ERROR"; readonly object: KubernetesObject & V1Status };
-                  // The API server's own end of a watch it cannot go on with, as a Status: 410 where what it watched from is too old.
-                  if (type === "ERROR") fail(Object.assign(new Error(object.message ?? `watching ${url.pathname} failed`), { code: object.code }));
-                  else Queue.offerUnsafe(queue, { type, object });
-                } catch (error) {
-                  fail(error);
-                }
-              });
-              response.on("end", () => void Queue.endUnsafe(queue));
-            });
-            asked.setTimeout(watchSilenceMs, () => asked.destroy(new Error(`the watch of ${url.pathname} heard nothing for ${watchSilenceMs} ms`)));
-            asked.on("error", fail);
-            asked.end();
-            return asked;
-          },
-          catch: KubeApiError.of,
-        }),
-        (asked) => Effect.sync(() => asked.destroy()),
-      )
-    );
-
-  return KubeClient.of({
-    read: (apiVersion, kind, namespace, name) =>
-      call(() => objects.read(ref(apiVersion, kind, namespace, name))).pipe(
-        Effect.catchIf(hasStatus(404), () => Effect.succeed(null)),
-      ),
-    list: (apiVersion, kind, namespace, labelSelector, fieldSelector) =>
-      call(() => objects.list(apiVersion, kind, namespace, undefined, undefined, undefined, fieldSelector, labelSelector)).pipe(Effect.map(({ items }) => items)),
-    create: (object) => call(() => objects.create(object)),
-    replace: (object) => call(() => objects.replace(object)),
-    patch: (apiVersion, kind, namespace, name, patch) =>
-      call(() =>
-        objects.patch(patchBody(apiVersion, kind, namespace, name, patch), undefined, undefined, "alasio", undefined, PatchStrategy.MergePatch)
-      ),
-    watch,
-    patchPodStatus: (namespace, name, patch) =>
-      call(() =>
-        core.patchNamespacedPodStatus({ namespace, name, body: patch, fieldManager: "alasio" }, setHeaderOptions("Content-Type", PatchStrategy.StrategicMergePatch))
-      ).pipe(Effect.asVoid),
-    remove: (apiVersion, kind, namespace, name, resourceVersion) =>
-      call(() =>
-        objects.delete(ref(apiVersion, kind, namespace, name), undefined, undefined, undefined, undefined, "Background", resourceVersion === undefined ? undefined : { preconditions: { resourceVersion } })
-      ).pipe(
-        Effect.asVoid,
-        Effect.catchIf(hasStatus(404), () => Effect.void),
-      ),
-    exec,
-  });
+  return Effect.runSync(Effect.map(Kubernetes, overClient).pipe(Effect.provide(layerOf(clusterOf(kubeConfig), { watchSilence: watchSilenceMs }))));
 }
 
 /** The exit code a `pods/exec` status reports: 0 on success, the process's own otherwise. */

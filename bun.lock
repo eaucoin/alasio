@@ -5,6 +5,7 @@
     "": {
       "name": "alasio-server",
       "dependencies": {
+        "@alasio/kubernetes": "workspace:*",
         "@anthropic-ai/claude-agent-sdk": "catalog:",
         "@effect/opentelemetry": "catalog:",
         "@effect/platform-node": "catalog:",
