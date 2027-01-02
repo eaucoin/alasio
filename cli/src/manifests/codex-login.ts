@@ -19,22 +19,7 @@ import { posix } from "node:path";
 
 import { CODEX_LOGIN_DRAIN_SECONDS, CODEX_LOGIN_KEY_VARIABLE, CODEX_LOGIN_PORT } from "../../../src/harness/names.ts";
 import { imageReference } from "../images.ts";
-import {
-  CODEX_LOGIN_DATABASE_SECRET,
-  CODEX_LOGIN_KEY_SECRET,
-  componentName,
-  type Environment,
-  envOf,
-  given,
-  imagePullSecrets,
-  labels,
-  NAMESPACE,
-  otelEnv,
-  replicasOf,
-  restrictedContainer,
-  restrictedPod,
-  selectorLabels,
-} from "./common.ts";
+import { CODEX_LOGIN_DATABASE_SECRET, CODEX_LOGIN_KEY_SECRET, componentName, type Environment, envOf, given, imagePullSecrets, labels, NAMESPACE, otelEnv, replicasOf, restrictedContainer, restrictedPod, selectorLabels, SERVER } from "./common.ts";
 import type { InstallConfig } from "./config.ts";
 import { foldersRun } from "./folders.ts";
 import { FOLDER_HARNESS_POOLS, HARNESS_POOLS } from "./harness-pools.ts";
@@ -93,7 +78,7 @@ function deployment(config: InstallConfig, environment: Environment): V1Deployme
             name: CODEX_LOGIN_COMPONENT,
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["node", "/opt/alasio/src/codex/relay-main.ts"],
+            args: [SERVER, "codex-login"],
             workingDir: home,
             // alasio's variables first, as its Codex's binary among them, then its own, which win.
             env: [

@@ -578,7 +578,7 @@ describe("neon", () => {
     const job = one<V1Job>(install(), "Job", "alasio-neon-setup");
     assert.equal(job.spec?.template.spec?.serviceAccountName, "alasio-neon-setup");
     const setup = job.spec?.template.spec?.containers[0];
-    assert.deepEqual(setup?.args, ["node", "/opt/alasio/neon/control/kube-setup.ts"]);
+    assert.deepEqual(setup?.args, ["/opt/alasio/alasio", "neon-setup"]);
     assert.equal(setup?.env?.find(({ name }) => name === "S3_EXTERNAL"), undefined);
   });
 
@@ -834,7 +834,7 @@ describe("neon", () => {
     assert.deepEqual(expiry?.args, [
       "/bin/sh",
       "-c",
-      "until curl -fsS -o /dev/null --max-time 5 http://alasio-seaweedfs.alasio.svc:8333/healthz; do sleep 2; done && exec node /opt/alasio/neon/control/expiry.ts",
+      "until curl -fsS -o /dev/null --max-time 5 http://alasio-seaweedfs.alasio.svc:8333/healthz; do sleep 2; done && exec /opt/alasio/alasio neon-expiry",
     ]);
     assert.deepEqual(expiry?.env?.map(({ name, value, valueFrom }) => [name, value ?? `${valueFrom?.secretKeyRef?.name}/${valueFrom?.secretKeyRef?.key}`]), [
       ["S3_ENDPOINT", "http://alasio-seaweedfs.alasio.svc:8333"],
@@ -2124,7 +2124,7 @@ describe("the log", () => {
     assert.deepEqual(pod?.securityContext?.runAsNonRoot, true);
     assert.deepEqual(statefulSet.spec?.volumeClaimTemplates?.map(({ metadata, spec }) => [metadata?.name, spec?.resources?.requests?.["storage"]]), [["data", "4Gi"]]);
     // Its access applier, on alasio's image, logs in as its admin beside it, and its node is ready once it has applied what it applies.
-    assert.deepEqual(access?.args, ["node", "/opt/alasio/src/log/access.ts"]);
+    assert.deepEqual(access?.args, ["/opt/alasio/alasio", "log-access"]);
     assert.deepEqual(access?.readinessProbe?.httpGet, { path: "/readyz", port: "access" });
     // It writes every credential again through the controllers' listener first, unauthenticated there, of each voter in turn (src/log/access.ts).
     assert.deepEqual(access?.env?.filter(({ name }) => name.startsWith("LOG_") && name !== "LOG_ADMIN_PASSWORD").map(({ name, value }) => [name, value]), [
@@ -4249,7 +4249,7 @@ describe("the sandbox service", () => {
     const objects = install();
     const gateway = one<V1Deployment>(objects, "Deployment", "alasio-sandbox-gateway");
     const [container] = gateway.spec?.template.spec?.containers ?? [];
-    assert.deepEqual(container?.args, ["node", "/opt/alasio/src/gateway/main.ts"]);
+    assert.deepEqual(container?.args, ["/opt/alasio/alasio", "gateway"]);
     const env = Object.fromEntries((container?.env ?? []).map(({ name, value, valueFrom }) => [name, value ?? valueFrom?.secretKeyRef ?? valueFrom?.fieldRef]));
     assert.deepEqual([env["CALLER_KEY"], env["BINDING_KEY"], env["ALASIO_NODE_AGENT_TOKEN"]], [
       { name: "alasio-sandbox-gateway", key: "caller-key" },
@@ -4653,7 +4653,7 @@ describe("conversations' harnesses' pools", () => {
       assert.equal(spec?.automountServiceAccountToken, false);
       assert.deepEqual([spec?.securityContext?.runAsUser, spec?.securityContext?.runAsNonRoot], [1000, true]);
       const host = container(pool);
-      assert.deepEqual(host.args, ["node", "/opt/alasio/src/harness/main.ts"]);
+      assert.deepEqual(host.args, ["/opt/alasio/alasio", "harness"]);
       const env = Object.fromEntries((host.env ?? []).map(({ name, value, valueFrom }) => [name, value ?? valueFrom?.secretKeyRef ?? valueFrom?.fieldRef?.fieldPath]));
       assert.deepEqual(
         [env["ALASIO_HARNESS_BINDING_FILE"], env["ALASIO_HARNESS_PORT"], env["ALASIO_STATE_DIR"], env["ALASIO_RECEIVED_DIR"], env["ALASIO_DATABASE_URL_FILE"], env["ALASIO_GATEWAY_URL"], env["ALASIO_BRANCH"]],
@@ -4784,7 +4784,7 @@ describe("the relay of an environment's Codex login", () => {
     const objects = install();
     const relay = one<V1Deployment>(objects, "Deployment", "alasio-codex-login");
     const spec = relay.spec?.template.spec;
-    assert.deepEqual(container(relay).args, ["node", "/opt/alasio/src/codex/relay-main.ts"]);
+    assert.deepEqual(container(relay).args, ["/opt/alasio/alasio", "codex-login"]);
     assert.equal(container(relay).image, container(one<V1Deployment>(objects, "Deployment", "alasio")).image);
     assert.equal(spec?.automountServiceAccountToken, false);
     // Given its drain, and a little more, to stop in.

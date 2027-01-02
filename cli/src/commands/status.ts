@@ -32,7 +32,7 @@ import { describeRef, hasStatus, type Kind, kind, KubeApi, type KubeApiError, re
 import { INSTALLATION_SELECTOR, WORKLOADS } from "../kube/apply.ts";
 import { describeRoomWaits } from "../kube/room.ts";
 import { diagnose, podSelectorOf, READY_ONCE_BOUND_ANNOTATION, readinessOf, selectorOf, starting } from "../kube/rollout.ts";
-import { componentName, NAMESPACE, neonName, RELEASE } from "../manifests/common.ts";
+import { componentName, NAMESPACE, neonName, RELEASE, SERVER } from "../manifests/common.ts";
 import { HARNESS_POOLS } from "../manifests/harness-pools.ts";
 import { LOADER_COMPONENT } from "../manifests/lake.ts";
 import { REPLICA_NAME } from "../manifests/neon.ts";
@@ -439,7 +439,7 @@ export const describeCodexLogin = (said: typeof CodexLoginState.Type): string =>
     ? "Codex's login: kept"
     : "Codex's login: none kept, so Codex runs no turn until it is logged in: run `alasio login codex`";
 
-const codexLogin: Effect.Effect<string, never, KubeApi> = inLoginRelay(NAMESPACE, (target) => runIn(target, ["node", "/opt/alasio/src/codex/login-state.ts"])).pipe(
+const codexLogin: Effect.Effect<string, never, KubeApi> = inLoginRelay(NAMESPACE, (target) => runIn(target, [SERVER, "codex-login-state"])).pipe(
   Effect.map(({ exitCode, stdout, stderr }) =>
     Option.match(exitCode === 0 ? Schema.decodeUnknownOption(CodexLoginState)(stdout.trim()) : Option.none(), {
       onNone: () => `Codex's login: not seen: ${(stderr || stdout).trim() || `exit ${exitCode}`}`,

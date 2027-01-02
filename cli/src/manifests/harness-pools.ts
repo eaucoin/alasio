@@ -64,6 +64,7 @@ import {
   receivedDir,
   restrictedContainer,
   restrictedPod,
+  SERVER,
 } from "./common.ts";
 import { durationSeconds, type InstallConfig } from "./config.ts";
 import { boundBudget } from "./disruption.ts";
@@ -155,7 +156,7 @@ function harnessTemplate(config: InstallConfig, environment: Environment, pool: 
         name: HARNESS_CONTAINER,
         image: imageReference(config.images.alasio),
         imagePullPolicy: config.images.pullPolicy,
-        args: ["node", "/opt/alasio/src/harness/main.ts"],
+        args: [SERVER, "harness"],
         workingDir: home,
         env,
         ports: [{ name: "host", containerPort: HARNESS_POD_PORT }],

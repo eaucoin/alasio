@@ -127,7 +127,7 @@ async function rig(t: TestContext): Promise<Rig> {
   // checks the configuration against: one pageserver, before the tenant is made.
   const storage: FakeStorage = { pageservers: 1, shards: null, answering: true, databaseAnswering: true };
   // alasio's pod, asked of its Codex login, as its store keeps one (src/codex/login-state.ts).
-  const codexLogin = (command: readonly string[]) => (command.at(-1) === "/opt/alasio/src/codex/login-state.ts" ? { exitCode: 0, stdout: '{"kept":true,"refusedAt":null}\n' } : { exitCode: 0 });
+  const codexLogin = (command: readonly string[]) => (command.at(-1) === "codex-login-state" ? { exitCode: 0, stdout: '{"kept":true,"refusedAt":null}\n' } : { exitCode: 0 });
   kube.onExec = ({ container, command }) =>
     container === "storage-controller" ? storageControllerAnswer(storage, command) : container === "postgres" ? controllerDatabaseAnswer(storage, command) : codexLogin(command);
   const home = mkdtempSync(join(tmpdir(), "alasio-commands-"));
@@ -1394,7 +1394,7 @@ test("status reads the Codex login in the Codex login relay's pod where one runs
   const run = await alasio(["status"]);
   succeeded(run);
   assert.ok(run.printed.includes("Codex's login: kept"), run.printed.join("\n"));
-  const read = () => kube.execs.findLast(({ command }) => command.at(-1) === "/opt/alasio/src/codex/login-state.ts");
+  const read = () => kube.execs.findLast(({ command }) => command.at(-1) === "codex-login-state");
   assert.equal(read()?.pod, "alasio-codex-login-0");
   // The relay at none, and one held before running on, ready as it would be had it no probe: no pod of the relay's, so one is held anew.
   kube.drop("/api/v1/namespaces/alasio/pods/alasio-codex-login-0");
@@ -1436,7 +1436,7 @@ test("with neither alasio nor its Codex login relay running, login codex and sta
   succeeded(run);
   assert.ok(run.printed.includes("Codex's login: kept"), run.printed.join("\n"));
   const read = kube.execs.at(-1);
-  assert.deepEqual([read?.container, read?.command], ["codex-login", ["node", "/opt/alasio/src/codex/login-state.ts"]]);
+  assert.deepEqual([read?.container, read?.command], ["codex-login", ["/opt/alasio/alasio", "codex-login-state"]]);
   assert.match(read?.pod ?? "", /^alasio-codex-login-held-[0-9a-f]{8}$/u);
   // Each the relay's spec, its role's database and its home, labelled as the relay's and held, serving nothing, never ready, of
   // alasio's components' priority, with none of the key of the turns' tokens, and ended within its bound.
@@ -2778,7 +2778,7 @@ test("branch create branches Neon at main's latest commit, runs the branch's ala
   // KEDA's principal on the log, which its loader's scaler reads as, and which may only describe how far behind it is.
   assert.equal(secretIn(kube, "alasio-branch-try", "alasio-log-scaler", "username"), "scaler");
   // Its own principal and topic on the log, by the log's access applier; its own route, which Telegram delivers its bot's updates to.
-  assert.ok(kube.execs.some(({ pod, container, command }) => pod === "alasio-log-0" && container === "access" && command.join(" ") === "node /opt/alasio/src/log/access.ts environment"));
+  assert.ok(kube.execs.some(({ pod, container, command }) => pod === "alasio-log-0" && container === "access" && command.join(" ") === "/opt/alasio/alasio log-access environment"));
   assert.equal(secretIn(kube, "alasio-branch-try", "alasio-log-alasio", "username"), "alasio-try");
   // Its lake loader's own, which reads its wake topic, of a password of its own.
   assert.equal(secretIn(kube, "alasio-branch-try", "alasio-log-loader", "username"), "loader-try");
@@ -2901,7 +2901,7 @@ test("branch delete refuses while the branch's alasio has a turn running, or a w
   assert.equal(telegram.webhooks.get("456:branch"), undefined);
   assert.equal(secretValue(kube, ROUTES_SECRET, "try"), undefined);
   assert.ok(secretValue(kube, ROUTES_SECRET, "main"));
-  assert.ok(kube.execs.some(({ pod, container, command }) => pod === "alasio-log-0" && container === "access" && command.join(" ") === "node /opt/alasio/src/log/access.ts forget"));
+  assert.ok(kube.execs.some(({ pod, container, command }) => pod === "alasio-log-0" && container === "access" && command.join(" ") === "/opt/alasio/alasio log-access forget"));
   assert.equal(failure(await alasio(["branch", "delete", "try"])), "there is no branch try");
 });
 

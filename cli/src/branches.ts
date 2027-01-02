@@ -62,6 +62,7 @@ import {
   neonName,
   RELEASE,
   selectorLabels,
+  SERVER,
   SESSIONS_CALLER_SECRET,
 } from "./manifests/common.ts";
 import { GATEWAY } from "./manifests/sandbox-gateway.ts";
@@ -391,7 +392,7 @@ export const createBranch = Effect.fnUntraced(function*(config: OperatorConfig, 
 
 /** Makes, or forgets, an environment's access on the log, by the access applier beside its first node (src/log/access.ts). */
 const changeEnvironment = (change: "environment" | "forget", access: EnvironmentLogAccess) =>
-  runIn({ namespace: NAMESPACE, pod: `${LOG}-0`, container: "access" }, ["node", "/opt/alasio/src/log/access.ts", change], JSON.stringify(access)).pipe(
+  runIn({ namespace: NAMESPACE, pod: `${LOG}-0`, container: "access" }, [SERVER, "log-access", change], JSON.stringify(access)).pipe(
     Effect.flatMap(succeeded(change === "environment" ? "making the branch's principal on the log" : "forgetting the branch's principal on the log")),
   );
 

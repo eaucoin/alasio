@@ -33,6 +33,9 @@ import type { InstallConfig, Scale } from "./config.ts";
 /** The namespace alasio runs in, which its objects are in unless they say another. */
 export const NAMESPACE = "alasio";
 
+/** alasio's server in its image: one program, which its first argument says what to be (src/program.ts). */
+export const SERVER = "/opt/alasio/alasio";
+
 /**
  * The installation's name: alasio's own objects' name (its Deployment, ServiceAccount
  * and volume), the start of every other's, and the instance every object is labelled

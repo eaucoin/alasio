@@ -48,6 +48,7 @@ import {
   s3Endpoint,
   script,
   selectorLabels,
+  SERVER,
   stackLabels,
   stackPodSpec,
   unversioned,
@@ -121,7 +122,7 @@ function setup(config: InstallConfig): KubernetesObject[] {
             name: "setup",
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["node", "/opt/alasio/neon/control/kube-setup.ts"],
+            args: [SERVER, "neon-setup"],
             env: [
               { name: "NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
               { name: "SECRET_PREFIX", value: RELEASE },
@@ -568,7 +569,7 @@ function control(config: InstallConfig): KubernetesObject[] {
             name: "neon-control",
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["node", "/opt/alasio/neon/control/service.ts"],
+            args: [SERVER, "neon-control"],
             env: [
               { name: "CONTROLLER_URL", value: `http://${neonName("storage-controller")}:1234` },
               { name: "NEON_SAFEKEEPER_HOSTS", value: safekeeperHosts.join(",") },

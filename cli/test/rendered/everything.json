@@ -1922,7 +1922,7 @@
        "name": "codex-login",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/codex/relay-main.ts"],
+       "args": ["/opt/alasio/alasio","codex-login"],
        "workingDir": "/home/operator",
        "env": [
         {"name":"HOME","value":"/home/operator"},
@@ -2294,7 +2294,7 @@
        "name": "setup",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/neon/control/kube-setup.ts"],
+       "args": ["/opt/alasio/alasio","neon-setup"],
        "env": [
         {"name":"NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}},
         {"name":"SECRET_PREFIX","value":"alasio"},
@@ -3232,7 +3232,7 @@
        "name": "neon-control",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/neon/control/service.ts"],
+       "args": ["/opt/alasio/alasio","neon-control"],
        "env": [
         {"name":"CONTROLLER_URL","value":"http://alasio-neon-storage-controller:1234"},
         {
@@ -4827,7 +4827,7 @@
          "args": [
           "/bin/sh",
           "-c",
-          "until curl -fsS -o /dev/null --max-time 5 http://alasio-seaweedfs.alasio.svc:8333/healthz; do sleep 2; done && exec node /opt/alasio/neon/control/expiry.ts"
+          "until curl -fsS -o /dev/null --max-time 5 http://alasio-seaweedfs.alasio.svc:8333/healthz; do sleep 2; done && exec /opt/alasio/alasio neon-expiry"
          ],
          "env": [
           {"name":"S3_ENDPOINT","value":"http://alasio-seaweedfs.alasio.svc:8333"},
@@ -5236,7 +5236,7 @@
        "name": "access",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/log/access.ts"],
+       "args": ["/opt/alasio/alasio","log-access"],
        "env": [
         {"name":"LOG_BROKERS","value":"127.0.0.1:9092"},
         {"name":"LOG_CONTROLLERS","value":"alasio-log-0.alasio-log.alasio.svc:9093"},
@@ -8155,7 +8155,7 @@
        "name": "sandbox-gateway",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/gateway/main.ts"],
+       "args": ["/opt/alasio/alasio","gateway"],
        "env": [
         {"name":"ALASIO_GATEWAY_CONFIG","value":"/etc/gateway/config.json"},
         {"name":"CALLER_KEY","valueFrom":{"secretKeyRef":{"name":"alasio-sandbox-gateway","key":"caller-key"}}},
@@ -8567,7 +8567,7 @@
        "name": "receiver",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/receiver/main.ts"],
+       "args": ["/opt/alasio/alasio","receiver"],
        "env": [
         {"name":"RECEIVER_PORT","value":"4318"},
         {"name":"BINDING_KEY","valueFrom":{"secretKeyRef":{"name":"alasio-sandbox-gateway","key":"binding-key"}}},
@@ -9613,7 +9613,7 @@
        "name": "harness",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "args": ["/opt/alasio/alasio","harness"],
        "workingDir": "/var/lib/alasio/home",
        "env": [
         {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
@@ -9749,7 +9749,7 @@
        "name": "harness",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "args": ["/opt/alasio/alasio","harness"],
        "workingDir": "/var/lib/alasio/home",
        "env": [
         {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
@@ -9885,7 +9885,7 @@
        "name": "harness",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "args": ["/opt/alasio/alasio","harness"],
        "workingDir": "/home/operator",
        "env": [
         {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
@@ -10021,7 +10021,7 @@
        "name": "harness",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/harness/main.ts"],
+       "args": ["/opt/alasio/alasio","harness"],
        "workingDir": "/home/operator",
        "env": [
         {"name":"POD_NAME","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},
@@ -10205,7 +10205,7 @@
     "app.kubernetes.io/part-of": "alasio",
     "app.kubernetes.io/component": "harness"
    },
-   "annotations": {"alasio.dev/policy-revision":"cb89fc87e7c5bf9f","alasio.dev/policy-probe-pod":{"json":{"namespace":"alasio","labels":{"alasio.dev/pool":"harness-codex"}}}}
+   "annotations": {"alasio.dev/policy-revision":"a03ca0713b7e7638","alasio.dev/policy-probe-pod":{"json":{"namespace":"alasio","labels":{"alasio.dev/pool":"harness-codex"}}}}
   },
   "spec": {
    "failurePolicy": "Fail",
@@ -10267,7 +10267,7 @@
     },
     {
      "name": "part9",
-     "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"args\",\"workingDir\",\"env\",\"ports\",\"readinessProbe\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"harness\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"node\",\"/opt/alasio/src/harness/main.ts\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/var/lib/alasio/home\" && \"env\" in object.spec[\"containers\"][0] && variables.part4 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"readinessProbe\" in object.spec[\"containers\"][0] && variables.part7 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && variables.part8 && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
+     "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"args\",\"workingDir\",\"env\",\"ports\",\"readinessProbe\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"harness\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"/opt/alasio/alasio\",\"harness\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/var/lib/alasio/home\" && \"env\" in object.spec[\"containers\"][0] && variables.part4 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"readinessProbe\" in object.spec[\"containers\"][0] && variables.part7 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && variables.part8 && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
     },
     {
      "name": "part10",
@@ -10291,7 +10291,7 @@
     },
     {
      "name": "part15",
-     "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"args\",\"workingDir\",\"env\",\"ports\",\"readinessProbe\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"harness\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"node\",\"/opt/alasio/src/harness/main.ts\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/home/operator\" && \"env\" in object.spec[\"containers\"][0] && variables.part13 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"readinessProbe\" in object.spec[\"containers\"][0] && variables.part7 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && variables.part14 && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
+     "expression": "object.spec[\"containers\"][0].all(key, key in [\"name\",\"image\",\"imagePullPolicy\",\"args\",\"workingDir\",\"env\",\"ports\",\"readinessProbe\",\"securityContext\",\"resources\",\"volumeMounts\",\"terminationMessagePath\",\"terminationMessagePolicy\"]) && \"name\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"name\"] == \"harness\" && \"image\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"image\"] == \"ghcr.io/eaucoin/alasio:<version>\" && \"imagePullPolicy\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"imagePullPolicy\"] == \"IfNotPresent\" && \"args\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"args\"] == [\"/opt/alasio/alasio\",\"harness\"] && \"workingDir\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"workingDir\"] == \"/home/operator\" && \"env\" in object.spec[\"containers\"][0] && variables.part13 && \"ports\" in object.spec[\"containers\"][0] && size(object.spec[\"containers\"][0][\"ports\"]) == 1 && variables.part5 && \"readinessProbe\" in object.spec[\"containers\"][0] && variables.part7 && \"securityContext\" in object.spec[\"containers\"][0] && object.spec[\"containers\"][0][\"securityContext\"] == {\"allowPrivilegeEscalation\":dyn(false),\"capabilities\":dyn({\"drop\":dyn([\"ALL\"])})} && \"resources\" in object.spec[\"containers\"][0] && true && \"volumeMounts\" in object.spec[\"containers\"][0] && variables.part14 && (!(\"terminationMessagePath\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePath\"] == \"/dev/termination-log\") && (!(\"terminationMessagePolicy\" in object.spec[\"containers\"][0]) || object.spec[\"containers\"][0][\"terminationMessagePolicy\"] == \"File\")"
     },
     {
      "name": "part16",
@@ -10309,7 +10309,7 @@
    "validations": [
     {
      "expression": "!(\"alasio.dev/policy-probe\" in object.metadata.?annotations.orValue({}))",
-     "message": "a probe of whether this policy holds pods, at revision cb89fc87e7c5bf9f"
+     "message": "a probe of whether this policy holds pods, at revision a03ca0713b7e7638"
     },
     {"expression":"request.?subResource.orValue('') != 'ephemeralcontainers'","message":"no pod of a harness pool gets an ephemeral container"},
     {

@@ -491,7 +491,8 @@ export function said(bucket: string, { listed, deleted, kept, skipped, refused, 
   ].join("; ");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** A pass of the expiry, as its CronJob runs it, of its environment: the process ends with 1 where it fails. */
+export async function expireOnce(): Promise<void> {
   const environment = (name: string): string => {
     const value = process.env[name];
     if (!value) throw new Error(`${name} is not set`);
@@ -514,7 +515,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     Effect.flatMap((ages) => expire(bucket, controller, Date.now(), ages)),
     Effect.map((done) => said(name, done)),
   );
-  Effect.runPromise(pass).then(
+  await Effect.runPromise(pass).then(
     (line) => console.log(line),
     (error: unknown) => {
       console.error(`expiring Neon's bucket failed: ${error instanceof Error ? error.message : String(error)}`);

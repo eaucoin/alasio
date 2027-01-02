@@ -40,6 +40,7 @@
       "@opentelemetry/sdk-metrics": "2.11.0",
       "@opentelemetry/sdk-node": "0.222.0",
       "@opentelemetry/sdk-trace-base": "2.11.0",
+      "@oven/bun-linux-x64-baseline": "1.5.0",
       "@platformatic/kafka": "2.14.0",
       "@smithy/hash-node": "4.5.2",
       "@smithy/signature-v4": "5.7.4",
@@ -52,9 +53,9 @@
       "typescript": "7.0.2"
     }
   },
-  "main": "src/index.ts",
+  "main": "src/program.ts",
   "scripts": {
-    "start": "node ./src/index.ts",
+    "start": "bun ./src/program.ts",
     "generate": "node tooling/codex-protocol-types.ts && bun packages-build/generate/src/main.ts",
     "static": "bun run generate && bun packages-build/static/src/main.ts",
     "static:quick": "bun run generate && bun packages-build/static/src/main.ts --quick",
@@ -98,6 +99,7 @@
     "@opentelemetry/sdk-logs": "catalog:",
     "@opentelemetry/sdk-metrics": "catalog:",
     "@opentelemetry/sdk-trace-base": "catalog:",
+    "@oven/bun-linux-x64-baseline": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "embedded-postgres": "catalog:",

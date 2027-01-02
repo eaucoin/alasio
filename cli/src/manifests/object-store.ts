@@ -67,6 +67,7 @@ import {
   scaled,
   script,
   selectorLabels,
+  SERVER,
   stackLabels,
   stackPodSpec,
   STAY_UNTIL_TERM,
@@ -867,7 +868,7 @@ function lifecyclePass(config: InstallConfig): V1CronJob {
                 args: [
                   "/bin/sh",
                   "-c",
-                  `${oncePolicyApplies(`curl -fsS -o /dev/null --max-time 5 ${s3Endpoint(config)}/healthz`)} && exec node /opt/alasio/neon/control/expiry.ts`,
+                  `${oncePolicyApplies(`curl -fsS -o /dev/null --max-time 5 ${s3Endpoint(config)}/healthz`)} && exec ${SERVER} neon-expiry`,
                 ],
                 env: [
                   { name: "S3_ENDPOINT", value: s3Endpoint(config) },

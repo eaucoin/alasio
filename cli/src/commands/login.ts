@@ -7,12 +7,12 @@ import { Command, Flag } from "effect/cli";
 import { branchNamespace } from "../../../src/branch/names.ts";
 
 import { KubeApi } from "../kube/api.ts";
-import { NAMESPACE } from "../manifests/common.ts";
+import { NAMESPACE, SERVER } from "../manifests/common.ts";
 import { CommandFailed, onCluster } from "./common.ts";
 import { inLoginRelay } from "./login-relay.ts";
 
 /** Codex's login by a code entered on another device, kept in the store where the relay's home is its own (src/codex/login-device.ts). */
-export const DEVICE_LOGIN = ["node", "/opt/alasio/src/codex/login-device.ts"] as const;
+export const DEVICE_LOGIN = [SERVER, "codex-login-device"] as const;
 
 /**
  * What is typed at this process's terminal, while `use` runs with it: raw, so it reaches

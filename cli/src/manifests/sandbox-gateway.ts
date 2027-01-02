@@ -89,6 +89,7 @@ import {
   restrictedContainer,
   restrictedPod,
   selectorLabels,
+  SERVER,
   sha256,
   TINI_SUBREAPER,
 } from "./common.ts";
@@ -529,7 +530,7 @@ function gatewayObjects(config: InstallConfig, carried: Carried): KubernetesObje
             name: GATEWAY_COMPONENT,
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["node", "/opt/alasio/src/gateway/main.ts"],
+            args: [SERVER, "gateway"],
             env: [
               { name: GATEWAY_CONFIG_VARIABLE, value: "/etc/gateway/config.json" },
               key(CALLER_KEY_VARIABLE, "caller-key"),
@@ -585,7 +586,7 @@ function receiverObjects(config: InstallConfig): KubernetesObject[] {
             name: RECEIVER_COMPONENT,
             image: imageReference(config.images.alasio),
             imagePullPolicy: config.images.pullPolicy,
-            args: ["node", "/opt/alasio/src/receiver/main.ts"],
+            args: [SERVER, "receiver"],
             env: [
               { name: RECEIVER_PORT_VARIABLE, value: String(port) },
               { name: BINDING_KEY_VARIABLE, valueFrom: { secretKeyRef: { name: GATEWAY, key: "binding-key" } } },

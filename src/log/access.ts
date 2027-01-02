@@ -357,10 +357,12 @@ async function changeEnvironment(change: "environment" | "forget"): Promise<void
   }
 }
 
-const [mode] = process.argv.slice(2);
-if (import.meta.url === `file://${process.argv[1]}` && (mode === "environment" || mode === "forget")) {
-  await changeEnvironment(mode);
-} else if (import.meta.url === `file://${process.argv[1]}`) {
+/**
+ * The log's access as its broker's pod keeps it, or, told `environment` or `forget`, changed once for a branch's as stdin says
+ * (changeEnvironment).
+ */
+export async function logAccess(mode: string | undefined): Promise<void> {
+  if (mode === "environment" || mode === "forget") return await changeEnvironment(mode);
   const brokers = required("LOG_BROKERS").split(",");
   const controllers = controllersWriter(required("LOG_CONTROLLERS").split(","));
   const password = required("LOG_ADMIN_PASSWORD");

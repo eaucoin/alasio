@@ -49,30 +49,7 @@ import { STANDBY_ANNOTATION, STANDBY_LABEL, STANDBY_SOCKETS, standbySocket } fro
 import { STANDBY_AFTER_MS } from "../../src/gateway/standbys.ts";
 import { GVISOR_RELEASE_ANNOTATION, GVISOR_RUNTIME_CLASS_LABELS, SANDBOX_IMAGE } from "../../cli/src/cluster/k3s.ts";
 import { describeNodeStep, gvisorReleases, NODE_PINS } from "../../cli/src/cluster/node.ts";
-import {
-  ATTACH_ROOT,
-  CONTAINERD,
-  frozenDir,
-  goferOf,
-  GVISOR_RELEASES,
-  gvisorDirectory,
-  gvisorHandler,
-  gvisorRuntimeClass,
-  LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
-  LOADING_SAVE_TEST_TIMINGS_VARIABLE,
-  MOUNT_RESTARTS,
-  NODE_AGENT_PORT,
-  NODE_AGENT_RUN_DIR,
-  NODE_AGENT_TOKEN_VARIABLE,
-  RECLAIM_KEEP_BYTES,
-  restoresIntoStandby,
-  RUNSC_ROOT,
-  SAVE_HOOK_SECONDS,
-  SNAPSHOT_CACHE_DIR,
-  STORE_PROXY_PORT,
-  UNSYNCED_DOWNLOAD_BYTES,
-  WORKSPACES_ROOT,
-} from "../../src/node-agent/names.ts";
+import { ATTACH_ROOT, CONTAINERD, frozenDir, goferOf, GVISOR_RELEASES, gvisorDirectory, gvisorHandler, gvisorRuntimeClass, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_TEST_TIMINGS_VARIABLE, MOUNT_RESTARTS, NODE_AGENT_PORT, NODE_AGENT_RUN_DIR, NODE_AGENT_TOKEN_VARIABLE, RECLAIM_KEEP_BYTES, restoresIntoStandby, RUNSC_ROOT, SAVE_HOOK_SECONDS, SNAPSHOT_CACHE_DIR, STORE_PROXY_PORT, UNSYNCED_DOWNLOAD_BYTES, WORKSPACES_ROOT } from "../../src/node-agent/names.ts";
 import { runscFlags } from "../../src/node-agent/runsc.ts";
 import { RESEND_WITHIN_MS } from "../../src/node-agent/s3.ts";
 import { alasios } from "../../src/node-agent/swap.ts";
@@ -84,63 +61,7 @@ import type { ReleaseSeen } from "./claude-mcp-release.ts";
 import type { FolderBaymaSeen } from "./folder-bayma.ts";
 import type { FolderRestartSeen } from "./folder-gateway-restart.ts";
 import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes, FolderUnzipped } from "./folder-repl.ts";
-import {
-  AGENTS,
-  alasio,
-  alasioWaking,
-  BIG_REPL_MEBIBYTES,
-  alasioOk,
-  alasioOkWith,
-  alasioRunning,
-  bindSession,
-  boundPodOf,
-  CLUSTER,
-  cutOver,
-  describeAlasioWaking,
-  gatewayCall,
-  inCutOverRecord,
-  dumpClusterState,
-  ESTARGZ,
-  type Forward,
-  HOST_PROFILE,
-  HOST_USER,
-  inAlasio,
-  inAlasioContainer,
-  inNodeAgent,
-  inSession,
-  inShard,
-  KEEP,
-  kube,
-  lakeQuery,
-  mainKeyToken,
-  mainToken,
-  nodeAgents,
-  onNode,
-  OTHER_OPERATOR,
-  paths,
-  podDeletions,
-  PREVIOUS,
-  recordSession,
-  releasesPodsRun,
-  releasesSnapshotsName,
-  ref,
-  restartNodeContainer,
-  RELEASE_AFTER_SECONDS,
-  FROZEN_HOLD_MAX_SECONDS,
-  HOLD_FROZEN_SECONDS,
-  SOAK_OPERATORS,
-  SOAK_SECONDS,
-  ARTIFACTS,
-  LIVE_EVERY_SECONDS,
-  RESTORE_READS,
-  runCronJob,
-  SESSIONS,
-  setUp,
-  inContainer,
-  reachability,
-  TARGET,
-  tearDown,
-} from "./harness.ts";
+import { AGENTS, alasio, alasioWaking, BIG_REPL_MEBIBYTES, alasioOk, alasioOkWith, alasioRunning, bindSession, boundPodOf, CLUSTER, cutOver, describeAlasioWaking, gatewayCall, inCutOverRecord, dumpClusterState, ESTARGZ, type Forward, HOST_PROFILE, HOST_USER, inAlasio, inAlasioContainer, inNodeAgent, inSession, inShard, KEEP, kube, lakeQuery, mainKeyToken, mainToken, nodeAgents, onNode, OTHER_OPERATOR, paths, podDeletions, PREVIOUS, recordSession, releasesPodsRun, releasesSnapshotsName, ref, restartNodeContainer, RELEASE_AFTER_SECONDS, FROZEN_HOLD_MAX_SECONDS, HOLD_FROZEN_SECONDS, SOAK_OPERATORS, SOAK_SECONDS, ARTIFACTS, LIVE_EVERY_SECONDS, RESTORE_READS, runCronJob, SESSIONS, setUp, inContainer, reachability, TARGET, tearDown } from "./harness.ts";
 import type { ListedExport } from "./otlp-sink.ts";
 import type { ReplFilled, ReplSeen, ReplSet, ReplSummed } from "./session-repl.ts";
 import type { RoundtripSeen } from "./session-roundtrip.ts";
@@ -4686,7 +4607,7 @@ if (inShard("telemetry")) {
       // removal, replayed as the log starts, comes before every credential added.
       const access = environmentAccess("left");
       const change = (mode: "environment" | "forget", input: object) =>
-        kube.execOk(NAMESPACE, name, ["node", "/opt/alasio/src/log/access.ts", mode], { container: "access", stdin: JSON.stringify(input) });
+        kube.execOk(NAMESPACE, name, ["/opt/alasio/alasio", "log-access", mode], { container: "access", stdin: JSON.stringify(input) });
       // The log's topics, as its admin lists them.
       const topics = async () =>
         JSON.parse(await kube.execOk(NAMESPACE, name, ["node", "--input-type=module", "-e", 'import { logAdmin } from "/opt/alasio/src/log/access.ts"; const admin = logAdmin(process.env.LOG_BROKERS.split(","), process.env.LOG_ADMIN_PASSWORD); console.log(JSON.stringify([...(await admin.topics()).keys()])); await admin.close();'], { container: "access" })) as string[];

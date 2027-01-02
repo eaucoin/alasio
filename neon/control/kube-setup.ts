@@ -28,32 +28,14 @@ import { environmentKey } from "../../src/binder/names.ts";
 import { MAIN_ENVIRONMENT_NAME } from "../../src/branch/names.ts";
 import { promoteToken, SESSIONS_PROMOTE_VARIABLE } from "../../src/gateway/names.ts";
 import { poolLoginKey } from "../../src/harness/names.ts";
+import { KubeClient } from "../../src/kube/client.ts";
 import { makeS3Bucket, type S3Bucket, S3Error } from "../../src/node-agent/s3.ts";
 
 import { BRANCHES_SCOPE, computeId, MAIN, PROXY_SCOPE } from "./branches.ts";
 import { type Certificate, webhookCertificate } from "./certificate.ts";
 import { generateKeyPair, type KeyPair, signToken } from "./jwt.ts";
 import { filerReadToken, STORE_PARTS, type StorePart } from "./store-security.ts";
-import {
-  CODEX_LOGIN_ROLE,
-  completeSecrets,
-  DATABASE,
-  GRAFANA_ROLE,
-  HARNESS_ROLE,
-  LAKE_READER_ROLE,
-  LAKE_ROLE,
-  LOG_PRINCIPALS,
-  type LogPrincipal,
-  pageserverToml,
-  remoteStorage,
-  ROLE,
-  s3Identities,
-  type S3Credentials,
-  type S3Identity,
-  type StackSecrets,
-  type StoredSecrets,
-  WORKSPACE_QUOTAS_USER,
-} from "./secrets.ts";
+import { CODEX_LOGIN_ROLE, completeSecrets, DATABASE, GRAFANA_ROLE, HARNESS_ROLE, LAKE_READER_ROLE, LAKE_ROLE, LOG_PRINCIPALS, type LogPrincipal, pageserverToml, remoteStorage, ROLE, s3Identities, type S3Credentials, type S3Identity, type StackSecrets, type StoredSecrets, WORKSPACE_QUOTAS_USER } from "./secrets.ts";
 
 const PUBLIC_KEY = "auth_public_key.pem";
 
@@ -535,10 +517,10 @@ export async function refuseMainKeyOnSnapshots(bucket: S3Bucket): Promise<void> 
   if (!reason.startsWith("403")) throw new Error(`whether the object store's main key can write the snapshots bucket could not be told: ${reason}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const { KubeClient } = await import("../../src/kube/client.ts");
+/** The stack's setup, as its Job runs it, of its environment: the process ends with 1 where it fails. */
+export async function setUpStack(): Promise<void> {
   // The job is one call after another, each run as the promise setupKube awaits.
-  const kube = Effect.runSync(Effect.provide(KubeClient, KubeClient.layer));
+  const kube = await Effect.runPromise(Effect.provide(KubeClient, KubeClient.layer));
   const client: SetupKubeClient = {
     read: (apiVersion, kind, namespace, name) => Effect.runPromise(kube.read(apiVersion, kind, namespace, name)),
     create: (object) => Effect.runPromise(kube.create(object)),
@@ -548,7 +530,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const refused = config.external
     ? refuseMainKeyOnSnapshots(makeS3Bucket({ endpoint: config.s3Endpoint, region: config.s3Region, bucket: config.snapshotsBucket, accessKeyId: config.accessKey, secretAccessKey: config.secretKey }))
     : Promise.resolve();
-  refused.then(() => setupKube({ kube: client, config })).catch((error: unknown) => {
+  await refused.then(() => setupKube({ kube: client, config })).catch((error: unknown) => {
     console.error(`setting up the stack failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   });

@@ -27,7 +27,7 @@ import type { LogPrincipal, MainEnvironmentPrincipal } from "../../../neon/contr
 import { forksGroup, forksTopic, MAIN_ENVIRONMENT_NAME } from "../../../src/branch/names.ts";
 import { EVENTS_RETENTION_MS, EVENTS_TOPIC_PREFIX, eventsGroup, eventsTopic } from "../../../src/events/names.ts";
 import { imageReference } from "../images.ts";
-import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter, claimSpec, componentName, type Environment, NAMESPACE, replicasOf, restrictedContainer, script, selectorLabels, sha256, stackLabels, stackPodSpec, unversioned } from "./common.ts";
+import { APPLIED_ONCE_ROLLED_ANNOTATION, appliedAfter, claimSpec, componentName, type Environment, NAMESPACE, replicasOf, restrictedContainer, script, selectorLabels, SERVER, sha256, stackLabels, stackPodSpec, unversioned } from "./common.ts";
 import { type InstallConfig, LOG_SEGMENT_BYTES, TELEGRAM_PARTITIONS, telemetryRetentionBytes } from "./config.ts";
 import { replicaBudget, spread } from "./disruption.ts";
 import { priority } from "./priorities.ts";
@@ -494,7 +494,7 @@ export function logObjects(config: InstallConfig): KubernetesObject[] {
               name: "access",
               image: imageReference(config.images.alasio),
               imagePullPolicy: config.images.pullPolicy,
-              args: ["node", "/opt/alasio/src/log/access.ts"],
+              args: [SERVER, "log-access"],
               env: [
                 { name: "LOG_BROKERS", value: `127.0.0.1:${LOG_PORT}` },
                 // Every voter's, as KRaft's active controller alone writes a credential.
