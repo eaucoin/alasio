@@ -36,6 +36,7 @@ import { join } from "node:path";
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { buildClaudeQueryOptions } from "../../src/harness/claude/runtime.ts";
+import { IMAGE_CLAUDE } from "./image-claude.ts";
 
 /** What a step's tool call came to: whether the tool answered, or failed, and what it said. */
 export interface CallSeen {
@@ -46,7 +47,7 @@ export interface CallSeen {
 
 /** What it saw, as the script's last line prints it. */
 export interface ReleaseSeen {
-  /** Whether the CLI the SDK ran is its own, not an override. */
+  /** Whether the CLI the SDK ran is the image's own, not the stand-in. */
   readonly pinned: boolean;
   readonly wrote: CallSeen;
   /** What the release answered, and how long until the gateway said it was bound nowhere. */
@@ -142,11 +143,9 @@ const claudeEnv = {
   ANTHROPIC_API_KEY: "sk-stand-in",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-  // Tool search off, as this stand-in API does not speak it (./folder-gateway-restart.ts).
   ENABLE_TOOL_SEARCH: "false",
 };
-// The options of a session conversation's Claude Code, of no override of alasio's environment: the SDK's own CLI.
-const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, sessionFsBayma: { url: bayma, headers: { Authorization: authorization } }, controller, hooks: {}, env: {} });
+const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, sessionFsBayma: { url: bayma, headers: { Authorization: authorization } }, controller, hooks: {}, env: { ALASIO_CLAUDE_BIN: IMAGE_CLAUDE } });
 const running = query({ prompt: channel(), options: { ...options, model: "claude-sonnet-4-5", debugFile } });
 const results: string[] = [];
 const reading = (async () => {
@@ -242,7 +241,7 @@ try {
   })();
   const mcpLines = logged.filter((line) => /reconnect|retry|expired|dropped|failed|closed|lost|error/iu.test(line)).slice(-40);
   const seen: ReleaseSeen = {
-    pinned: options.pathToClaudeCodeExecutable === undefined,
+    pinned: options.pathToClaudeCodeExecutable === IMAGE_CLAUDE,
     wrote,
     released: { status: releasedStatus, unboundMs },
     read: read.seen,

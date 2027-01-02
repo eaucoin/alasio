@@ -44,6 +44,7 @@ import { buildClaudeQueryOptions } from "../../src/harness/claude/runtime.ts";
 import { folderKey } from "../../src/gateway/names.ts";
 import { makeBaymaProxy } from "../../src/mcp/bayma-proxy.ts";
 import { makeGatewayWorkspaces } from "../../src/sandbox/gateway-client.ts";
+import { IMAGE_CLAUDE } from "./image-claude.ts";
 
 /** What a tool call came to: whether the tool answered, or failed, what it said, and in how long. */
 export interface CallSeen {
@@ -158,12 +159,10 @@ async function claude(bayma: { readonly url: string; readonly headers: Readonly<
     ANTHROPIC_API_KEY: "sk-stand-in",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-    // Tool search off: on behind a custom ANTHROPIC_BASE_URL, as Claude Code has it since 2.1.304, it offers bayma's tools
-    // only through ToolSearch, which the stand-in API does not speak, rather than with every request.
+    // Tool search off: the stand-in API speaks no ToolSearch, by which alone it would offer bayma's tools behind a custom URL.
     ENABLE_TOOL_SEARCH: "false",
   };
-  // The options of a folder conversation's Claude Code, of no override of alasio's environment: the SDK's own CLI.
-  const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, mcpServers: { bayma: { type: "http", ...bayma } }, controller, hooks: {}, env: {} });
+  const options = buildClaudeQueryOptions({ workingDirectory: home, claudeEnv, mcpServers: { bayma: { type: "http", ...bayma } }, controller, hooks: {}, env: { ALASIO_CLAUDE_BIN: IMAGE_CLAUDE } });
   const running = query({ prompt: channel(), options: { ...options, model: "claude-sonnet-4-5" } });
   const results: string[] = [];
   const reading = (async () => {
