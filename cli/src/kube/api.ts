@@ -9,9 +9,9 @@
 import { once } from "node:events";
 import type { Duplex, Readable, Writable } from "node:stream";
 
+import { bytesFrom } from "@alasio/core/readable";
 import { type Kind as Described, KINDS as KUBERNETES, Kubernetes, type KubernetesError, KubeconfigUnusable, type KubernetesObject as Object, layer as cluster, type TerminalSize } from "@alasio/kubernetes";
 import { layer as machine } from "@effect/platform-node/NodeServices";
-import * as NodeStream from "@effect/platform-node/NodeStream";
 import type { KubernetesObject, V1Pod } from "@kubernetes/client-node";
 import { Context, Duration, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 
@@ -246,15 +246,6 @@ const Stats = Schema.Struct({
 });
 const Thresholds = Schema.Record(Schema.String, Schema.String);
 const Configz = Schema.Struct({ kubeletconfig: Schema.optionalKey(Schema.Struct({ evictionSoft: Schema.optionalKey(Thresholds), evictionHard: Schema.optionalKey(Thresholds) })) });
-
-const UTF8 = new TextEncoder();
-
-/** What `readable` gives until it ends or can be read no more, as bytes: a stream of Node's may give text, whose UTF-8 is what is meant. */
-export const bytesFrom = (readable: Readable): Stream.Stream<Uint8Array> =>
-  NodeStream.fromReadable<Uint8Array | string>({ evaluate: () => readable, closeOnDone: false }).pipe(
-    Stream.catch(() => Stream.empty),
-    Stream.map((chunk) => (typeof chunk === "string" ? UTF8.encode(chunk) : chunk)),
-  );
 
 /** `kube`, called as the command line calls it. */
 function overClient(kube: Kubernetes["Service"]): KubeApi["Service"] {

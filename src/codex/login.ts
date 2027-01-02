@@ -12,7 +12,6 @@
  * cache or alasio's (rollouts are kept in Neon by ./rollouts/); nothing there is the
  * operator's to author, as nothing but `alasio login codex` reaches it.
  */
-import { watch } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -21,6 +20,7 @@ import { Effect, Schedule, Schema, type Scope, Semaphore } from "effect";
 import type { StoreError } from "../persistence/sql.ts";
 import { Store } from "../persistence/store.ts";
 import { withLogScope } from "../shared/log.ts";
+import { watchTwice } from "../shared/watch.ts";
 import { isNotFound } from "./rollouts/files.ts";
 
 /** How often the login is checked for a change no report covered. */
@@ -82,7 +82,7 @@ export const keepCodexLogin = Effect.fnUntraced(function*(home: string): Effect.
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const watcher = yield* Effect.acquireRelease(
     Effect.try({
-      try: () => watch(home, (_event, filename) => {
+      try: () => watchTwice(home, {}, (_event, filename) => {
         if (filename === AUTH_FILE) runFork(keeping);
       }),
       catch: (cause) => new CodexLoginError({ cause }),

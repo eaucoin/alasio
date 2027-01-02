@@ -6675,9 +6675,10 @@ test("an agent that stops refuses what it is asked of what its node holds as of 
   withBucket(({ node }) =>
     Effect.gen(function*() {
       const here = yield* node("node-1");
+      const begun = yield* Deferred.make<void>();
       const resumed = yield* Deferred.make<void>();
       // A resume that runs on as the agent stops, which its stop waits for.
-      const agent: NodeAgent = { ...here.agent, resume: () => Deferred.await(resumed) };
+      const agent: NodeAgent = { ...here.agent, resume: () => Effect.andThen(Deferred.succeed(begun, undefined), Deferred.await(resumed)) };
       const serving = yield* Scope.make();
       const { port } = yield* serveNodeAgent({ port: 0, host: "127.0.0.1", token: "the token", agent, workspaces: unusedWorkspaces }).pipe(Scope.provide(serving));
       const agents = yield* clientOf(port);
@@ -6685,6 +6686,7 @@ test("an agent that stops refuses what it is asked of what its node holds as of 
       // Held by the agent, as nothing changes.
       const held = fetch(`http://127.0.0.1:${port}/holdings`, { headers: { authorization: "Bearer the token", "if-none-match": `"${tag}"` } });
       const resuming = yield* Effect.forkChild(agents.resume("node-1", resumeRequest(RELEASED), 0));
+      yield* Deferred.await(begun);
       yield* Effect.sleep("100 millis");
       const stopping = yield* Effect.forkChild(Scope.close(serving, Exit.void));
       const answered = yield* Effect.promise(() => held);

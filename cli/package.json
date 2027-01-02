@@ -20,6 +20,7 @@
     "start": "bun ./src/main.ts"
   },
   "devDependencies": {
+    "@alasio/core": "workspace:*",
     "@alasio/kubernetes": "workspace:*",
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",

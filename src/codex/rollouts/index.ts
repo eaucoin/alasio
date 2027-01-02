@@ -14,12 +14,13 @@
  * for it. The mirror is not on Codex's path: Codex writes its files as ever,
  * and if the mirror fails, the next check catches up on everything.
  */
-import { watch, type FSWatcher, type WatchListener, type WatchOptionsWithStringEncoding } from "node:fs";
+import type { FSWatcher, WatchListener, WatchOptionsWithStringEncoding } from "node:fs";
 import { join } from "node:path";
 
 import { Clock, Context, Effect, Fiber, Queue, Schedule, Schema, Scope, Semaphore } from "effect";
 
 import { withLogScope } from "../../shared/log.ts";
+import { watchTwice } from "../../shared/watch.ts";
 import { isNotFound, listRolloutFiles, parseRolloutName, rolloutFile, type RolloutFile, ROLLOUT_DIRS } from "./files.ts";
 import { mirrorRollout, type KnownRollouts } from "./mirror.ts";
 import { restoreRollouts, type RolloutRestoreError } from "./restore.ts";
@@ -154,7 +155,7 @@ export const makeCodexRollouts = Effect.fnUntraced(
       options: WatchOptionsWithStringEncoding,
       onChange: WatchListener<string>,
     ): Effect.Effect<boolean> =>
-      Effect.try({ try: () => watch(path, options, onChange), catch: (cause) => new RolloutMirrorError({ cause }) }).pipe(
+      Effect.try({ try: () => watchTwice(path, options, onChange), catch: (cause) => new RolloutMirrorError({ cause }) }).pipe(
         Effect.map((watcher) => {
           watcher.on("error", (error) => {
             watcher.close();

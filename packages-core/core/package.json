@@ -5,10 +5,12 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./failure": "./src/failure.ts"
+    "./failure": "./src/failure.ts",
+    "./readable": "./src/readable.ts"
   },
   "dependencies": {
     "@effect/platform-bun": "catalog:",
+    "@effect/platform-node": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {

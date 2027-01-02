@@ -65,6 +65,7 @@
     "test:e2e": "bun test --timeout=1800000 ./test/e2e/alasio.test.ts"
   },
   "dependencies": {
+    "@alasio/core": "workspace:*",
     "@alasio/kubernetes": "workspace:*",
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@effect/opentelemetry": "catalog:",

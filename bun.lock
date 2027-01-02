@@ -5,6 +5,7 @@
     "": {
       "name": "alasio-server",
       "dependencies": {
+        "@alasio/core": "workspace:*",
         "@alasio/kubernetes": "workspace:*",
         "@anthropic-ai/claude-agent-sdk": "catalog:",
         "@effect/opentelemetry": "catalog:",
@@ -51,6 +52,7 @@
         "alasio": "bin/alasio",
       },
       "devDependencies": {
+        "@alasio/core": "workspace:*",
         "@alasio/kubernetes": "workspace:*",
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
@@ -149,6 +151,7 @@
       "name": "@alasio/core",
       "dependencies": {
         "@effect/platform-bun": "catalog:",
+        "@effect/platform-node": "catalog:",
         "effect": "catalog:",
       },
       "devDependencies": {
