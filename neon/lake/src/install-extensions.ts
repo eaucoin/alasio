@@ -3,7 +3,7 @@
  * each to prove it works, and checks each is the build the lake pins, so the running
  * lake never fetches one, nor runs one it was not tested with.
  *
- *   node install-extensions.ts <directory>
+ *   bun install-extensions.ts <directory>
  */
 import { DuckDBInstance } from "@duckdb/node-api";
 
@@ -11,7 +11,7 @@ import { EXTENSIONS } from "./extensions.ts";
 
 const [directory] = process.argv.slice(2);
 if (!directory) {
-  console.error("usage: node install-extensions.ts <directory>");
+  console.error("usage: bun install-extensions.ts <directory>");
   process.exit(2);
 }
 const instance = await DuckDBInstance.create(":memory:", { extension_directory: directory });

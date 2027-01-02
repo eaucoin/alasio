@@ -4,13 +4,13 @@
  * what a pass's Parquet reading and writing took, which glibc never gives back, leaves no
  * long-lived process holding it.
  *
- *   node src/maintain.ts            the daily pass: the telemetry past its retention deleted,
+ *   lake maintain            the daily pass: the telemetry past its retention deleted,
  *                                   and DuckLake's maintenance (sync.ts's maintainLake), which
  *                                   deletes no file while Neon has branches beside main, nor
  *                                   while they cannot be learned (branches.ts)
- *   node src/maintain.ts merge      the hourly merge of the telemetry's files, which the intake
+ *   lake maintain merge      the hourly merge of the telemetry's files, which the intake
  *                                   writes a commit a minute (otel.ts's mergeTelemetry)
- *   node src/maintain.ts reconcile  the catalog set right with the object store, where files
+ *   lake maintain reconcile  the catalog set right with the object store, where files
  *                                   it names are gone, what the transcripts lost loaded
  *                                   again from alasio's database, and what the telemetry
  *                                   lost read again from the log (reconcile.ts): of any
@@ -120,8 +120,8 @@ export async function runPass(db: DuckDBConnection, pass: Pass, { retentionDays,
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const pass = process.argv[2] ?? "maintain";
+/** Runs the pass `pass`, and exits as it went: 0 where it did what it is for. */
+export async function maintainOnce(pass = "maintain"): Promise<never> {
   if (!isPass(pass)) throw new Error(`no pass ${pass}: ${PASSES.join(" or ")}`);
   const config = loadMaintenanceConfig();
   writeLock(config.catalog);

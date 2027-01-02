@@ -2,6 +2,7 @@
 !package.json
 !bun.lock
 !bunfig.toml
+!tsconfig.json
 !cli/package.json
 !neon/lake/package.json
 !webhook/package.json

@@ -15,5 +15,10 @@
     "@platformatic/kafka": "catalog:",
     "pg": "catalog:",
     "protobufjs": "catalog:"
+  },
+  "devDependencies": {
+    "@oven/bun-linux-x64-baseline": "catalog:",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:"
   }
 }

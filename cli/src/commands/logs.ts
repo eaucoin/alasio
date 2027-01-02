@@ -9,13 +9,13 @@ import { Console, Duration, Effect, Option, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import { hasStatus, kind, KubeApi } from "../kube/api.ts";
-import { NAMESPACE, RELEASE } from "../manifests/common.ts";
+import { LAKE, NAMESPACE, RELEASE } from "../manifests/common.ts";
 import type { ScaledObject } from "../manifests/scalers.ts";
 import { describeAsleep, wakesOf } from "../wakes.ts";
 import { type Component, component, onCluster, podsOf, runningPod, sinceFlag } from "./common.ts";
 
 /** The lake's query, as its image has it (neon/lake). */
-const QUERY = ["node", "/opt/lake/src/query.ts"] as const;
+const QUERY = [LAKE, "query"] as const;
 
 /** The most of a component's last run's lines the lake is asked for: its newest. */
 const LAKE_LINES = 1000;

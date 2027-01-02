@@ -1503,15 +1503,15 @@ test("the lake's image has its DuckDB's allocator give back the memory it frees 
   const lake = join(import.meta.dirname, "../neon/lake");
   const conf = /^\s*DUCKDB_JE_MALLOC_CONF=(\S+)$/mu.exec(readFileSync(join(lake, "Dockerfile"), "utf8"))?.[1];
   assert.ok(conf, "the image sets no DUCKDB_JE_MALLOC_CONF");
-  // jemalloc says the options it runs with as the process exits.
-  const opened = spawnSync(process.execPath, ["--input-type=module", "-e", "import { DuckDBInstance } from '@duckdb/node-api'; await (await DuckDBInstance.create(':memory:')).connect(); process.exit(0);"], {
+  // jemalloc says each option it takes as it is loaded.
+  const opened = spawnSync(process.execPath, ["-e", "import { DuckDBInstance } from '@duckdb/node-api'; await (await DuckDBInstance.create(':memory:')).connect(); process.exit(0);"], {
     cwd: lake,
-    env: { ...process.env, DUCKDB_JE_MALLOC_CONF: `${conf},stats_print:true` },
+    env: { ...process.env, DUCKDB_JE_MALLOC_CONF: `confirm_conf:true,${conf}` },
     encoding: "utf8",
   });
   assert.equal(opened.status, 0, opened.stderr);
-  assert.match(opened.stderr, /^\s*opt\.dirty_decay_ms: 0 /mu);
-  assert.match(opened.stderr, /^\s*opt\.muzzy_decay_ms: 0 /mu);
+  assert.match(opened.stderr, /-- Set conf value: dirty_decay_ms:0$/mu);
+  assert.match(opened.stderr, /-- Set conf value: muzzy_decay_ms:0$/mu);
 });
 
 test("the lake's writes take turns, whichever DuckDB makes them", async () => {

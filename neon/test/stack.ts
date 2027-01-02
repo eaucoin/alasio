@@ -35,7 +35,7 @@ import { FREED_ROOM_REASON, WAITS_FOR_ROOM_REASON } from "../../src/gateway/name
 import { takes } from "../../src/gateway/room.ts";
 import { NeonRolloutStore } from "../../src/codex/rollouts/store.ts";
 import { NeonSessionStore } from "../../src/harness/claude/session-store.ts";
-import { AGENTS, alasioOk, type Forward, inContainer, kube, lakeQuery, nodeAgents, paths, reachability, ref, runCronJob } from "../../test/e2e/harness.ts";
+import { AGENTS, alasioOk, type Forward, inContainer, kube, lakeQuery, lakeReaches, askedInLake, nodeAgents, paths, reachability, ref, runCronJob, runScript } from "../../test/e2e/harness.ts";
 import { makeS3Bucket, presignedUrl } from "../../src/node-agent/s3.ts";
 import { makeStoreUrls, SIGNED_BEFORE_MS } from "../../src/node-agent/store-urls.ts";
 import { sessionStoreConformance } from "../../test/support/session-store-conformance.ts";
@@ -486,23 +486,8 @@ async function untilLoaded(check: () => Promise<boolean>, what: string) {
   assert.fail(`the lake never ${what}: ${last instanceof Error ? last.message : last}`);
 }
 
-/**
- * Tells main's lake loader transcripts were written, as alasio does once its stores have
- * committed them (src/neon/lake-wake.ts): a record on main's wake topic, written from
- * alasio's pod as its principal, which KEDA wakes the loader on.
- */
-async function wakeLake() {
-  const script = [
-    'const { Producer } = await import("@platformatic/kafka");',
-    'const { readFileSync } = await import("node:fs");',
-    "const { ALASIO_LOG_BROKERS, ALASIO_LOG_USERNAME, ALASIO_LOG_PASSWORD_FILE, ALASIO_LAKE_WAKE_TOPIC } = process.env;",
-    'const producer = new Producer({ clientId: "e2e", bootstrapBrokers: ALASIO_LOG_BROKERS.split(","), sasl: { mechanism: "SCRAM-SHA-512", username: ALASIO_LOG_USERNAME, password: readFileSync(ALASIO_LOG_PASSWORD_FILE, "utf8").trim() } });',
-    'await producer.send({ messages: [{ topic: ALASIO_LAKE_WAKE_TOPIC, value: Buffer.from("{}") }] });',
-    "await producer.close();",
-  ].join("\n");
-  // From alasio's directory in its image, where its packages resolve from.
-  await kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, RELEASE), ["sh", "-c", 'cd /opt/alasio && node --input-type=module -e "$1"', "node", script], { container: "alasio" });
-}
+/** Tells main's lake loader transcripts were written, as alasio does (test/e2e/lake-wake.ts), which KEDA wakes the loader on. */
+const wakeLake = async () => runScript(NAMESPACE, await kube.runningPod(NAMESPACE, RELEASE), "alasio", "./lake-wake.ts", []);
 
 /** main's lake loader. */
 const LOADER = ref("Deployment", componentName("lake-loader"), NAMESPACE);
@@ -1599,10 +1584,10 @@ export function neonStack(): void {
         assert.ok(agent, "no node agent runs");
         const addressOf = async (pod: string) => (await kube.get<V1Pod>(ref("Pod", pod, NAMESPACE)))?.status?.podIP ?? assert.fail(`${pod} has no address`);
         const gateway = await kube.runningPod(NAMESPACE, componentName("seaweedfs"));
-        assert.equal(await reachability(inContainer(NAMESPACE, lake, "query"), JSON.stringify(await addressOf(gateway)), 8333), "open");
-        for (const [source, run] of [["the lake", inContainer(NAMESPACE, lake, "query")], ["a node agent", inContainer(NAMESPACE, agent, "node-agent")]] as const) {
+        assert.equal(await lakeReaches(lake, await addressOf(gateway), 8333), "open");
+        for (const [source, run] of [["the lake", (address: string, port: number) => lakeReaches(lake, address, port)], ["a node agent", (address: string, port: number) => reachability(inContainer(NAMESPACE, agent, "node-agent"), JSON.stringify(address), port)]] as const) {
           for (const [pod, port] of [[gateway, 18333] as const, [gateway, 9327] as const, ...STORE_PARTS_PORTS.map(([part, port]) => [`${componentName(part)}-0`, port] as const)]) {
-            assert.equal(await reachability(run, JSON.stringify(await addressOf(pod)), port), "blocked", `${source}: ${pod}:${port}`);
+            assert.equal(await run(await addressOf(pod), port), "blocked", `${source}: ${pod}:${port}`);
           }
         }
       });
@@ -2004,7 +1989,7 @@ export function neonStack(): void {
           // Its intake writing again, as one that met a file the store lost would not: its
           // group behind on no topic by more than the stack's telemetry of a few seconds.
           await untilLoaded(async () => {
-            const metrics = await kube.execOk(NAMESPACE, await podOf("lake-intake"), ["node", "--input-type=module", "-e", "process.stdout.write(await (await fetch('http://127.0.0.1:9464/metrics')).text())"]);
+            const metrics = await askedInLake(await podOf("lake-intake"), "intake", 9464, "/metrics");
             const lags = [...metrics.matchAll(/^lake_telemetry_lag_records\{topic="[^"]+"\} (\d+)$/gmu)].map(([, records]) => Number(records));
             return lags.length > 0 && lags.every((records) => records < 100);
           }, "caught its intake up with the log after the restore");

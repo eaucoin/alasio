@@ -295,7 +295,8 @@ export function startEndpoint({
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** Serves the reader's queries until it is told to stop. */
+export function serveEndpoint(): void {
   const config = loadEndpointConfig();
   const telemetry = startTelemetry();
   const log: Log = (message, fields = {}) => {

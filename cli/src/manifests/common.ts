@@ -36,6 +36,9 @@ export const NAMESPACE = "alasio";
 /** alasio's server in its image: one program, which its first argument says what to be (src/program.ts). */
 export const SERVER = "/opt/alasio/alasio";
 
+/** The lake's program, in its image, each of its parts by its first argument (neon/lake/src/program.ts). */
+export const LAKE = "/opt/lake/lake";
+
 /**
  * The installation's name: alasio's own objects' name (its Deployment, ServiceAccount
  * and volume), the start of every other's, and the instance every object is labelled

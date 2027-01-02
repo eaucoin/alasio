@@ -2,7 +2,7 @@
  * A reader's drain, its container's preStop hook, which runs as a scale-in or a node's drain
  * stops it, before its endpoint is told to stop:
  *
- *   node src/drain.ts
+ *   lake drain
  *
  * Its endpoint, once stopped, takes no more queries, and its container's end ends every
  * process in it: `alasio lake`'s query (./query.ts), which runs in the container and asks the
@@ -28,16 +28,16 @@ const DRAIN_POLL_MS = 250;
 /** The most a drain waits: the settling, then a query started as it ends, to its end. */
 export const DRAIN_WITHIN_MS = DRAIN_SETTLE_MS + QUERY_WITHIN_MS + 5_000;
 
-/** The script `alasio lake` runs in the container, as its arguments name it. */
-const QUERY_SCRIPT = /(^|\/)src\/query\.ts$/u;
+/** The program whose `query` `alasio lake` runs in the container (./program.ts), as its command names it. */
+const LAKE_PROGRAM = /(^|\/)(lake|program\.ts)$/u;
 
-/** How many processes of `proc`, a procfs, run the query script, other than `self`. */
+/** How many processes of `proc`, a procfs, run a query, other than `self`. */
 export async function queriesRunning(proc = "/proc", self = process.pid): Promise<number> {
   const pids = (await readdir(proc)).filter((name) => /^\d+$/u.test(name) && Number(name) !== self);
   const running = await Promise.all(pids.map(async (pid) => {
     // A process that ended as it was read runs nothing.
     const cmdline = await readFile(`${proc}/${pid}/cmdline`, "utf8").catch(() => "");
-    return cmdline.split("\0").some((argument) => QUERY_SCRIPT.test(argument));
+    return cmdline.split("\0").some((argument, index, command) => argument === "query" && LAKE_PROGRAM.test(command[index - 1] ?? ""));
   }));
   return running.filter(Boolean).length;
 }
@@ -72,7 +72,8 @@ export async function drain(options: DrainOptions): Promise<boolean> {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** Holds the reader's stop for the queries under way in it, as the module says. */
+export async function drainReader(): Promise<void> {
   const { port } = loadEndpointConfig();
   const base = `http://127.0.0.1:${port}`;
   const started = Date.now();

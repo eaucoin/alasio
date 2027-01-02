@@ -15,11 +15,11 @@ import { installConfig } from "../install.ts";
 import { KubeApi } from "../kube/api.ts";
 import { reconcileLake } from "../lake.ts";
 import { branchEnvironment } from "../manifests/branch.ts";
-import { lakeRuns, MAIN_ENVIRONMENT, NAMESPACE } from "../manifests/common.ts";
+import { LAKE, lakeRuns, MAIN_ENVIRONMENT, NAMESPACE } from "../manifests/common.ts";
 import { CommandFailed, onCluster, runningPod, timeoutFlag, waitOptions } from "./common.ts";
 
 /** The lake's query, as its image has it (neon/lake). */
-const QUERY = ["node", "/opt/lake/src/query.ts"] as const;
+const QUERY = [LAKE, "query"] as const;
 
 /** What alasio lake reconcile cannot set right. */
 export class ReconcileRefused extends Schema.TaggedError<ReconcileRefused>()("ReconcileRefused", {

@@ -41,6 +41,7 @@ import { environmentName, INTAKE_GROUP, lagTrigger, lakeWakeTopic, LOG_BROKERS, 
 import {
   componentName,
   type Environment,
+  LAKE,
   lakeRuns,
   letGoForRoom,
   MAIN_ENVIRONMENT,
@@ -221,7 +222,7 @@ function passTemplate(config: InstallConfig, environment: Environment, pass: "ma
           name: "maintenance",
           image: imageReference(config.images.lake),
           imagePullPolicy: config.images.pullPolicy,
-          command: ["node", "src/maintain.ts", pass],
+          command: [LAKE, "maintain", pass],
           env: [
             ...lakeEnv(config, environment),
             ...writerSecrets(),
@@ -342,7 +343,7 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
             name: "query",
             image: imageReference(config.images.lake),
             imagePullPolicy: config.images.pullPolicy,
-            command: ["node", "src/endpoint.ts"],
+            command: [LAKE, "endpoint"],
             env: [
               ...lakeEnv(config),
               ...["LAKE_READER_PASSWORD", "LAKE_READER_S3_KEY", "LAKE_READER_S3_SECRET", "LAKE_QUERY_TOKEN"].map((variable) => fromSecret(variable, componentName("lake"), variable)),
@@ -356,7 +357,7 @@ function queryObjects(config: InstallConfig): KubernetesObject[] {
             ...readyOnce({ httpGet: { path: "/readyz", port: "query" } }, 10),
             livenessProbe: { httpGet: { path: "/healthz", port: "query" }, periodSeconds: 30, failureThreshold: 3 },
             // Stopping, it answers the queries under way in it first, which its stop would end.
-            lifecycle: { preStop: { exec: { command: ["node", "src/drain.ts"] } } },
+            lifecycle: { preStop: { exec: { command: [LAKE, "drain"] } } },
             securityContext: { ...restrictedContainer(), readOnlyRootFilesystem: true },
             resources,
             volumeMounts: [{ name: "tmp", mountPath: "/tmp" }],
@@ -402,7 +403,7 @@ function intakeObjects(config: InstallConfig): KubernetesObject[] {
             name: "intake",
             image: imageReference(config.images.lake),
             imagePullPolicy: config.images.pullPolicy,
-            command: ["node", "src/intake-service.ts"],
+            command: [LAKE, "intake"],
             env: [
               ...lakeEnv(config),
               ...writerSecrets(),

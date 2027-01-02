@@ -1,7 +1,7 @@
 /**
  * Queries the lake, read-only, from inside the stack:
  *
- *   node src/query.ts [--format table|csv|json] "<SQL>"
+ *   lake query [--format table|csv|json] "<SQL>"
  *
  * `alasio lake [--format table|csv|json] "<SQL>"` runs it in a reader's query container,
  * where it asks the query endpoint beside it (./endpoint.ts), as Grafana does: the lake
@@ -54,14 +54,15 @@ function parseArguments(argv: readonly string[]): { output: Format; sql: string 
   }
   const [sql] = rest;
   if (!isFormat(output) || rest.length !== 1 || sql === undefined) {
-    throw new Error(`usage: query.ts [--format ${FORMATS.join("|")}] "<SQL>"`);
+    throw new Error(`usage: lake query [--format ${FORMATS.join("|")}] "<SQL>"`);
   }
   return { output, sql };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** Asks the reader it runs beside the query its arguments give, and prints what it answers, as the module says. */
+export async function runQuery(args: readonly string[]): Promise<void> {
   try {
-    const { output, sql } = parseArguments(process.argv.slice(2));
+    const { output, sql } = parseArguments(args);
     const { port, token } = loadEndpointConfig();
     // The endpoint answers within ANSWER_WITHIN_MS, whatever holds the lake.
     const response = await fetch(`http://127.0.0.1:${port}/query`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: sql, signal: AbortSignal.timeout(QUERY_WITHIN_MS) })

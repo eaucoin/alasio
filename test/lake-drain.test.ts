@@ -13,29 +13,29 @@ import type { Lake } from "../neon/lake/src/lake.ts";
 
 const TOKEN = "drain-token";
 
-test("a reader's drain counts the processes of a procfs that run alasio lake's query script, other than its own", async (t) => {
+test("a reader's drain counts the processes of a procfs that run alasio lake's query, other than its own", async (t) => {
   const proc = mkdtempSync(join(tmpdir(), "alasio-proc-"));
   t.after(() => rmSync(proc, { recursive: true, force: true }));
   const process_ = (pid: number, argv: string[] | null) => {
     mkdirSync(join(proc, String(pid)));
     if (argv) writeFileSync(join(proc, String(pid), "cmdline"), `${argv.join("\0")}\0`);
   };
-  process_(1, ["node", "src/endpoint.ts"]);
-  process_(40, ["node", "/opt/lake/src/query.ts", "--format", "table", "SELECT 1"]);
-  process_(41, ["node", "/opt/lake/src/query.ts", "--format", "json", "SELECT 'src/query.ts'"]);
-  process_(42, ["node", "src/drain.ts"]);
+  process_(1, ["/opt/lake/lake", "endpoint"]);
+  process_(40, ["/opt/lake/lake", "query", "--format", "table", "SELECT 1"]);
+  process_(41, ["/opt/lake/lake", "query", "--format", "json", "SELECT 'lake query'"]);
+  process_(42, ["/opt/lake/lake", "drain"]);
   // Ended as it was read.
   process_(43, null);
   // Its own, as the drain is never a query.
-  process_(44, ["node", "src/query.ts"]);
+  process_(44, ["/opt/lake/lake", "query"]);
   mkdirSync(join(proc, "self"));
   assert.equal(await queriesRunning(proc, 44), 2);
   assert.equal(await queriesRunning(proc, 1), 3);
 });
 
-test("a reader's drain sees a query script run on this host as it runs, and none once it has ended", async () => {
+test("a reader's drain sees a query run on this host as it runs, and none once it has ended", async () => {
   const before = await queriesRunning();
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "/opt/lake/src/query.ts"], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "/opt/lake/lake", "query"], { stdio: "ignore" });
   try {
     await new Promise((resolve) => child.once("spawn", resolve));
     assert.equal(await queriesRunning(), before + 1);

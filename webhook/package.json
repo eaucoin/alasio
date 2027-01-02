@@ -6,5 +6,9 @@
   "description": "alasio's webhook intake: Telegram's updates for each environment's bot, checked, into the log",
   "dependencies": {
     "@platformatic/kafka": "catalog:"
+  },
+  "devDependencies": {
+    "@oven/bun-linux-x64-baseline": "catalog:",
+    "@types/node": "catalog:"
   }
 }
