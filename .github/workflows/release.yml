@@ -253,8 +253,8 @@ jobs:
         run: |
           node tooling/pin-release.ts "$VERSION" "alasio=$ALASIO" "alasio-agent=$AGENT" "alasio-lake=$LAKE" "alasio-grafana=$GRAFANA" "alasio-log=$LOG" "alasio-collector=$COLLECTOR" "alasio-webhook=$WEBHOOK" "alasio-node=$NODE"
           git diff cli/src/release.ts
-      # Builds the command line, packs and checks its package, and runs it from an install of it.
-      - run: node tooling/cli-package.ts "$RUNNER_TEMP"
+      # Compiles the command line, packs and checks its package, and runs it from an install of it.
+      - run: bun packages-build/programs/src/main.ts pack "$VERSION" "$RUNNER_TEMP"
       # Tolerates a re-run over a version npm has already.
       - name: Publish the command line to npm
         env:
@@ -269,7 +269,7 @@ jobs:
       - run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --title "alasio $VERSION" --generate-notes \
-              --notes "Install and start it, on a Linux machine with Node 24 and sudo: \`npx alasio@$VERSION init\`"
+              --notes "Install and start it, on a Linux machine with npm and sudo: \`npx alasio@$VERSION init\`"
         env:
           GH_TOKEN: ${{ github.token }}
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+# The alasio command, as npx runs it: the program compiled for this machine, or, on a machine there is none for, the same
+# command line as JavaScript, which Node runs.
+package="$(dirname "$(readlink -f "$0")")/.."
+if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] && [ ! -e /lib/ld-musl-x86_64.so.1 ]; then
+  exec "$package/linux-x64/alasio" "$@"
+fi
+exec node "$package/alasio.mjs" "$@"

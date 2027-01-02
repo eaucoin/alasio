@@ -5,28 +5,25 @@
   "type": "module",
   "license": "MIT",
   "bin": {
-    "alasio": "dist/cli/src/main.js"
+    "alasio": "bin/alasio"
   },
-  "files": [
-    "dist"
-  ],
   "engines": {
     "node": ">=24"
-  },
-  "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "start": "node ./src/main.ts"
-  },
-  "dependencies": {
-    "@effect/platform-node": "catalog:",
-    "@effect/platform-node-shared": "catalog:",
-    "@kubernetes/client-node": "catalog:",
-    "effect": "catalog:"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/eaucoin/alasio.git",
     "directory": "cli"
   },
-  "homepage": "https://github.com/eaucoin/alasio"
+  "homepage": "https://github.com/eaucoin/alasio",
+  "scripts": {
+    "start": "bun ./src/main.ts"
+  },
+  "devDependencies": {
+    "@alasio/kubernetes": "workspace:*",
+    "@effect/platform-node": "catalog:",
+    "@effect/platform-node-shared": "catalog:",
+    "@kubernetes/client-node": "catalog:",
+    "effect": "catalog:"
+  }
 }

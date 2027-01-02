@@ -48,9 +48,10 @@
       "name": "alasio",
       "version": "10.0.52",
       "bin": {
-        "alasio": "dist/cli/src/main.js",
+        "alasio": "bin/alasio",
       },
-      "dependencies": {
+      "devDependencies": {
+        "@alasio/kubernetes": "workspace:*",
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
         "@kubernetes/client-node": "catalog:",
@@ -72,6 +73,11 @@
         "pg": "catalog:",
         "protobufjs": "catalog:",
       },
+      "devDependencies": {
+        "@oven/bun-linux-x64-baseline": "catalog:",
+        "@types/node": "catalog:",
+        "@types/pg": "catalog:",
+      },
     },
     "packages-build/generate": {
       "name": "@alasio/generate",
@@ -89,6 +95,18 @@
         "@alasio/testing": "workspace:*",
         "@effect/platform-bun": "catalog:",
         "effect": "catalog:",
+      },
+    },
+    "packages-build/programs": {
+      "name": "@alasio/programs",
+      "dependencies": {
+        "@alasio/core": "workspace:*",
+        "@effect/platform-bun": "catalog:",
+        "@oven/bun-linux-x64-baseline": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alasio/testing": "workspace:*",
       },
     },
     "packages-build/static": {
@@ -162,6 +180,10 @@
       "dependencies": {
         "@platformatic/kafka": "catalog:",
       },
+      "devDependencies": {
+        "@oven/bun-linux-x64-baseline": "catalog:",
+        "@types/node": "catalog:",
+      },
     },
   },
   "trustedDependencies": [
@@ -221,6 +243,8 @@
     "@alasio/kubernetes-generated": ["@alasio/kubernetes-generated@workspace:packages-generated/kubernetes"],
 
     "@alasio/lint-rules": ["@alasio/lint-rules@workspace:packages-build/lint-rules"],
+
+    "@alasio/programs": ["@alasio/programs@workspace:packages-build/programs"],
 
     "@alasio/static": ["@alasio/static@workspace:packages-build/static"],
 

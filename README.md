@@ -2,7 +2,7 @@
 
 ## Hosting
 
-On a Linux x86-64 machine with Node 24 and sudo, make a Telegram bot with
+On a Linux x86-64 machine with npm and sudo, make a Telegram bot with
 BotFather, then:
 
 ```sh
@@ -15,8 +15,7 @@ upgrades it.
 
 ## Development
 
-alasio is TypeScript that Node 24 runs as it is, and Bun 1.5 installs, checks
-and formats:
+alasio is TypeScript, which Bun 1.5 installs, checks, tests and compiles:
 
 ```sh
 bun install

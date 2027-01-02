@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 
 import { Context, Effect, FileSystem, Layer, type PlatformError, Schema, Stdio } from "effect";
 
+import { compiled } from "../../../src/shared/own-program.ts";
 import {
   describeForgetInotify,
   describeRaiseInotify,
@@ -146,7 +147,7 @@ export class Root extends Context.Service<Root, {
               const interactive = yield* stdio.stdinIsTerminal;
               if (!interactive && (yield* sudo(["-n", "true"])).exitCode !== 0) return yield* new RootUnavailable({ steps: steps.map(describeStep) });
               yield* announce(steps, "as root, through sudo");
-              const self = [process.execPath, ...process.execArgv, process.argv[1] ?? "", "as-root"];
+              const self = compiled ? [process.execPath, "as-root"] : [process.execPath, ...process.execArgv, process.argv[1] ?? "", "as-root"];
               const { exitCode, stdout } = yield* sudo([...(interactive ? [] : ["-n"]), "--", ...self], Schema.encodeSync(RootSteps)(steps));
               if (exitCode !== 0) return yield* new RootStepsFailed({ reason: `exited with ${exitCode}; it said why above` });
               return yield* Schema.decodeUnknownEffect(RootOutcomeJson)(stdout.toString("utf8")).pipe(
