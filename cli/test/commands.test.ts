@@ -1464,9 +1464,9 @@ test("lake runs the query in the lake's query container and prints its answer, i
   succeeded(run);
   assert.equal(run.stdout, "count\n42\n");
   assert.equal(kube.execs.at(-1)?.container, "query");
-  assert.deepEqual(kube.execs.at(-1)?.command, ["node", "/opt/lake/src/query.ts", "--format", "table", "SELECT count(*) FROM claude.entries"]);
+  assert.deepEqual(kube.execs.at(-1)?.command, ["/opt/lake/lake", "query", "--format", "table", "SELECT count(*) FROM claude.entries"]);
   succeeded(await alasio(["lake", "--format", "json", "SELECT 1"]));
-  assert.deepEqual(kube.execs.at(-1)?.command, ["node", "/opt/lake/src/query.ts", "--format", "json", "SELECT 1"]);
+  assert.deepEqual(kube.execs.at(-1)?.command, ["/opt/lake/lake", "query", "--format", "json", "SELECT 1"]);
   kube.onExec = () => ({ exitCode: 2, stderr: "Parser Error: syntax error\n" });
   const refused = await alasio(["lake", "SELEC"]);
   assert.equal(failure(refused), "the lake's query exited with 2");

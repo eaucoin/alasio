@@ -680,7 +680,7 @@ export async function serveFakeKube(): Promise<FakeKube> {
     if (unserved.has(`${target.namespace}/${target.name}`)) return void socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(
-      ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "Sec-WebSocket-Protocol: v4.channel.k8s.io", "", ""].join("\r\n"),
+      ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, `Sec-WebSocket-Protocol: ${request.headers["sec-websocket-protocol"]}`, "", ""].join("\r\n"),
     );
     socket.on("error", () => socket.destroy());
     if (target.sub === "portforward") return portForward(target.namespace ?? "", target.name ?? "", Number(url.searchParams.get("ports")), socket);

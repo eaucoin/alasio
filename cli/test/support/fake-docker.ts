@@ -258,6 +258,9 @@ export async function serveFakeDocker({
 
   /** An exec's start, upgraded to a raw stream: its body first, then what the client writes to the command's stdin until it closes its side. */
   const attach = async (request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
+    // Its body comes as the request's own, or, of a runtime that reads no body of an upgrade's, as the first of the socket's.
+    const body: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => body.push(chunk));
     const chunks = [head];
     socket.on("data", (chunk: Buffer) => chunks.push(chunk));
     const length = Number(request.headers["content-length"] ?? 0);
@@ -277,7 +280,8 @@ export async function serveFakeDocker({
       });
       if (closed) return;
     }
-    const received = Buffer.concat(chunks);
+    if (!request.readableEnded) await once(request, "end");
+    const received = Buffer.concat([...body, ...chunks]);
     record(request, received.subarray(0, length));
     const { exitCode, stdout = "", stderr = "" } = onExec(exec.container, exec.command, received.subarray(length));
     exec.exitCode = exitCode;
