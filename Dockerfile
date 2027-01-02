@@ -17,7 +17,7 @@ RUN bun install --frozen-lockfile --ignore-scripts --linker hoisted --filter ala
 # The server, compiled with the Bun that bun.lock pins, which asks no more of a processor than x86-64 does.
 FROM packages AS program
 COPY tsconfig.json ./
-COPY --parents tooling/codex-protocol-types.ts packages-clients/*/src packages-core/{core,kafka-codecs}/src packages-generated/*/src src neon/control ./
+COPY --parents tooling/codex-protocol-types.ts packages-clients/*/src packages-core/*/src packages-generated/*/src src neon/control ./
 # The types of Codex's protocol, as its own release says them, which the program is checked against as it is compiled.
 RUN bun tooling/codex-protocol-types.ts
 RUN bun compile --no-script src/program.ts --target bun-linux-x64-baseline \

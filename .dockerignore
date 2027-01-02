@@ -8,8 +8,7 @@
 !webhook/package.json
 !packages-*/*/package.json
 !packages-clients/*/src/
-!packages-core/core/src/
-!packages-core/kafka-codecs/src/
+!packages-core/*/src/
 !packages-generated/*/src/
 !tooling/codex-protocol-types.ts
 !src/
