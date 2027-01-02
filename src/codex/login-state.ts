@@ -6,10 +6,10 @@
  */
 import { readFileSync } from "node:fs";
 
-import { Effect } from "effect";
+import { Effect, Schedule } from "effect";
 
 import { NeonCodexLoginRepository } from "../persistence/codex-login-repository.ts";
-import { heardPool, poolDatabase } from "../persistence/sql.ts";
+import { heardPool, poolDatabase, type StoreError } from "../persistence/sql.ts";
 import { DEFAULT_SCHEMA } from "../persistence/store.ts";
 
 /** What the line says. */
@@ -22,6 +22,12 @@ export interface CodexLoginState {
 /** How long it waits for the store, as a compute asleep is woken for it. */
 const CONNECT_TIMEOUT_MS = 60_000;
 
+/**
+ * Whether the store refused the connection, as it does one of a pod that has just started: its
+ * node lets a pod reach the store only once it knows of it, seconds after it runs.
+ */
+const isRefused = ({ cause }: StoreError): boolean => cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED";
+
 const urlFile = process.env["ALASIO_DATABASE_URL_FILE"];
 // A connection lost, idle or held, fails the read, and so the line, not the process unheard.
 const pool = heardPool({
@@ -30,7 +36,11 @@ const pool = heardPool({
   connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 });
 try {
-  const record = await Effect.runPromise(new NeonCodexLoginRepository(poolDatabase(pool), DEFAULT_SCHEMA).getCodexLoginRecord());
+  const record = await Effect.runPromise(
+    new NeonCodexLoginRepository(poolDatabase(pool), DEFAULT_SCHEMA).getCodexLoginRecord().pipe(
+      Effect.retry({ while: isRefused, schedule: Schedule.max([Schedule.spaced("250 millis"), Schedule.during(CONNECT_TIMEOUT_MS)]) }),
+    ),
+  );
   const state: CodexLoginState = { kept: record !== null, refusedAt: record && record.refusedAt !== null ? new Date(record.refusedAt).toISOString() : null };
   process.stdout.write(`${JSON.stringify(state)}\n`);
 } finally {

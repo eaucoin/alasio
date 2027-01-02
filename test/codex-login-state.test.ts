@@ -1,7 +1,11 @@
 /** What alasio's pod tells `alasio status` of its Codex login (src/codex/login-state.ts), as its store keeps it. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
@@ -56,4 +60,30 @@ test("a store whose Codex login was kept before refusals had a table, as one upg
   assert.deepEqual([kept?.auth, kept?.refusedAt], ['{"tokens":{}}', null]);
   await run(store.withCodexLoginLock((login) => Effect.flatMap(login.get, (record) => (record ? login.refuse(record.savedAt) : Effect.void))));
   assert.ok((await run(store.getCodexLoginRecord))?.refusedAt);
+});
+
+test("a store that refuses a pod that has just started, as its node lets it reach the store only seconds later, is asked until it takes it", async () => {
+  const database = await pooledDatabase();
+  await Effect.runPromise(Effect.provide(Store, Store.layer({ pool: database.pool })));
+  const store = new URL(database.url);
+  // A port that nothing listens on yet.
+  const held = createServer().listen(0, "127.0.0.1");
+  await once(held, "listening");
+  const { port } = held.address() as AddressInfo;
+  held.close();
+  await once(held, "close");
+  const url = new URL(database.url);
+  url.host = `127.0.0.1:${port}`;
+  const saying = promisify(execFile)("node", ["src/codex/login-state.ts"], { env: { ...process.env, ALASIO_DATABASE_URL: url.href, ALASIO_DATABASE_URL_FILE: "" }, encoding: "utf8" });
+  await sleep(1_500);
+  const reached = createServer((from) => {
+    const to = connect(Number(store.port || 5432), store.hostname);
+    from.pipe(to).pipe(from);
+    for (const end of [from, to]) end.on("error", () => {});
+  }).listen(port, "127.0.0.1");
+  try {
+    assert.deepEqual(JSON.parse((await saying).stdout), { kept: false, refusedAt: null });
+  } finally {
+    reached.close();
+  }
 });
