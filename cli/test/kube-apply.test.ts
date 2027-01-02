@@ -1237,12 +1237,11 @@ test("a Deployment cheap to make again is rolled with or without its surge pod a
     kube.put("nodes", machineOf(1024 * MIB));
     if (hogFirst) kube.put("pods", hog);
     for (const deployment of runningBefore([early, late])) kube.put("deployments", labelled(deployment) as never);
-    const watching = setInterval(() => {
-      if (!kube.changes.some(({ method, path }) => method === "PATCH" && path.endsWith("/daemonsets/agent"))) return;
-      clearInterval(watching);
+    kube.onChange = ({ method, path }) => {
+      if (method !== "PATCH" || !path.endsWith("/daemonsets/agent")) return;
+      kube.onChange = undefined;
       then(kube);
-    }, 5);
-    t.after(() => clearInterval(watching));
+    };
     await run(applyInstallation([agent, early, late], WAIT));
     const strategy = (name: string) => (kube.get(`/apis/apps/v1/namespaces/alasio/deployments/${name}`) as V1Deployment | undefined)?.spec?.strategy;
     return { early: strategy("early"), late: strategy("late"), progress };
@@ -1756,7 +1755,8 @@ test("a call given up on as its kubeconfig's credential plugin still runs ends n
   kube.put("namespaces", { apiVersion: "v1", kind: "Namespace", metadata: { name: "alasio" } });
   const get = Effect.flatMap(KubeApi, (api) => api.get({ ...kind("Namespace"), name: "alasio" }));
   const asked = Date.now();
-  assert.equal((await run(Effect.flip(Effect.timeout(get, "200 millis"))))._tag, "TimeoutError");
+  // The plugin runs as the cluster is first reached, within the call given up on.
+  assert.equal((await Effect.runPromise(Effect.flip(Effect.timeout(Effect.provide(get, KubeApi.layer({ path: kubeconfig })), "200 millis"))))._tag, "TimeoutError");
   assert.ok(Date.now() - asked < 1_000, `gave up ${Date.now() - asked} ms on`);
   // Its credentials come as the test waits: the call given up on fails nothing as they do.
   await sleep(2_000);

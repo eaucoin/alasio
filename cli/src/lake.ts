@@ -12,6 +12,9 @@ import type { Environment } from "./manifests/common.ts";
 import type { InstallConfig } from "./manifests/config.ts";
 import { LAKE_RECONCILE, lakeReconcile } from "./manifests/lake.ts";
 
+/** When `pod` was made, in milliseconds since the epoch. */
+const madeAt = (pod: V1Pod): number => Date.parse(String(pod.metadata?.creationTimestamp ?? "")) || 0;
+
 /** What the reconciliation logs of a table it lost (neon/lake/src/maintain.ts). */
 const LostTable = Schema.Struct({
   message: Schema.String,
@@ -125,7 +128,7 @@ export const reconcileLake = Effect.fnUntraced(function*(config: InstallConfig, 
   /** What the Job's last pod said, a line each; none where it left no pod. */
   const said = Effect.gen(function*() {
     const made = yield* kube.list<V1Pod>(kind("Pod"), { namespace: environment.namespace, labelSelector: pods });
-    const pod = made.toSorted((a, b) => (a.metadata?.creationTimestamp?.valueOf() ?? 0) - (b.metadata?.creationTimestamp?.valueOf() ?? 0)).at(-1)?.metadata?.name;
+    const pod = made.toSorted((a, b) => madeAt(a) - madeAt(b)).at(-1)?.metadata?.name;
     if (!pod) return null;
     return (yield* kube.logs(environment.namespace, pod, { container: "maintenance" }).pipe(Stream.decodeText(), Stream.mkString)).split("\n");
   });

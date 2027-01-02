@@ -125,6 +125,8 @@ export interface FakeKube {
   /** Its objects, by path. */
   readonly objects: Map<string, KubeObject>;
   readonly changes: KubeChange[];
+  /** Told of each change as it is asked for, before it is answered, where a test says. */
+  onChange?: ((change: KubeChange) => void) | undefined;
   /** Names of workloads whose pods never run, of volumes whose data cannot be deleted, and of Jobs that run on until the test says they completed. */
   readonly stuck: Set<string>;
   /** What a workload's pod's init container says as it ends, its termination message, by `<workload>/<container>`; one it says nothing of has not ended. */
@@ -562,7 +564,11 @@ export async function serveFakeKube(): Promise<FakeKube> {
       // A dry run changes nothing, and is answered as the change would be.
       const dryRun = url.searchParams.get("dryRun") === "All";
       const patch = JSON.parse(body.toString("utf8")) as KubeObject;
-      if (!dryRun) changes.push({ method, path, contentType, query: url.searchParams, body: patch });
+      if (!dryRun) {
+        const change = { method, path, contentType, query: url.searchParams, body: patch };
+        changes.push(change);
+        fake.onChange?.(change);
+      }
       if (contentType === "application/merge-patch+json" && !existing) return refuse(response, 404, `${target.plural} "${target.name}" not found`);
       // A RuntimeClass's handler cannot change, as the API server's validation has it.
       if (existing?.kind === "RuntimeClass" && patch["handler"] !== undefined && patch["handler"] !== existing["handler"]) {

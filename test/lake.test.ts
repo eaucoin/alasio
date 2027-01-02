@@ -1417,13 +1417,13 @@ describe("telemetry", () => {
 
     /**
      * What a batch may hold: of JavaScript's heap, a part's rows and a chunk's of a table, some
-     * tens of MiB; in all, that, what its DuckDB holds of the batch, its memory limit, past
-     * which it spills, and what the heap and the process hold beside. Decoded whole, the
-     * largest record of points took 166 MiB of heap, and a batch staged a value at a time over
-     * a GB in all.
+     * tens of MiB, and what of them is garbage the engine has not collected yet, which it does
+     * only as its heap has grown by as much again; in all, what its DuckDB holds of the batch,
+     * its memory limit, past which it spills, and what the heap and the process hold beside. A
+     * batch staged a value at a time took over a GB in all.
      */
-    const HEAP_BOUND = 96 * MiB;
-    const BOUND = Number.parseInt(DUCKDB_MEMORY, 10) * 1_000_000 + HEAP_BOUND + 96 * MiB;
+    const HEAP_BOUND = 192 * MiB;
+    const BOUND = Number.parseInt(DUCKDB_MEMORY, 10) * 1_000_000 + 192 * MiB;
     const bounded = (what: string, { grew, heap }: { grew: number; heap: number }) => {
       assert.ok(heap < HEAP_BOUND, `${what} took ${Math.round(heap / MiB)} MiB more of the heap`);
       assert.ok(grew < BOUND, `${what} took ${Math.round(grew / MiB)} MiB more`);
