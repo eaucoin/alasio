@@ -9,6 +9,7 @@
 !packages-*/*/package.json
 !packages-clients/*/src/
 !packages-core/core/src/
+!packages-core/kafka-codecs/src/
 !packages-generated/*/src/
 !tooling/codex-protocol-types.ts
 !src/

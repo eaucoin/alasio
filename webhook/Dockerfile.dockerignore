@@ -8,3 +8,4 @@
 !webhook/package.json
 !packages-*/*/package.json
 !webhook/src/
+!packages-core/kafka-codecs/src/
