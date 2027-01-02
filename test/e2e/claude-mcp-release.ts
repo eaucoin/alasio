@@ -36,7 +36,7 @@ import { join } from "node:path";
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { buildClaudeQueryOptions } from "../../src/harness/claude/runtime.ts";
-import { IMAGE_CLAUDE } from "./image-claude.ts";
+import { IMAGE_CLAUDE } from "./image-harnesses.ts";
 
 /** What a step's tool call came to: whether the tool answered, or failed, and what it said. */
 export interface CallSeen {

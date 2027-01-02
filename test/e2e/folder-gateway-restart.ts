@@ -44,7 +44,7 @@ import { buildClaudeQueryOptions } from "../../src/harness/claude/runtime.ts";
 import { folderKey } from "../../src/gateway/names.ts";
 import { makeBaymaProxy } from "../../src/mcp/bayma-proxy.ts";
 import { makeGatewayWorkspaces } from "../../src/sandbox/gateway-client.ts";
-import { IMAGE_CLAUDE } from "./image-claude.ts";
+import { IMAGE_CLAUDE, IMAGE_CODEX } from "./image-harnesses.ts";
 
 /** What a tool call came to: whether the tool answered, or failed, what it said, and in how long. */
 export interface CallSeen {
@@ -73,8 +73,8 @@ export interface FolderRestartSeen {
 const [harness, mark] = process.argv.slice(2);
 if ((harness !== "claude" && harness !== "codex") || !mark) throw new Error("usage: folder-gateway-restart.ts <claude|codex> <mark>");
 const threadKey = "e2e:restart";
-// Codex's own app-server, the one alasio pins, not the stand-in the end-to-end installation gives alasio's pod.
-delete process.env["ALASIO_CODEX_BIN"];
+// The image's own app-server, not the stand-in that the end-to-end installation gives alasio's pod.
+process.env["ALASIO_CODEX_BIN"] = IMAGE_CODEX;
 const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 
 /** Asks the test for `step`, and waits until it says it is `said`: done, unless asked for another. */
