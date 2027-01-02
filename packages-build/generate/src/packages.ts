@@ -3,8 +3,9 @@ import { Effect } from "effect";
 
 import { problems } from "./generated.ts";
 import { kubernetesPackage } from "./kubernetes.ts";
+import { telegramPackage } from "./telegram.ts";
 
-export const GENERATED = [kubernetesPackage];
+export const GENERATED = [kubernetesPackage, telegramPackage];
 
 /** What of the repository at `root` is not what it would be written as. */
 export const generatedProblems = Effect.fn("generatedProblems")(function* (

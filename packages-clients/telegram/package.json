@@ -1,0 +1,14 @@
+{
+  "name": "@alasio/telegram",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@alasio/core": "workspace:*",
+    "@alasio/telegram-generated": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alasio/testing": "workspace:*"
+  }
+}

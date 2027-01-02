@@ -1,0 +1,1160 @@
+{
+  "version": "Bot API 10.5",
+  "types": {
+    "Update": [
+      {
+        "name": "update_id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "message",
+        "types": [
+          "Message"
+        ],
+        "required": false
+      },
+      {
+        "name": "callback_query",
+        "types": [
+          "CallbackQuery"
+        ],
+        "required": false
+      }
+    ],
+    "CallbackQuery": [
+      {
+        "name": "id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "from",
+        "types": [
+          "User"
+        ],
+        "required": true
+      },
+      {
+        "name": "message",
+        "types": [
+          "Message",
+          "InaccessibleMessage"
+        ],
+        "required": false
+      },
+      {
+        "name": "data",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "InaccessibleMessage": [
+      {
+        "name": "chat",
+        "types": [
+          "Chat"
+        ],
+        "required": true
+      },
+      {
+        "name": "message_id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "date",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      }
+    ],
+    "Message": [
+      {
+        "name": "message_id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "from",
+        "types": [
+          "User"
+        ],
+        "required": false
+      },
+      {
+        "name": "date",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "chat",
+        "types": [
+          "Chat"
+        ],
+        "required": true
+      },
+      {
+        "name": "media_group_id",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "text",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "caption",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "animation",
+        "types": [
+          "Animation"
+        ],
+        "required": false
+      },
+      {
+        "name": "audio",
+        "types": [
+          "Audio"
+        ],
+        "required": false
+      },
+      {
+        "name": "document",
+        "types": [
+          "Document"
+        ],
+        "required": false
+      },
+      {
+        "name": "photo",
+        "types": [
+          "Array of PhotoSize"
+        ],
+        "required": false
+      },
+      {
+        "name": "video",
+        "types": [
+          "Video"
+        ],
+        "required": false
+      },
+      {
+        "name": "voice",
+        "types": [
+          "Voice"
+        ],
+        "required": false
+      }
+    ],
+    "Chat": [
+      {
+        "name": "id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "type",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "title",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "username",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "first_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "last_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "User": [
+      {
+        "name": "id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "is_bot",
+        "types": [
+          "Boolean"
+        ],
+        "required": true
+      },
+      {
+        "name": "first_name",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "last_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "username",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "language_code",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "BotFullInfo": [
+      {
+        "name": "id",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "is_bot",
+        "types": [
+          "Boolean"
+        ],
+        "required": true
+      },
+      {
+        "name": "first_name",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "username",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "Animation": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "mime_type",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "Audio": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "mime_type",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "Document": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "mime_type",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "PhotoSize": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "width",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "height",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "Video": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_name",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "mime_type",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "Voice": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "mime_type",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "File": [
+      {
+        "name": "file_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_unique_id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "file_size",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      },
+      {
+        "name": "file_path",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "WebhookInfo": [
+      {
+        "name": "url",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "pending_update_count",
+        "types": [
+          "Integer"
+        ],
+        "required": true
+      },
+      {
+        "name": "last_error_date",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      },
+      {
+        "name": "last_error_message",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "ResponseParameters": [
+      {
+        "name": "retry_after",
+        "types": [
+          "Integer"
+        ],
+        "required": false
+      }
+    ],
+    "LinkPreviewOptions": [
+      {
+        "name": "is_disabled",
+        "types": [
+          "Boolean"
+        ],
+        "required": false
+      }
+    ],
+    "InlineKeyboardMarkup": [
+      {
+        "name": "inline_keyboard",
+        "types": [
+          "Array of Array of InlineKeyboardButton"
+        ],
+        "required": true
+      }
+    ],
+    "InlineKeyboardButton": [
+      {
+        "name": "text",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "callback_data",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "url",
+        "types": [
+          "String"
+        ],
+        "required": false
+      }
+    ],
+    "InputRichMessage": [
+      {
+        "name": "markdown",
+        "types": [
+          "String"
+        ],
+        "required": false
+      },
+      {
+        "name": "media",
+        "types": [
+          "Array of InputRichMessageMedia"
+        ],
+        "required": false
+      }
+    ],
+    "InputRichMessageMedia": [
+      {
+        "name": "id",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "media",
+        "types": [
+          "InputMediaAnimation",
+          "InputMediaPhoto",
+          "InputMediaVideo"
+        ],
+        "required": true
+      }
+    ],
+    "InputMediaAnimation": [
+      {
+        "name": "type",
+        "types": [
+          "String"
+        ],
+        "required": true,
+        "literal": "animation"
+      },
+      {
+        "name": "media",
+        "types": [
+          "String"
+        ],
+        "required": true
+      }
+    ],
+    "InputMediaPhoto": [
+      {
+        "name": "type",
+        "types": [
+          "String"
+        ],
+        "required": true,
+        "literal": "photo"
+      },
+      {
+        "name": "media",
+        "types": [
+          "String"
+        ],
+        "required": true
+      }
+    ],
+    "InputMediaVideo": [
+      {
+        "name": "type",
+        "types": [
+          "String"
+        ],
+        "required": true,
+        "literal": "video"
+      },
+      {
+        "name": "media",
+        "types": [
+          "String"
+        ],
+        "required": true
+      }
+    ],
+    "BotCommand": [
+      {
+        "name": "command",
+        "types": [
+          "String"
+        ],
+        "required": true
+      },
+      {
+        "name": "description",
+        "types": [
+          "String"
+        ],
+        "required": true
+      }
+    ],
+    "MenuButtonCommands": [
+      {
+        "name": "type",
+        "types": [
+          "String"
+        ],
+        "required": true,
+        "literal": "commands"
+      }
+    ]
+  },
+  "methods": {
+    "answerCallbackQuery": {
+      "parameters": [
+        {
+          "name": "callback_query_id",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "text",
+          "types": [
+            "String"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    },
+    "deleteMessage": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "message_id",
+          "types": [
+            "Integer"
+          ],
+          "required": true
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    },
+    "deleteWebhook": {
+      "parameters": [
+        {
+          "name": "drop_pending_updates",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    },
+    "editMessageText": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "message_id",
+          "types": [
+            "Integer"
+          ],
+          "required": false
+        },
+        {
+          "name": "text",
+          "types": [
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "parse_mode",
+          "types": [
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "link_preview_options",
+          "types": [
+            "LinkPreviewOptions"
+          ],
+          "required": false
+        },
+        {
+          "name": "reply_markup",
+          "types": [
+            "InlineKeyboardMarkup"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message",
+        "Boolean"
+      ]
+    },
+    "getFile": {
+      "parameters": [
+        {
+          "name": "file_id",
+          "types": [
+            "String"
+          ],
+          "required": true
+        }
+      ],
+      "returns": [
+        "File"
+      ]
+    },
+    "getMe": {
+      "parameters": [],
+      "returns": [
+        "BotFullInfo"
+      ]
+    },
+    "getWebhookInfo": {
+      "parameters": [],
+      "returns": [
+        "WebhookInfo"
+      ]
+    },
+    "sendAnimation": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "animation",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "disable_notification",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "sendDocument": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "document",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "caption",
+          "types": [
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "disable_notification",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "sendMediaGroup": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "media",
+          "types": [
+            "Array of InputMediaPhoto",
+            "Array of InputMediaVideo"
+          ],
+          "required": true
+        },
+        {
+          "name": "disable_notification",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Array of Message"
+      ]
+    },
+    "sendMessage": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "text",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "parse_mode",
+          "types": [
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "link_preview_options",
+          "types": [
+            "LinkPreviewOptions"
+          ],
+          "required": false
+        },
+        {
+          "name": "reply_markup",
+          "types": [
+            "InlineKeyboardMarkup"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "sendPhoto": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "photo",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "disable_notification",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "sendRichMessage": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "rich_message",
+          "types": [
+            "InputRichMessage"
+          ],
+          "required": true
+        },
+        {
+          "name": "reply_markup",
+          "types": [
+            "InlineKeyboardMarkup"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "sendVideo": {
+      "parameters": [
+        {
+          "name": "chat_id",
+          "types": [
+            "Integer",
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "video",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "disable_notification",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Message"
+      ]
+    },
+    "setChatMenuButton": {
+      "parameters": [
+        {
+          "name": "menu_button",
+          "types": [
+            "MenuButtonCommands"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    },
+    "setMyCommands": {
+      "parameters": [
+        {
+          "name": "commands",
+          "types": [
+            "Array of BotCommand"
+          ],
+          "required": true
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    },
+    "setWebhook": {
+      "parameters": [
+        {
+          "name": "url",
+          "types": [
+            "String"
+          ],
+          "required": true
+        },
+        {
+          "name": "ip_address",
+          "types": [
+            "String"
+          ],
+          "required": false
+        },
+        {
+          "name": "max_connections",
+          "types": [
+            "Integer"
+          ],
+          "required": false
+        },
+        {
+          "name": "allowed_updates",
+          "types": [
+            "Array of String"
+          ],
+          "required": false
+        },
+        {
+          "name": "drop_pending_updates",
+          "types": [
+            "Boolean"
+          ],
+          "required": false
+        },
+        {
+          "name": "secret_token",
+          "types": [
+            "String"
+          ],
+          "required": false
+        }
+      ],
+      "returns": [
+        "Boolean"
+      ]
+    }
+  }
+}

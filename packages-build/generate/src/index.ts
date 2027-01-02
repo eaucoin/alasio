@@ -5,3 +5,4 @@
 export * from "./generated.ts";
 export * from "./kubernetes.ts";
 export * from "./packages.ts";
+export * from "./telegram.ts";

@@ -115,6 +115,17 @@
         "@effect/platform-bun": "catalog:",
       },
     },
+    "packages-clients/telegram": {
+      "name": "@alasio/telegram",
+      "dependencies": {
+        "@alasio/core": "workspace:*",
+        "@alasio/telegram-generated": "workspace:*",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alasio/testing": "workspace:*",
+      },
+    },
     "packages-core/core": {
       "name": "@alasio/core",
       "dependencies": {
@@ -134,6 +145,12 @@
     },
     "packages-generated/kubernetes": {
       "name": "@alasio/kubernetes-generated",
+      "dependencies": {
+        "effect": "catalog:",
+      },
+    },
+    "packages-generated/telegram": {
+      "name": "@alasio/telegram-generated",
       "dependencies": {
         "effect": "catalog:",
       },
@@ -204,6 +221,10 @@
     "@alasio/lint-rules": ["@alasio/lint-rules@workspace:packages-build/lint-rules"],
 
     "@alasio/static": ["@alasio/static@workspace:packages-build/static"],
+
+    "@alasio/telegram": ["@alasio/telegram@workspace:packages-clients/telegram"],
+
+    "@alasio/telegram-generated": ["@alasio/telegram-generated@workspace:packages-generated/telegram"],
 
     "@alasio/testing": ["@alasio/testing@workspace:packages-core/testing"],
 
