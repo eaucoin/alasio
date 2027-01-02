@@ -45,7 +45,7 @@
     },
     "cli": {
       "name": "alasio",
-      "version": "10.0.51",
+      "version": "10.0.52",
       "bin": {
         "alasio": "dist/cli/src/main.js",
       },
