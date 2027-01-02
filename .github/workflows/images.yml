@@ -81,7 +81,7 @@ jobs:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
         run: |
           images=("alasio:." "alasio-agent:sandbox/agent" "alasio-lake:." "alasio-grafana:neon/grafana" "alasio-log:neon/log" "alasio-collector:neon/collector" "alasio-webhook:." "alasio-node:cluster/node")
-          if [ -n "$PREVIOUS" ]; then images+=("alasio-harness-stand-ins-previous:test"); fi
+          if [ -n "$PREVIOUS" ]; then images+=("alasio-harness-stand-ins-previous:."); fi
           declare -A pids
           for image in "${images[@]}"; do
             name=${image%%:*}
@@ -92,7 +92,7 @@ jobs:
                   # Again where the registry refuses a layer it was just given ("unknown blob"), as it does now and then: each push keeps the layers of those before.
                   for attempt in 1 2 3 4 5 6 7 8; do docker push "$PUSH_TO/$name:e2e" && break; [ "$attempt" -lt 8 ] && sleep 15; done
               elif [ "$name" = alasio-harness-stand-ins-previous ]; then
-                tooling/push-estargz.sh "$PUSH_TO/$name:e2e" test --file test/e2e/harness-stand-ins.Dockerfile \
+                tooling/push-estargz.sh "$PUSH_TO/$name:e2e" . --file test/e2e/harness-stand-ins.Dockerfile \
                   --build-arg "ALASIO=ghcr.io/eaucoin/alasio:$PREVIOUS" --label "org.opencontainers.image.source=$SOURCE"
               else
                 # alasio's own, with the commit it is built from, which its telemetry says.
@@ -115,7 +115,7 @@ jobs:
                 fi
                 "$push" "$PUSH_TO/$name:e2e" "${image#*:}" "${file[@]}" "${revision[@]}" "${cache[@]}" --label "org.opencontainers.image.source=$SOURCE" &&
                   if [ "$name" = alasio ]; then
-                    tooling/push-whole.sh "$PUSH_TO/alasio-harness-stand-ins:e2e" test --file test/e2e/harness-stand-ins.Dockerfile \
+                    tooling/push-whole.sh "$PUSH_TO/alasio-harness-stand-ins:e2e" . --file test/e2e/harness-stand-ins.Dockerfile \
                       --build-arg "ALASIO=$PUSH_TO/alasio:e2e" --label "org.opencontainers.image.source=$SOURCE"
                   fi
               fi

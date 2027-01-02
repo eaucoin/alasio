@@ -261,14 +261,14 @@ export const BIG_REPL_MEBIBYTES = 1024;
  * the run as alasio-harness-stand-ins, alasio's with the stand-ins for its harnesses in
  * it (./harness-stand-ins.Dockerfile), built on it.
  */
-const IMAGES = { "alasio": ".", "alasio-agent": "sandbox/agent", "alasio-lake": ".", "alasio-grafana": "neon/grafana", "alasio-log": "neon/log", "alasio-collector": "neon/collector", "alasio-webhook": ".", "alasio-node": "cluster/node", "alasio-harness-stand-ins": "test" } as const;
+const IMAGES = { "alasio": ".", "alasio-agent": "sandbox/agent", "alasio-lake": ".", "alasio-grafana": "neon/grafana", "alasio-log": "neon/log", "alasio-collector": "neon/collector", "alasio-webhook": ".", "alasio-node": "cluster/node", "alasio-harness-stand-ins": "." } as const;
 
 /** Those built from the repository's root, whose bun.lock pins their packages, by a Dockerfile of their own. */
 const DOCKERFILES: Partial<Record<keyof typeof IMAGES, string>> = { "alasio-lake": "neon/lake/Dockerfile", "alasio-webhook": "webhook/Dockerfile" };
 
 /** Where alasio runs the stand-ins for Codex and Claude Code from, in alasio-harness-stand-ins. */
-const CODEX_STAND_IN = "/opt/alasio/test/e2e/codex-stand-in.ts";
-const CLAUDE_STAND_IN = "/opt/alasio/test/e2e/claude-stand-in.ts";
+const CODEX_STAND_IN = "/opt/alasio/stand-ins/codex-stand-in";
+const CLAUDE_STAND_IN = "/opt/alasio/stand-ins/claude-stand-in";
 
 /** The registry the images were pushed to already, when the run builds none. */
 const PUSHED = process.env["ALASIO_E2E_REGISTRY"] || undefined;
