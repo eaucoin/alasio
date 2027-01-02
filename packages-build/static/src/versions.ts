@@ -37,7 +37,6 @@ export const PINNED: Readonly<Record<string, ReadonlyArray<Naming>>> = {
       pattern: /node-version: (\S+)/gu,
     })),
     { file: "Dockerfile", pattern: /NODE_VERSION=(\S+)/gu },
-    { file: "neon/lake/Dockerfile", pattern: /FROM node:([\d.]+)/gu },
   ],
 };
 

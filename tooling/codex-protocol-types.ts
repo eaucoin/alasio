@@ -1,8 +1,8 @@
 /**
  * Generates the Codex app-server protocol's types from the Codex alasio pins
- * (node_modules/.bin/codex), so they always describe the app-server alasio runs:
+ * (@openai/codex), so they always describe the app-server alasio runs:
  *
- *   node tooling/codex-protocol-types.ts
+ *   bun tooling/codex-protocol-types.ts
  *
  * alasio's client turns on the app-server's experimental API, so its methods and fields
  * are included. Codex writes its protocol as TypeScript whose imports name no extension; they are
@@ -27,7 +27,7 @@ function files(directory: string): string[] {
 
 const generated = mkdtempSync(join(tmpdir(), "codex-protocol-"));
 try {
-  execFileSync(join(root, "node_modules", ".bin", "codex"), ["app-server", "generate-ts", "--experimental", "--out", generated], { stdio: "inherit" });
+  execFileSync(process.execPath, [join(root, "node_modules", "@openai", "codex", "bin", "codex.js"), "app-server", "generate-ts", "--experimental", "--out", generated], { stdio: "inherit" });
   rmSync(target, { recursive: true, force: true });
   for (const file of files(generated).filter((name) => name.endsWith(".ts"))) {
     // A specifier names a module or a directory of them, whose index.ts it means. One

@@ -7757,7 +7757,7 @@
             "name": "maintenance",
             "image": "ghcr.io/eaucoin/alasio-lake:<version>",
             "imagePullPolicy": "IfNotPresent",
-            "command": ["node","src/maintain.ts","maintain"],
+            "command": ["/opt/lake/lake","maintain","maintain"],
             "env": [
              {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
              {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -7837,7 +7837,7 @@
             "name": "maintenance",
             "image": "ghcr.io/eaucoin/alasio-lake:<version>",
             "imagePullPolicy": "IfNotPresent",
-            "command": ["node","src/maintain.ts","merge"],
+            "command": ["/opt/lake/lake","maintain","merge"],
             "env": [
              {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
              {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -7961,7 +7961,7 @@
           "name": "query",
           "image": "ghcr.io/eaucoin/alasio-lake:<version>",
           "imagePullPolicy": "IfNotPresent",
-          "command": ["node","src/endpoint.ts"],
+          "command": ["/opt/lake/lake","endpoint"],
           "env": [
            {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
            {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -7983,7 +7983,7 @@
           "startupProbe": {"httpGet":{"path":"/readyz","port":"query"},"periodSeconds":1,"failureThreshold":600},
           "readinessProbe": {"httpGet":{"path":"/readyz","port":"query"},"periodSeconds":10},
           "livenessProbe": {"httpGet":{"path":"/healthz","port":"query"},"periodSeconds":30,"failureThreshold":3},
-          "lifecycle": {"preStop":{"exec":{"command":["node","src/drain.ts"]}}},
+          "lifecycle": {"preStop":{"exec":{"command":["/opt/lake/lake","drain"]}}},
           "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true},
           "resources": {"requests":{"cpu":"50m","memory":"128Mi"},"limits":{"memory":"1Gi"}},
           "volumeMounts": [{"name":"tmp","mountPath":"/tmp"}]
@@ -8077,7 +8077,7 @@
           "name": "intake",
           "image": "ghcr.io/eaucoin/alasio-lake:<version>",
           "imagePullPolicy": "IfNotPresent",
-          "command": ["node","src/intake-service.ts"],
+          "command": ["/opt/lake/lake","intake"],
           "env": [
            {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
            {"name":"LAKE_DATABASE_PORT","value":"5432"},

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { test } from "node:test";
+import { rootCertificates } from "node:tls";
 
 import { end, ready, startApiServer, unpack } from "./support/kube-apiserver.ts";
 
@@ -36,7 +37,7 @@ test("a probe of the API server's readiness gives up on a port whose holder take
   const silent = createServer((socket) => void taken.push(socket)).listen(0, "127.0.0.1");
   await once(silent, "listening");
   try {
-    assert.equal(await within(10_000, "the probe waited on past 10 s", ready((silent.address() as AddressInfo).port, Buffer.alloc(0), "token")), false);
+    assert.equal(await within(10_000, "the probe waited on past 10 s", ready((silent.address() as AddressInfo).port, Buffer.from(rootCertificates[0] ?? ""), "token")), false);
   } finally {
     for (const socket of taken) socket.destroy();
     silent.close();

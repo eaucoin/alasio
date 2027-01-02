@@ -66,21 +66,9 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
-import {
-  type Acl,
-  AclOperations,
-  AclPermissionTypes,
-  Admin,
-  alterUserScramCredentialsV0,
-  ConfigResourceTypes,
-  Connection,
-  IncrementalAlterConfigOperationTypes,
-  ResourcePatternTypes,
-  ResourceTypes,
-  ScramMechanisms,
-} from "@platformatic/kafka";
+import { type Acl, AclOperations, AclPermissionTypes, Admin, alterUserScramCredentialsV0, ConfigResourceTypes, Connection, IncrementalAlterConfigOperationTypes, ResourcePatternTypes, ResourceTypes, ScramMechanisms } from "@platformatic/kafka";
 
-import type { EnvironmentLogAccess, LogAccess, LogAcl, LogTopic } from "../../cli/src/manifests/log.ts";
+import type { EnvironmentLogAccess, LogAccess, LogAcl, LogTopic } from "./given.ts";
 
 /** How soon an apply that failed is tried again, as while the node starts. */
 const RETRY_MS = 5_000;

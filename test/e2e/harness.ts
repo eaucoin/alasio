@@ -1,6 +1,6 @@
 /**
  * alasio's end-to-end run, set up as an operator sets alasio up: its npm package packed
- * and installed (tooling/cli-package.ts), its images built here, a cluster on this
+ * and installed (packages-build/programs), its images built here, a cluster on this
  * machine made by `alasio init` from the node image built here, alasio's own images
  * pushed to a registry of the run's own beside the cluster, which the cluster's
  * `registries` have its nodes pull from, the stand-ins it talks to instead of Telegram
@@ -38,7 +38,7 @@
  * this checkout by the cut-over the box runs (cutOver).
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -48,12 +48,8 @@ import { promisify } from "node:util";
 
 import {
   type CoreV1Event,
-  CoreV1Api,
   KubeConfig,
   type KubernetesObject,
-  PatchStrategy,
-  PortForward,
-  setHeaderOptions,
   type V1ConfigMap,
   type V1CronJob,
   type V1Deployment,
@@ -86,13 +82,25 @@ import { FOLDER_POOL } from "../../src/gateway/names.ts";
 import { makeKubeClient } from "../../src/kube/client.ts";
 import { BAYMA_CONTAINER } from "../../src/kube/sandbox-shape.ts";
 import { sessionKey } from "../../src/sandbox/names.ts";
-import { installCli, packCli } from "../../tooling/cli-package.ts";
+import { coreApi } from "../support/core-api.ts";
 import { NODE_BUILD_ARGS } from "../../tooling/node-image.ts";
 import { OTLP, STAND_INS, standInObjects, TELEGRAM, TELEGRAM_TLS_PORT, urlOf } from "./stand-ins.ts";
 import { createTelegramStub } from "./telegram-stub.ts";
 import { CA } from "./telegram-tls.ts";
 
 const run = promisify(execFile);
+
+/** alasio's npm package, compiled and packed into `directory`: its tarball. */
+async function packCli(directory: string): Promise<string> {
+  const { stdout } = await run("bun", [fileURLToPath(new URL("../../packages-build/programs/src/main.ts", import.meta.url)), "pack", VERSION, directory]);
+  return stdout.trim();
+}
+
+/** The `alasio` of the package `spec` names, a tarball or a release npm has, installed into `prefix`. */
+async function installCli(spec: string, prefix: string): Promise<string> {
+  await run("npm", ["install", "--global", "--prefix", prefix, "--no-audit", "--no-fund", spec]);
+  return join(prefix, "bin", "alasio");
+}
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Where the run makes its cluster: k3s on this machine itself, or in Docker. */
@@ -491,6 +499,18 @@ interface ExecOptions {
   readonly stdin?: string;
 }
 
+/** The pod a connection to `port` of the Service reaches, one of its ready ones, and the port it is reached on. */
+async function readyPort(namespace: string, service: string, port: number): Promise<{ readonly pod: string; readonly port: number }> {
+  const spec = (await kube.get<V1Service>(ref("Service", service, namespace)))?.spec;
+  if (!spec?.selector) throw new Error(`the Service ${namespace}/${service} selects no pod`);
+  const pods = await kube.list<V1Pod>("Pod", { namespace, labelSelector: selectorOf(spec.selector) });
+  const ready = pods.find(({ metadata, status }) => !metadata?.deletionTimestamp && status?.conditions?.some(({ type, status: is }) => type === "Ready" && is === "True"));
+  if (!ready?.metadata?.name) throw new Error(`no pod of the Service ${namespace}/${service} is ready`);
+  const target = spec.ports?.find((each) => each.port === port)?.targetPort ?? port;
+  const named = ready.spec?.containers.flatMap(({ ports = [] }) => ports).find(({ name }) => name === target)?.containerPort;
+  return { pod: ready.metadata.name, port: named ?? Number(target) };
+}
+
 /** The cluster, as the tests reach it. */
 export const kube = {
   get: <T extends KubernetesObject>(target: ObjectRef): Promise<T | null> => Effect.runPromise(kubeApi().get<T>(target)),
@@ -501,14 +521,12 @@ export const kube = {
 
   /** Kills the pod at once, as a crash would, without the grace it is given otherwise. */
   kill: async (namespace: string, pod: string): Promise<void> => {
-    if (!kubeConfig) throw new Error("the end-to-end run has no cluster yet");
-    await kubeConfig.makeApiClient(CoreV1Api).deleteNamespacedPod({ namespace, name: pod, gracePeriodSeconds: 0 });
+    await coreApi(current().kubeconfig).deleteNamespacedPod({ namespace, name: pod, gracePeriodSeconds: 0 });
   },
 
   /** Patches the status of the pod `pod` with `status`, merged as kubelet's patches are, its conditions by their type, as kubelet writes it. */
   patchPodStatus: async (namespace: string, pod: string, status: object): Promise<void> => {
-    if (!kubeConfig) throw new Error("the end-to-end run has no cluster yet");
-    await kubeConfig.makeApiClient(CoreV1Api).patchNamespacedPodStatus({ namespace, name: pod, body: { status }, fieldManager: "alasio-e2e" }, setHeaderOptions("Content-Type", PatchStrategy.StrategicMergePatch));
+    await coreApi(current().kubeconfig).patchNamespacedPodStatus({ namespace, name: pod, status });
   },
 
   /** Waits until each of `refs` is ready, as alasio up waits: a workload rolled out, a Job complete. */
@@ -584,24 +602,16 @@ export const kube = {
 
   /** A local port forwarded to `port` of the Service's pods, once one answers there. */
   forward: async (namespace: string, service: string, port: number): Promise<Forward> => {
-    if (!kubeConfig) throw new Error("the end-to-end run has no cluster yet");
-    const forwarder = new PortForward(kubeConfig);
     const connections = new Set<Socket>();
     const server: Server = createServer((socket) => {
       connections.add(socket);
       // A connection's end, either side's, is its forward's, and the other's.
       socket.on("error", () => socket.destroy());
       socket.on("close", () => connections.delete(socket));
-      forwarder.portForwardService(namespace, service, [port], socket, null, socket).then(
-        (opened) => {
-          // Without retries, a forward is its websocket.
-          const forwarded = typeof opened === "function" ? opened() : opened;
-          forwarded?.on("close", () => socket.destroy());
-          forwarded?.on("error", () => socket.destroy());
-          socket.on("close", () => forwarded?.close());
-        },
-        () => socket.destroy(),
-      );
+      void Effect.runPromise(Effect.promise(() => readyPort(namespace, service, port)).pipe(
+        Effect.flatMap(({ pod, port: target }) => kubeApi().portForward({ namespace, pod }, target, socket)),
+        Effect.catchCause(() => Effect.sync(() => socket.destroy())),
+      ));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     // A server listening on a TCP port has an address of its own.
@@ -750,18 +760,32 @@ export const inAlasioContainer = async (command: readonly string[], stdin?: stri
   kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, RELEASE), command, { container: "alasio", ...(stdin === undefined ? {} : { stdin }) });
 
 /**
- * Runs one of test/e2e's scripts by node in the container of the pod, which runs alasio's
- * image: its last line, parsed, which the script prints in the shape `Seen` names.
+ * Runs one of test/e2e's scripts by node in the container `container` of the pod, which runs alasio's image: what it printed,
+ * to stdout alone. The script is one file with all it imports, made so by Bun, as the image holds alasio compiled, none of its
+ * modules.
  */
-async function scriptIn<Seen>(namespace: string, pod: string, container: string, script: string, args: readonly string[]): Promise<Seen> {
-  // The scripts import alasio's modules by their paths in the repository, for the type
-  // checker; in alasio's image those are under /opt/alasio, and a script read from stdin
-  // resolves its imports from its working directory, not from where it was read. So they
-  // are rewritten to the image's paths as the script is piped in.
-  const source = readFileSync(new URL(script, import.meta.url), "utf8").replaceAll('from "../../src/', 'from "/opt/alasio/src/');
-  const stdout = await kube.execOk(namespace, pod, ["sh", "-c", 'cd /opt/alasio && node --input-type=module-typescript - "$@"', "node", ...args], { container, stdin: source });
+export async function runScript(namespace: string, pod: string, container: string, script: string, args: readonly string[]): Promise<string> {
+  const { stdout: whole } = await promisify(execFile)("bun", ["build", "--target=node", "--format=esm", fileURLToPath(new URL(script, import.meta.url))], { maxBuffer: 64 * 1024 ** 2 });
+  return kube.execOk(namespace, pod, ["node", "--input-type=module", "-", ...args], { container, stdin: whole });
+}
+
+/** What runScript's script printed last, parsed, which it prints in the shape `Seen` names. */
+export async function scriptIn<Seen>(namespace: string, pod: string, container: string, script: string, args: readonly string[]): Promise<Seen> {
+  const stdout = await runScript(namespace, pod, container, script, args);
   // split always returns at least one part.
   return JSON.parse(stdout.trim().split("\n").at(-1)!);
+}
+
+/** The body the lake's container `container` in the pod `pod` answers a GET of `path` on its port `port` with, asked from inside it, by its shell alone, as its image holds nothing else that asks. */
+export async function askedInLake(pod: string, container: string, port: number, path: string): Promise<string> {
+  const said = await kube.execOk(NAMESPACE, pod, ["bash", "-c", 'exec 3<>"/dev/tcp/127.0.0.1/$0" && printf "GET %s HTTP/1.0\\r\\nHost: lake\\r\\n\\r\\n" "$1" >&3 && cat <&3', String(port), path], { container });
+  return said.slice(said.indexOf("\r\n\r\n") + 4);
+}
+
+/** Whether a TCP connection from a reader of the lake, the pod `pod`, to `address` on `port` opens within 3 s, by its shell. */
+export async function lakeReaches(pod: string, address: string, port: number): Promise<"open" | "blocked"> {
+  const said = await kube.execOk(NAMESPACE, pod, ["bash", "-c", 'timeout 3 bash -c \'exec 3<>"/dev/tcp/$0/$1"\' "$0" "$1" 2>/dev/null && echo open || echo blocked', address, String(port)], { container: "query" });
+  return said.trim() === "open" ? "open" : "blocked";
 }
 
 /** Runs one of test/e2e's scripts in alasio's pod, with alasio's code and ServiceAccount, as scriptIn says. */
@@ -1072,7 +1096,7 @@ export async function setUp(): Promise<void> {
   if (previous && (TARGET !== "host" || !PREVIOUS)) throw new Error("the upgrade shard upgrades k3s on this machine, as the box's, from the release ALASIO_E2E_PREVIOUS names");
   const prefix = join(work, "prefix");
   console.error(`# packing alasio's package and installing it in ${prefix}`);
-  const release = await installCli((await packCli(work)).tarball, prefix);
+  const release = await installCli(await packCli(work), prefix);
   let bin = release;
   if (previous) {
     console.error(`# installing alasio ${PREVIOUS}'s package in ${join(work, "previous")}`);

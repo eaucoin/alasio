@@ -987,7 +987,7 @@ describe("the lake's readers", () => {
     const objects = install({ lake: { query: { resources: { limits: { memory: "2Gi" } } } } });
     const readers = one<V1Deployment>(objects, "Deployment", "alasio-lake-query");
     const query = container(readers);
-    assert.deepEqual([query.name, query.command, query.envFrom, readers.spec?.replicas, readers.spec?.template.spec?.priorityClassName], ["query", ["node", "src/endpoint.ts"], undefined, 1, "alasio-floor"]);
+    assert.deepEqual([query.name, query.command, query.envFrom, readers.spec?.replicas, readers.spec?.template.spec?.priorityClassName], ["query", ["/opt/lake/lake", "endpoint"], undefined, 1, "alasio-floor"]);
     const secrets = query.env?.flatMap(({ name, valueFrom }) => (valueFrom?.secretKeyRef ? [`${name}=${valueFrom.secretKeyRef.name}/${valueFrom.secretKeyRef.key}`] : []));
     assert.deepEqual(secrets, ["LAKE_READER_PASSWORD", "LAKE_READER_S3_KEY", "LAKE_READER_S3_SECRET", "LAKE_QUERY_TOKEN"].map((key) => `${key}=alasio-lake/${key}`));
     assert.deepEqual(query.resources?.limits, { memory: "2Gi" });
@@ -1002,7 +1002,7 @@ describe("the lake's readers", () => {
 
   test("wait, as they stop, for the queries under way in them, alasio lake's among them, within their grace to stop", () => {
     const readers = one<V1Deployment>(install(), "Deployment", "alasio-lake-query");
-    assert.deepEqual(container(readers).lifecycle, { preStop: { exec: { command: ["node", "src/drain.ts"] } } });
+    assert.deepEqual(container(readers).lifecycle, { preStop: { exec: { command: ["/opt/lake/lake", "drain"] } } });
     // The drain at its longest, and then the endpoint's own stop.
     const grace = readers.spec?.template.spec?.terminationGracePeriodSeconds ?? 30;
     assert.ok(grace * 1000 >= DRAIN_WITHIN_MS + 10_000, `a reader has ${grace} s to stop, its drain ${DRAIN_WITHIN_MS / 1000} s`);
@@ -1095,8 +1095,8 @@ describe("the lake's writers", () => {
     };
     const daily = pass("alasio-lake-maintenance");
     const hourly = pass("alasio-lake-merge");
-    assert.deepEqual([daily.cronJob.spec?.schedule, daily.container.command], ["5 4 * * *", ["node", "src/maintain.ts", "maintain"]]);
-    assert.deepEqual([hourly.cronJob.spec?.schedule, hourly.container.command], ["47 * * * *", ["node", "src/maintain.ts", "merge"]]);
+    assert.deepEqual([daily.cronJob.spec?.schedule, daily.container.command], ["5 4 * * *", ["/opt/lake/lake", "maintain", "maintain"]]);
+    assert.deepEqual([hourly.cronJob.spec?.schedule, hourly.container.command], ["47 * * * *", ["/opt/lake/lake", "maintain", "merge"]]);
     for (const { cronJob } of [daily, hourly]) assert.equal(cronJob.spec?.concurrencyPolicy, "Forbid");
     // It keeps telemetry.retentionDays days of it, and keeps its files while Neon has branches, whose lakes read them, asking neon-control with its token.
     const env = variables(daily.container);
@@ -1117,7 +1117,7 @@ describe("the lake's writers", () => {
       const job = lakeReconcile(config, environment);
       const pass = job.spec?.template.spec?.containers[0];
       assert.ok(pass);
-      assert.deepEqual([job.metadata?.name, job.metadata?.namespace, job.spec?.backoffLimit, pass.command], ["alasio-lake-reconcile", environment.namespace, 0, ["node", "src/maintain.ts", "reconcile"]]);
+      assert.deepEqual([job.metadata?.name, job.metadata?.namespace, job.spec?.backoffLimit, pass.command], ["alasio-lake-reconcile", environment.namespace, 0, ["/opt/lake/lake", "maintain", "reconcile"]]);
       const env = variables(pass);
       // Its catalog on its primary, alasio's database read on its read replica, as its loader reads it.
       assert.deepEqual([env["LAKE_DATABASE_ENDPOINT"], env["LAKE_SOURCE_ENDPOINT"], env["LAKE_DATABASE_PASSWORD"]], [endpoint, replica, "alasio-lake/LAKE_DATABASE_PASSWORD"]);
@@ -2322,7 +2322,7 @@ describe("the log", () => {
     const objects = install();
     const intake = one<V1Deployment>(objects, "Deployment", "alasio-lake-intake");
     const pod = intake.spec?.template.spec;
-    assert.deepEqual([intake.spec?.replicas, pod?.priorityClassName, container(intake).command], [undefined, "alasio-component", ["node", "src/intake-service.ts"]]);
+    assert.deepEqual([intake.spec?.replicas, pod?.priorityClassName, container(intake).command], [undefined, "alasio-component", ["/opt/lake/lake", "intake"]]);
     const env = Object.fromEntries((container(intake).env ?? []).map(({ name, value, valueFrom }) => [name, value ?? `${valueFrom?.secretKeyRef?.name}/${valueFrom?.secretKeyRef?.key}`]));
     assert.deepEqual(
       [env["LOG_BROKERS"], env["LOG_USERNAME"], env["LOG_PASSWORD"], env["LAKE_DATABASE_PASSWORD"], env["LAKE_S3_KEY"], env["OTEL_SERVICE_NAME"]],
@@ -2866,7 +2866,7 @@ describe("node agents", () => {
     ]);
     const [container] = pod?.containers ?? [];
     assert.equal(container?.image, one<V1Deployment>(objects, "Deployment", "alasio").spec?.template.spec?.containers[0]?.image);
-    assert.deepEqual(container?.args, ["node", "/opt/alasio/src/node-agent/main.ts"]);
+    assert.deepEqual(container?.args, ["/opt/alasio/alasio", "node-agent"]);
     assert.deepEqual(container?.securityContext, { privileged: true, runAsUser: 0 });
     assert.deepEqual(container?.volumeMounts, [
       { name: "run", mountPath: "/run", mountPropagation: "HostToContainer" },
@@ -2883,7 +2883,7 @@ describe("node agents", () => {
     assert.deepEqual(others, []);
     assert.equal(features?.name, "cpu-features");
     assert.equal(features?.image, container?.image);
-    assert.deepEqual(features?.args, ["node", "/opt/alasio/src/node-agent/cpu-features.ts", NODE_PINS.gvisor.releases[0]?.release]);
+    assert.deepEqual(features?.args, ["/opt/alasio/alasio", "node-agent-cpu-features", NODE_PINS.gvisor.releases[0]?.release]);
     assert.deepEqual(features?.securityContext, { privileged: true, runAsUser: 0 });
     assert.deepEqual(features?.volumeMounts, container?.volumeMounts?.filter(({ name }) => name !== "snapshots"));
   });
@@ -2923,8 +2923,6 @@ describe("node agents", () => {
       ALASIO_LOADING_STALL_SECONDS: "90",
       ALASIO_ONE_PASS_SAVES: "true",
       ALASIO_DELTA_AFTER_COLD_RESTORE: "true",
-      MALLOC_ARENA_MAX: "2",
-      MALLOC_MMAP_THRESHOLD_: "131072",
       META_URL: { secretKeyRef: { name: "alasio-workspaces-quotas", key: "metaurl" } },
       OTEL_SERVICE_NAME: "alasio-node-agent",
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://alasio-collector.alasio.svc:4318",

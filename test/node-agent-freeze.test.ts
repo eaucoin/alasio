@@ -9,11 +9,9 @@ import { added, collected } from "./support/metrics.ts";
 import { endedSpan } from "./support/spans.ts";
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, test } from "node:test";
 
 import { Metadata, Server, ServerCredentials, type ServerUnaryCall, type ServerWritableStream } from "@grpc/grpc-js";
@@ -29,6 +27,7 @@ import { serveNodeAgent } from "../src/node-agent/server.ts";
 import type { NodeAgent } from "../src/node-agent/agent.ts";
 import type { Workspaces } from "../src/node-agent/workspaces.ts";
 import { TracingLayer } from "../src/telemetry/index.ts";
+import { loadedBy } from "./support/loaded.ts";
 import { fakeReleases, POD_UID } from "./support/fake-runsc.ts";
 
 const RELEASE = "20261102.0-eaucoin.10";
@@ -444,28 +443,10 @@ test("a pod's deletion began the grace its deletion was given before its deletio
   assert.equal(deletionBeganAt({ metadata: {}, spec: { terminationGracePeriodSeconds: 90 } }), null);
 });
 
-test("the node agent's server, as an agent that freezes none loads it, loads neither containerd's client nor gRPC's; the client, loaded, loads gRPC", async () => {
-  /** What of gRPC's, and of containerd's client, a process of its own loads as it imports `file`. */
-  const loads = async (file: string): Promise<readonly string[]> => {
-    const hooked = [
-      `import { registerHooks } from "node:module";`,
-      `const seen = new Set();`,
-      `registerHooks({ resolve(specifier, context, next) { const resolved = next(specifier, context); seen.add(resolved.url); return resolved; } });`,
-      `await import(process.argv[1]);`,
-      `console.log(JSON.stringify([...seen].filter((url) => url.includes("/@grpc/") || url.endsWith("/containerd.ts"))));`,
-    ].join("\n");
-    const child = spawn(process.execPath, ["--input-type=module", "-e", hooked, pathToFileURL(file).href], { stdio: ["ignore", "pipe", "pipe"] });
-    closing.push(() => void child.kill("SIGKILL"));
-    let said = "";
-    child.stdout.on("data", (chunk: Buffer) => void (said += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => void (said += chunk.toString()));
-    const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
-    assert.equal(code, 0, said);
-    return JSON.parse(said.trim().split("\n").at(-1) ?? "[]") as string[];
-  };
+test("the node agent's server, as an agent that freezes none loads it, loads neither containerd's client nor gRPC's; the client, loaded, loads gRPC", () => {
   const root = join(import.meta.dirname, "..", "src", "node-agent");
-  assert.deepEqual(await loads(join(root, "server.ts")), []);
-  assert.ok((await loads(join(root, "containerd.ts"))).some((url) => url.includes("/@grpc/grpc-js/")));
+  assert.deepEqual(loadedBy(join(root, "server.ts")).filter((path) => path.includes("/@grpc/") || path.endsWith("/containerd.ts")), []);
+  assert.ok(loadedBy(join(root, "containerd.ts")).some((path) => path.includes("/@grpc/grpc-js/")));
 });
 
 test("a frozen pod kubelet is ending, as its eviction does, with no deletion, is ended by the sweep at once, never thawed: kubelet's DisruptionTarget condition, or its phase Failed, says so", async () => {

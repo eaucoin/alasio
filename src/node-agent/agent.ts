@@ -117,37 +117,16 @@ import { quantityOf } from "../kube/quantity.ts";
 import { NAME, SNAPSHOT_ID } from "../kube/sandbox-shape.ts";
 import { currentTraceparent, meter, withAlasioSpan, withWaitSpan } from "../telemetry/index.ts";
 import { withLogScope } from "../shared/log.ts";
+import { ownProgram } from "../shared/own-program.ts";
 import { CacheError, type CachedWorkspace, DIGEST, LAYERS_DIR, PAGE_BYTES, PAGES_FILE, PAGES_METADATA_FILE, type PagesMarks, type SnapshotCache, type StagedPages, type StampedImage } from "./cache.ts";
+import type { HashSaid } from "./hashes.ts";
 import { type Clears, type ClearsWatch, makeClears } from "./clears.ts";
 import type { GoferReads } from "./gofer-reads.ts";
 import { Restores } from "./guard.ts";
 import { type HostCommandError, type HostCommands, onNode } from "./host.ts";
 import { type Listing, listedEgressGap, type PodAddress } from "./kube-router.ts";
 import { makeLoading } from "./loading.ts";
-import {
-  backgroundReadSeconds,
-  copiesOnWrite,
-  hookSocketOf,
-  hooksOverSocket,
-  LOAD_WAIT_WATCHDOG_MARGIN_SECONDS,
-  LOADING_SAVE_FLOOR_SECONDS,
-  LOADING_SAVE_LATEST_SECONDS,
-  LOADING_STALL_SECONDS,
-  RELEASE_YIELD_SECONDS,
-  RESTORE_RUNNING_WAIT_MS,
-  restoresByUrl,
-  restoresFromBucket,
-  restoresWithETags,
-  restoresWithPagesCache,
-  runscVersion,
-  SAVE_HOOK_SECONDS,
-  SAVE_LOAD_WAIT_SECONDS,
-  SAVES_DEFERRED_FOR_SECONDS,
-  savesSummary,
-  savesSync,
-  savesWithLoadWait,
-  STORE_SOCKET_ENDPOINT,
-} from "./names.ts";
+import { backgroundReadSeconds, copiesOnWrite, hookSocketOf, hooksOverSocket, LOAD_WAIT_WATCHDOG_MARGIN_SECONDS, LOADING_SAVE_FLOOR_SECONDS, LOADING_SAVE_LATEST_SECONDS, LOADING_STALL_SECONDS, RELEASE_YIELD_SECONDS, RESTORE_RUNNING_WAIT_MS, restoresByUrl, restoresFromBucket, restoresWithETags, restoresWithPagesCache, runscVersion, SAVE_HOOK_SECONDS, SAVE_LOAD_WAIT_SECONDS, SAVES_DEFERRED_FOR_SECONDS, savesSummary, savesSync, savesWithLoadWait, STORE_SOCKET_ENDPOINT } from "./names.ts";
 import { ABORT_RELEASE_COW_OFF, ABORTED_RELEASE_STATUSES, type ListedContainer, type ReleaseNotInstalled, type Runsc, RunscError, type RunningContainer, summaryOf, VERIFY_STATUSES } from "./runsc.ts";
 import { type S3Bucket, S3Error } from "./s3.ts";
 import type { StoreProxy, StoreToken, Transport } from "./store-proxy.ts";
@@ -1247,49 +1226,6 @@ async function imageFiles(directory: string, ready?: () => Promise<void>): Promi
 }
 
 /**
- * What hashAhead runs in a process of its own, one for the agent at a time (hasher): each file it is asked of, `{ id, path }`,
- * read once from its start into a buffer of HASH_CHUNK_BYTES of its own, used again for each read, so a hash holds that buffer
- * and no more however large its file; its SHA-256 updated as it is; how far it has read sent every `progressBytes`, and at
- * its end the SHA-256, in hex; or why it failed. The files it is asked of at once are read at once, each in turn of reads.
- * It ends as the agent lets go of it.
- */
-const HASH_PROCESS = `
-const { createHash } = require("node:crypto");
-const { open } = require("node:fs/promises");
-const { progressBytes, chunkBytes } = JSON.parse(process.argv[1]);
-process.on("disconnect", () => process.exit(0));
-process.on("message", async ({ id, path }) => {
-  let handle = null;
-  try {
-    handle = await open(path, "r");
-    const buffer = Buffer.allocUnsafeSlow(chunkBytes);
-    const hash = createHash("sha256");
-    let read = 0;
-    let told = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, read);
-      if (bytesRead === 0) break;
-      hash.update(buffer.subarray(0, bytesRead));
-      read += bytesRead;
-      if (read - told >= progressBytes) {
-        told = read;
-        process.send({ id, read });
-      }
-    }
-    process.send({ id, read, sha256: hash.digest("hex") });
-  } catch (error) {
-    process.send({ id, error: error.message });
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-});
-`;
-
-/** How often a hash ahead of an upload says how far it has read: 8 MiB, a quarter of a part (./names.ts SNAPSHOT_PART_BYTES). */
-const HASH_PROGRESS_BYTES = 8 * 1024 ** 2;
-/** What a hash ahead reads at a time, into one buffer it keeps: 1 MiB. */
-const HASH_CHUNK_BYTES = 1024 ** 2;
-/**
  * The niceness the agent's process of hashes runs at: below the agent's own, so that within the agent's cgroup the CPU goes
  * first to what the agent does for the node's restores (prepare, resume), which runs ahead of a save's hashes as they run
  * ahead of the save's upload, the slower of the two (beside a restore under a release, the agent's restore path waited on
@@ -1301,16 +1237,14 @@ const HASH_CHUNK_BYTES = 1024 ** 2;
 const HASH_NICENESS = 10;
 /** How long the process of hashes is kept with nothing to hash, for the next save's files: 30 s; then it ends, its memory freed. */
 const HASH_IDLE_MS = 30_000;
-/** The heap the process of hashes may grow to: 32 MiB, as it holds a buffer and the messages it sends. */
-const HASH_HEAP_MIB = 32;
 
 /** A file hashed by the process of hashes: what it is told as the process reads it. */
 interface HashJob {
-  readonly said: (said: { readonly read: number; readonly sha256?: string; readonly error?: string }) => void;
+  readonly said: (said: Omit<HashSaid, "id">) => void;
 }
 
 /**
- * The agent's process of hashes (HASH_PROCESS), at HASH_NICENESS, made as the first hash is asked and kept for those after it
+ * The agent's process of hashes (./hashes.ts), at HASH_NICENESS, made as the first hash is asked and kept for those after it
  * until it has been idle HASH_IDLE_MS: one process for a save's files, not one each. It holds the agent open while it hashes,
  * and no longer. One that fails, or ends, as one killed does, fails each hash it was reading, and the next is read by a
  * process made anew.
@@ -1341,7 +1275,8 @@ const hasher = (() => {
   const started = (): ChildProcess => {
     clearTimeout(idle);
     if (child !== null) return child;
-    const made = spawn(process.execPath, [`--max-old-space-size=${HASH_HEAP_MIB}`, "-e", HASH_PROCESS, JSON.stringify({ progressBytes: HASH_PROGRESS_BYTES, chunkBytes: HASH_CHUNK_BYTES })], {
+    const [program, ...args] = ownProgram("node-agent-hashes");
+    const made = spawn(program, args, {
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
     // Where the niceness cannot be set, as of a process gone at once, which fails its hashes as it ends, it hashes at the agent's own.
@@ -1350,14 +1285,13 @@ const hasher = (() => {
         setPriority(made.pid, HASH_NICENESS);
       } catch {}
     }
-    made.on("message", (said: { readonly id: number; readonly read: number; readonly sha256?: string; readonly error?: string }) => {
+    made.on("message", (said: HashSaid) => {
       const job = jobs.get(said.id);
       if (job === undefined) return;
       if (said.sha256 !== undefined || said.error !== undefined) jobs.delete(said.id);
       // Its last hash done, it holds the agent open no more.
       if (jobs.size === 0) {
         made.unref();
-        made.channel?.unref();
       }
       job.said(said);
       restIdle();
@@ -1374,8 +1308,6 @@ const hasher = (() => {
       const to = started();
       // It holds the agent open while it hashes, its channel with it.
       to.ref();
-      // Bun's channel has no ref of its own: its child's is the channel's too.
-      to.channel?.ref?.();
       // One whose channel is gone already, as it fails, fails its hashes as it ends.
       if (to.connected) to.send({ id, path });
     },

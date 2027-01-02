@@ -45,10 +45,11 @@ import { installConfigOf, type OperatorConfig, OperatorConfigError, targetKind }
 import { recordedBaseline } from "./cpu-baseline.ts";
 import { type Ran, runIn, runningPod, runningPodIn } from "./commands/common.ts";
 import { gatewayCalls } from "./gateway-calls.ts";
+import type { EnvironmentLogAccess } from "../../src/log/given.ts";
 import { kind, KubeApi, type KubeApiError, type ObjectRef, refOf } from "./kube/api.ts";
 import { applyObjects } from "./kube/apply.ts";
 import { awaitGone, awaitReady, readiness, selectorOf, type WaitOptions } from "./kube/rollout.ts";
-import { alasioPrincipal, environmentAccess, type EnvironmentLogAccess, environmentLogSecret, LOG, loaderLogSecret, loaderPrincipal, logPrincipalSecret } from "./manifests/log.ts";
+import { alasioPrincipal, environmentAccess, environmentLogSecret, LOG, loaderLogSecret, loaderPrincipal, logPrincipalSecret } from "./manifests/log.ts";
 import { harnessPoolPodPolicyName } from "./manifests/admission.ts";
 import { branchObjects } from "./manifests/branch.ts";
 import { REPLICA_NAME } from "./manifests/neon.ts";

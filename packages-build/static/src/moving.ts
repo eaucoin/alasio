@@ -7,11 +7,11 @@
 /** Each folder being moved out of, and the most lines of TypeScript it may hold. */
 export const MOVING: Readonly<Record<string, number>> = {
   bench: 4874,
-  cli: 40_910,
-  neon: 13_192,
-  src: 56_170,
-  test: 76_540,
-  tooling: 289,
+  cli: 40_528,
+  neon: 13_189,
+  src: 56_123,
+  test: 76_351,
+  tooling: 161,
   webhook: 505,
 };
 

@@ -43,6 +43,7 @@ import { dirname, join } from "node:path";
 import { Effect, Schedule, type Scope } from "effect";
 
 import { meter } from "../telemetry/index.ts";
+import { ownProgram } from "../shared/own-program.ts";
 import { filesUnder } from "./layer-reader.ts";
 import { type Language, LANGUAGES } from "./names.ts";
 
@@ -170,7 +171,7 @@ export interface LanguagesTools {
 /** Runs the reader (./layer-reader.ts) on `path`, of a low priority, with threads enough for its reads. */
 const readApart = (path: string): Effect.Effect<string | null> =>
   Effect.callback<string | null>((resume) => {
-    const reader = spawn("nice", ["-n", "10", process.execPath, join(import.meta.dirname, "layer-reader.ts"), path], {
+    const reader = spawn("nice", ["-n", "10", ...ownProgram("node-agent-layer-reader", path)], {
       stdio: ["ignore", "ignore", "pipe"],
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", UV_THREADPOOL_SIZE: "16" },
     });

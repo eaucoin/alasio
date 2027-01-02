@@ -192,28 +192,7 @@ import { INITIAL_EVENTS_END, type KubeApiError, KubeClient } from "../kube/clien
 import { changes, HTTP_STOP_WAIT_MS, type RequestKind, serveBounded, WAITS } from "../shared/http-serve.ts";
 import { withLogScope } from "../shared/log.ts";
 import { BearerToken, sameToken } from "../shared/tokens.ts";
-import {
-  ABANDON_SCANS,
-  AbandonRequest,
-  type CheckpointFailed,
-  CheckpointRequest,
-  CopyRequest,
-  type Holdings,
-  holdingsTag,
-  type LiveSaveDeferred,
-  makeNodeAgent,
-  type Manifest,
-  type NodeAgent,
-  type Prepared,
-  type PrepareError,
-  PrepareRequest,
-  ResumeRequest,
-  type SandboxUnsaveable,
-  type ReleaseAborted,
-  type SaveDeferred,
-  WorkspaceRef,
-  CollectRequest,
-} from "./agent.ts";
+import { ABANDON_SCANS, AbandonRequest, type CheckpointFailed, CheckpointRequest, CopyRequest, type Holdings, holdingsTag, type LiveSaveDeferred, makeNodeAgent, type Manifest, type NodeAgent, type Prepared, type PrepareError, PrepareRequest, ResumeRequest, type SandboxUnsaveable, type ReleaseAborted, type SaveDeferred, WorkspaceRef, CollectRequest } from "./agent.ts";
 import { keepAged } from "./ageing.ts";
 import { convergeAttachments } from "./attachments.ts";
 import { type CacheError, DIGEST, makeSnapshotCache } from "./cache.ts";
@@ -224,54 +203,7 @@ import { makeHostCommands } from "./host.ts";
 import { COMMAND_TIMEOUT_MS, makeJuicefs } from "./juicefs.ts";
 import { keepLanguages } from "./languages.ts";
 import { FILE_TIMEOUT_MS, makeWorkspaces, QUOTA_HELD_WITHIN_MS, Released, STOP_TIMEOUT_MS, SYNC_TIMEOUT_MS, type Workspaces, WorkspaceRefused } from "./workspaces.ts";
-import {
-  ATTACH_ROOT,
-  BACKGROUND_READ_SECONDS_VARIABLE,
-  CONTAINERD,
-  AGENT_KEEP_ALIVE_MS,
-  CONTAINERD_SOCKET,
-  frozenDir,
-  NODE_AGENT_FREEZES_VARIABLE,
-  NODE_AGENT_RECLAIMS_VARIABLE,
-  DELTA_AFTER_COLD_RESTORE_VARIABLE,
-  GVISOR_RELEASES,
-  HOLDINGS_WAIT_MS,
-  LOADING_SAVE_TEST_TIMINGS_VARIABLE,
-  LOADING_STALL_SECONDS_VARIABLE,
-  META_URL_VARIABLE,
-  NODE_AGENT_PORT,
-  NODE_AGENT_TOKEN_VARIABLE,
-  ONE_PASS_SAVES_VARIABLE,
-  OPERATION_LIMIT_SECONDS,
-  POD_IP_VARIABLE,
-  RUNSC_ROOT,
-  GVISOR_RELEASE_VARIABLE,
-  RESTORES_BY_URL_SINCE_VARIABLE,
-  RESTORES_FROM_BUCKET_SINCE_VARIABLE,
-  SAVES_SUMMARY_SINCE_VARIABLE,
-  STORE_FROM_NODES_POLICY_VARIABLE,
-  RESTORES_WITH_ETAGS_SINCE_VARIABLE,
-  RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE,
-  HOOKS_OVER_SOCKET_SINCE_VARIABLE,
-  SAVES_SYNC_SINCE_VARIABLE,
-  COPIES_ON_WRITE_SINCE_VARIABLE,
-  SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE,
-  SNAPSHOT_CACHE_BYTES_VARIABLE,
-  SWAPLESS_NAMESPACES_VARIABLE,
-  LANGUAGES_KEPT_VARIABLE,
-  LANGUAGES_UNUSED_SECONDS_VARIABLE,
-  languagesFile,
-  languagesKeptOf,
-  SNAPSHOT_CACHE_DIR,
-  STORE_PROXY_PORT,
-  NODE_AGENT_RUN_DIR,
-  NODE_AGENT_RUN_DIR_VARIABLE,
-  goferReadsFile,
-  goferUrlsDir,
-  storeSocket,
-  storeTokensFile,
-  WORKSPACES_ROOT,
-} from "./names.ts";
+import { ATTACH_ROOT, BACKGROUND_READ_SECONDS_VARIABLE, CONTAINERD, AGENT_KEEP_ALIVE_MS, CONTAINERD_SOCKET, frozenDir, NODE_AGENT_FREEZES_VARIABLE, NODE_AGENT_RECLAIMS_VARIABLE, DELTA_AFTER_COLD_RESTORE_VARIABLE, GVISOR_RELEASES, HOLDINGS_WAIT_MS, LOADING_SAVE_TEST_TIMINGS_VARIABLE, LOADING_STALL_SECONDS_VARIABLE, META_URL_VARIABLE, NODE_AGENT_PORT, NODE_AGENT_TOKEN_VARIABLE, ONE_PASS_SAVES_VARIABLE, OPERATION_LIMIT_SECONDS, POD_IP_VARIABLE, RUNSC_ROOT, GVISOR_RELEASE_VARIABLE, RESTORES_BY_URL_SINCE_VARIABLE, RESTORES_FROM_BUCKET_SINCE_VARIABLE, SAVES_SUMMARY_SINCE_VARIABLE, STORE_FROM_NODES_POLICY_VARIABLE, RESTORES_WITH_ETAGS_SINCE_VARIABLE, RESTORES_WITH_PAGES_CACHE_SINCE_VARIABLE, HOOKS_OVER_SOCKET_SINCE_VARIABLE, SAVES_SYNC_SINCE_VARIABLE, COPIES_ON_WRITE_SINCE_VARIABLE, SAVES_WITH_LOAD_WAIT_SINCE_VARIABLE, SNAPSHOT_CACHE_BYTES_VARIABLE, SWAPLESS_NAMESPACES_VARIABLE, LANGUAGES_KEPT_VARIABLE, LANGUAGES_UNUSED_SECONDS_VARIABLE, languagesFile, languagesKeptOf, SNAPSHOT_CACHE_DIR, STORE_PROXY_PORT, NODE_AGENT_RUN_DIR, NODE_AGENT_RUN_DIR_VARIABLE, goferReadsFile, goferUrlsDir, storeSocket, storeTokensFile, WORKSPACES_ROOT } from "./names.ts";
 import { type Failure, makeOperations, type Operations } from "./operations.ts";
 import { KILL_TIMEOUT_MS, makeRunsc } from "./runsc.ts";
 import { nodeAdmitted } from "./store-admission.ts";

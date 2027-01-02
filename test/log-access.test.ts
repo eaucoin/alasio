@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { type Acl, AclOperations, AclPermissionTypes, ResourcePatternTypes, ResourceTypes } from "@platformatic/kafka";
 
-import type { EnvironmentLogAccess, LogAccess } from "../cli/src/manifests/log.ts";
+import type { EnvironmentLogAccess, LogAccess } from "../src/log/given.ts";
 import { applyAccess, applyEnvironment, bindings, controllersWriter, CredentialRefused, type CredentialWriter, forgetEnvironment, type LogAdmin, NOT_CONTROLLER, type TopicConfig } from "../src/log/access.ts";
 
 const ACCESS: LogAccess = {

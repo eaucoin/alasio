@@ -3240,7 +3240,7 @@
  },
  "alasio up": {"code":1,"out":[],"err":["alasio: there is no alasio config at <home>/.config/alasio/config.json: alasio init makes one",""]},
  "alasio up --config <home>/no-target": {"code":1,"out":[],"err":["alasio: <home>/no-target: target is required: alasio init writes it",""]},
- "alasio up --config <home>/not-json": {"code":1,"out":[],"err":["alasio: <home>/not-json: is not JSON: Expected property name or '}' in JSON at position 1 (line 1 column 2)",""]},
+ "alasio up --config <home>/not-json": {"code":1,"out":[],"err":["alasio: <home>/not-json: is not JSON: JSON Parse error: Expected '}'",""]},
  "alasio up --config <home>/unknown-key": {"code":1,"out":[],"err":["alasio: <home>/unknown-key: install.sessions.frozen Expected no excess property",""]},
  "alasio up --help": {
   "code": 0,

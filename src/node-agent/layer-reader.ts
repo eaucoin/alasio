@@ -57,8 +57,9 @@ export async function readWhole(directories: readonly string[], atOnce = READS_A
   return { files, failures };
 }
 
-if (process.argv[1] === import.meta.filename) {
-  const { files, failures } = await readWhole(process.argv.slice(2));
+/** Reads each of `directories` whole, says how many files it read, and why any could not be. */
+export async function readLayers(directories: readonly string[]): Promise<void> {
+  const { files, failures } = await readWhole(directories);
   console.log(`${files}`);
   if (failures.length > 0) console.error(`${failures.length} could not be read, the first ${failures[0]}`);
   process.exitCode = failures.length > 0 ? 1 : 0;

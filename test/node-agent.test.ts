@@ -537,7 +537,7 @@ test("the process of hashes holds the agent's process open while it hashes, and 
 /** The agent's process of hashes, as ps sees this process's children: its pid and its niceness; none where there is none. */
 const hashesProcess = (): { readonly pid: number; readonly niceness: number } | null => {
   const listed = execFileSync("ps", ["-o", "pid=,ni=,args=", "--ppid", String(process.pid)], { encoding: "utf8" }).split("\n");
-  const [pid, niceness] = listed.find((line) => line.includes("createHash"))?.trim().split(/\s+/u) ?? [];
+  const [pid, niceness] = listed.find((line) => line.includes("node-agent-hashes"))?.trim().split(/\s+/u) ?? [];
   return pid === undefined ? null : { pid: Number(pid), niceness: Number(niceness) };
 };
 
@@ -7184,7 +7184,10 @@ test("the agent runs as its own process from its environment, and stops when tol
   const s3 = await startFakeS3({ bucket: "snapshots", region: "us-east-1", ...CREDENTIALS });
   // Its socket and tokens in /tmp, as the node's /run is not the test's to write.
   const runDir = mkdtempSync(join("/tmp", "alasio-agent-"));
+  // A cluster whose API server refuses it, as its pods' watches are not what is tried.
+  writeFileSync(join(runDir, "kubeconfig"), JSON.stringify({ "current-context": "node", clusters: [{ name: "node", cluster: { server: "http://127.0.0.1:9" } }], contexts: [{ name: "node", context: { cluster: "node", user: "node" } }], users: [{ name: "node", user: {} }] }));
   const env = {
+    KUBECONFIG: join(runDir, "kubeconfig"),
     ALASIO_NODE_AGENT_RUN_DIR: runDir,
     PATH: process.env["PATH"],
     NODE_NAME: "node-1",
@@ -7200,7 +7203,7 @@ test("the agent runs as its own process from its environment, and stops when tol
     AWS_SECRET_ACCESS_KEY: CREDENTIALS.secretAccessKey,
   };
   const start = (environment: NodeJS.ProcessEnv) => {
-    const agent = spawn(process.execPath, [join(import.meta.dirname, "../src/node-agent/main.ts")], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    const agent = spawn(process.execPath, [join(import.meta.dirname, "../src/program.ts"), "node-agent"], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     agent.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
     agent.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));

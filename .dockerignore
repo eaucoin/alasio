@@ -10,5 +10,6 @@
 !packages-clients/*/src/
 !packages-core/core/src/
 !packages-generated/*/src/
+!tooling/codex-protocol-types.ts
 !src/
 !neon/control/

@@ -14,15 +14,24 @@ interface Replaced<T> extends Named {
   readonly body: T;
 }
 
-/** The API server KUBECONFIG names. */
-export function coreApi() {
+const inBase64 = (data: string | undefined) => (data === undefined ? undefined : Buffer.from(data, "base64"));
+
+/** The API server KUBECONFIG names, or the kubeconfig `file`, asked as its user, by a token or a certificate. */
+export function coreApi(file?: string) {
   const config = new KubeConfig();
-  config.loadFromDefault();
+  if (file === undefined) config.loadFromDefault();
+  else config.loadFromFile(file);
   const cluster = config.getCurrentCluster();
-  const token = config.getCurrentUser()?.token;
-  const ask = <T>(method: string, path: string, body?: object): Promise<T> =>
+  const user = config.getCurrentUser();
+  const ask = <T>(method: string, path: string, body?: object, type = "application/json"): Promise<T> =>
     new Promise((resolve, reject) => {
-      const asked = request(`${cluster?.server}/api/v1${path}`, { method, ca: Buffer.from(cluster?.caData ?? "", "base64"), headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } }, (response) => {
+      const asked = request(`${cluster?.server}/api/v1${path}`, {
+        method,
+        ca: inBase64(cluster?.caData),
+        cert: inBase64(user?.certData),
+        key: inBase64(user?.keyData),
+        headers: { "content-type": type, ...(user?.token ? { authorization: `Bearer ${user.token}` } : {}) },
+      }, (response) => {
         const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => chunks.push(chunk));
         response.on("end", () => {
@@ -44,6 +53,9 @@ export function coreApi() {
     replaceNodeStatus: ({ name, body }: Replaced<V1Node>) => ask<V1Node>("PUT", `/nodes/${name}/status`, body),
     deleteNamespacedPod: ({ name, namespace, gracePeriodSeconds }: Named & { readonly namespace: string; readonly gracePeriodSeconds: number }) =>
       ask<V1Pod>("DELETE", `/namespaces/${namespace}/pods/${name}?gracePeriodSeconds=${gracePeriodSeconds}`),
+    /** Merges `status` into the pod's as kubelet's patches are, its conditions by their type. */
+    patchNamespacedPodStatus: ({ name, namespace, status }: Named & { readonly namespace: string; readonly status: object }) =>
+      ask<V1Pod>("PATCH", `/namespaces/${namespace}/pods/${name}/status?fieldManager=alasio-e2e`, { status }, "application/strategic-merge-patch+json"),
     replaceNamespacedPodEphemeralcontainers: ({ name, namespace, body }: Replaced<V1Pod> & { readonly namespace: string }) =>
       ask<V1Pod>("PUT", `/namespaces/${namespace}/pods/${name}/ephemeralcontainers`, body),
   };

@@ -5627,7 +5627,7 @@
          "name": "maintenance",
          "image": "ghcr.io/eaucoin/alasio-lake:<version>",
          "imagePullPolicy": "IfNotPresent",
-         "command": ["node","src/maintain.ts","maintain"],
+         "command": ["/opt/lake/lake","maintain","maintain"],
          "env": [
           {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
           {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -5704,7 +5704,7 @@
          "name": "maintenance",
          "image": "ghcr.io/eaucoin/alasio-lake:<version>",
          "imagePullPolicy": "IfNotPresent",
-         "command": ["node","src/maintain.ts","merge"],
+         "command": ["/opt/lake/lake","maintain","merge"],
          "env": [
           {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
           {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -5819,7 +5819,7 @@
        "name": "query",
        "image": "ghcr.io/eaucoin/alasio-lake:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "command": ["node","src/endpoint.ts"],
+       "command": ["/opt/lake/lake","endpoint"],
        "env": [
         {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
         {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -5841,7 +5841,7 @@
        "startupProbe": {"httpGet":{"path":"/readyz","port":"query"},"periodSeconds":1,"failureThreshold":600},
        "readinessProbe": {"httpGet":{"path":"/readyz","port":"query"},"periodSeconds":10},
        "livenessProbe": {"httpGet":{"path":"/healthz","port":"query"},"periodSeconds":30,"failureThreshold":3},
-       "lifecycle": {"preStop":{"exec":{"command":["node","src/drain.ts"]}}},
+       "lifecycle": {"preStop":{"exec":{"command":["/opt/lake/lake","drain"]}}},
        "securityContext": {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true},
        "resources": {"requests":{"cpu":"50m","memory":"128Mi"},"limits":{"memory":"1Gi"}},
        "volumeMounts": [{"name":"tmp","mountPath":"/tmp"}]
@@ -5929,7 +5929,7 @@
        "name": "intake",
        "image": "ghcr.io/eaucoin/alasio-lake:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "command": ["node","src/intake-service.ts"],
+       "command": ["/opt/lake/lake","intake"],
        "env": [
         {"name":"LAKE_DATABASE_HOST","value":"alasio-neon-proxy.alasio.svc"},
         {"name":"LAKE_DATABASE_PORT","value":"5432"},
@@ -7473,7 +7473,7 @@
        "name": "cpu-features",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/node-agent/cpu-features.ts","20261230.0-eaucoin.3"],
+       "args": ["/opt/alasio/alasio","node-agent-cpu-features","20261230.0-eaucoin.3"],
        "env": [{"name":"TINI_SUBREAPER","value":"1"}],
        "securityContext": {"privileged":true,"runAsUser":0},
        "resources": {"requests":{"cpu":"250m","memory":"160Mi"},"limits":{"memory":"512Mi"}},
@@ -7490,7 +7490,7 @@
        "name": "node-agent",
        "image": "ghcr.io/eaucoin/alasio:<version>",
        "imagePullPolicy": "IfNotPresent",
-       "args": ["node","/opt/alasio/src/node-agent/main.ts"],
+       "args": ["/opt/alasio/alasio","node-agent"],
        "env": [
         {"name":"TINI_SUBREAPER","value":"1"},
         {"name":"NODE_NAME","valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}},
@@ -7515,8 +7515,6 @@
         {"name":"ALASIO_LOADING_STALL_SECONDS","value":"90"},
         {"name":"ALASIO_ONE_PASS_SAVES","value":"true"},
         {"name":"ALASIO_DELTA_AFTER_COLD_RESTORE","value":"true"},
-        {"name":"MALLOC_ARENA_MAX","value":"2"},
-        {"name":"MALLOC_MMAP_THRESHOLD_","value":"131072"},
         {"name":"META_URL","valueFrom":{"secretKeyRef":{"name":"alasio-workspaces-quotas","key":"metaurl"}}},
         {"name":"OTEL_SERVICE_NAME","value":"alasio-node-agent"},
         {"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://alasio-collector.alasio.svc:4318"},

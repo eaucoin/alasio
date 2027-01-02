@@ -12,6 +12,7 @@
  *   ALASIO_E2E_AGENTS=2 bun run test:e2e
  */
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -20,6 +21,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test, type TestContext } from "node:test";
+import { promisify } from "node:util";
 
 import type { CoreV1Event, KubernetesObject, V1ConfigMap, V1CronJob, V1DaemonSet, V1Deployment, V1Job, V1Lease, V1Node, V1ObjectMeta, V1Pod, V1PodSpec, V1PodTemplateSpec, V1RuntimeClass, V1Secret, V2HorizontalPodAutoscaler } from "@kubernetes/client-node";
 import pg from "pg";
@@ -61,7 +63,7 @@ import type { ReleaseSeen } from "./claude-mcp-release.ts";
 import type { FolderBaymaSeen } from "./folder-bayma.ts";
 import type { FolderRestartSeen } from "./folder-gateway-restart.ts";
 import type { FolderReplsRead, FolderReplsSet, FolderRunaway, FolderRuntimes, FolderUnzipped } from "./folder-repl.ts";
-import { AGENTS, alasio, alasioWaking, BIG_REPL_MEBIBYTES, alasioOk, alasioOkWith, alasioRunning, bindSession, boundPodOf, CLUSTER, cutOver, describeAlasioWaking, gatewayCall, inCutOverRecord, dumpClusterState, ESTARGZ, type Forward, HOST_PROFILE, HOST_USER, inAlasio, inAlasioContainer, inNodeAgent, inSession, inShard, KEEP, kube, lakeQuery, mainKeyToken, mainToken, nodeAgents, onNode, OTHER_OPERATOR, paths, podDeletions, PREVIOUS, recordSession, releasesPodsRun, releasesSnapshotsName, ref, restartNodeContainer, RELEASE_AFTER_SECONDS, FROZEN_HOLD_MAX_SECONDS, HOLD_FROZEN_SECONDS, SOAK_OPERATORS, SOAK_SECONDS, ARTIFACTS, LIVE_EVERY_SECONDS, RESTORE_READS, runCronJob, SESSIONS, setUp, inContainer, reachability, TARGET, tearDown } from "./harness.ts";
+import { AGENTS, alasio, alasioWaking, BIG_REPL_MEBIBYTES, alasioOk, alasioOkWith, alasioRunning, bindSession, boundPodOf, CLUSTER, cutOver, describeAlasioWaking, gatewayCall, inCutOverRecord, dumpClusterState, ESTARGZ, type Forward, HOST_PROFILE, HOST_USER, inAlasio, inAlasioContainer, inNodeAgent, inSession, inShard, KEEP, kube, lakeQuery, mainKeyToken, mainToken, nodeAgents, onNode, OTHER_OPERATOR, paths, podDeletions, PREVIOUS, recordSession, releasesPodsRun, releasesSnapshotsName, ref, restartNodeContainer, RELEASE_AFTER_SECONDS, FROZEN_HOLD_MAX_SECONDS, HOLD_FROZEN_SECONDS, SOAK_OPERATORS, SOAK_SECONDS, ARTIFACTS, LIVE_EVERY_SECONDS, RESTORE_READS, runCronJob, SESSIONS, setUp, inContainer, reachability, askedInLake, runScript, scriptIn, TARGET, tearDown } from "./harness.ts";
 import type { ListedExport } from "./otlp-sink.ts";
 import type { ReplFilled, ReplSeen, ReplSet, ReplSummed } from "./session-repl.ts";
 import type { RoundtripSeen } from "./session-roundtrip.ts";
@@ -4610,7 +4612,7 @@ if (inShard("telemetry")) {
         kube.execOk(NAMESPACE, name, ["/opt/alasio/alasio", "log-access", mode], { container: "access", stdin: JSON.stringify(input) });
       // The log's topics, as its admin lists them.
       const topics = async () =>
-        JSON.parse(await kube.execOk(NAMESPACE, name, ["node", "--input-type=module", "-e", 'import { logAdmin } from "/opt/alasio/src/log/access.ts"; const admin = logAdmin(process.env.LOG_BROKERS.split(","), process.env.LOG_ADMIN_PASSWORD); console.log(JSON.stringify([...(await admin.topics()).keys()])); await admin.close();'], { container: "access" })) as string[];
+        await scriptIn<string[]>(NAMESPACE, name, "access", "./log-topics.ts", []);
       const own = access.topics.map((topic) => topic.name);
       await change("environment", { ...access, principals: access.principals.map((principal) => ({ ...principal, password: randomUUID() })) });
       const made = await topics();
@@ -4655,7 +4657,7 @@ if (inShard("telemetry")) {
         loading = false;
         await Promise.all(load);
       }
-      const asked = await kube.execOk(NAMESPACE, await kube.runningPod(NAMESPACE, componentName("lake-query")), ["node", "-e", 'fetch("http://127.0.0.1:8090/pool").then(async (r) => process.stdout.write(await r.text()))'], { container: "query" });
+      const asked = await askedInLake(await kube.runningPod(NAMESPACE, componentName("lake-query")), "query", 8090, "/pool");
       assert.equal((JSON.parse(asked) as { readers: number }).readers, 2);
     });
 
@@ -4663,11 +4665,8 @@ if (inShard("telemetry")) {
       // Some seconds long, as the readers' scale-in may come as one runs.
       const slow = "select count(*) as n from range(2000000000) t(i) where i % 7 = 3";
       // How many of alasio lake's queries run in the reader, as its drain counts them (neon/lake/src/drain.ts).
-      const count = String.raw`const fs = require("node:fs");
-        console.log(fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
-          try { return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0").some((arg) => /(^|\/)src\/query\.ts$/.test(arg)); } catch { return false; }
-        }).length);`;
-      const running = (pod: string) => kube.execOk(NAMESPACE, pod, ["node", "-e", count], { container: "query" }).then(Number, () => 0);
+      const count = 'for each in /proc/[0-9]*/cmdline; do tr "\\0" " " < "$each" 2>/dev/null; echo; done | grep -c "^/opt/lake/lake query " || true';
+      const running = (pod: string) => kube.execOk(NAMESPACE, pod, ["bash", "-c", count], { container: "query" }).then(Number, () => 0);
       const asked = alasio("lake", "--format", "json", slow);
       let answered = false;
       void asked.finally(() => {
@@ -4888,9 +4887,7 @@ if (inShard("telemetry")) {
        */
       const whereSpansAre = async (at: number): Promise<string> => {
         const [from, to] = [at - 15_000, at + 45_000];
-        const script = readFileSync(join(import.meta.dirname, "log-records.ts"), "utf8");
-        const read = await kube.exec(NAMESPACE, `${componentName("log")}-0`, ["sh", "-c", 'cd /opt/alasio && node --input-type=module-typescript - "$@"', "node", String(from), String(to)], { container: "access", stdin: script })
-          .then(({ stdout, stderr }) => `${stdout}${stderr}`, (error: unknown) => String(error));
+        const read = await runScript(NAMESPACE, `${componentName("log")}-0`, "access", "./log-records.ts", [String(from), String(to)]).catch((error: unknown) => String(error));
         let log: { partitions: object[]; committed: object[]; records: { partition: number; offset: string; spans: { traceId: string; spanId: string; service?: string; name?: string; seq?: number }[] | string }[] };
         try {
           log = JSON.parse(read.trim().split("\n").at(-1) ?? "");
@@ -4978,8 +4975,7 @@ if (inShard("telemetry")) {
         assert.deepEqual(await exportAll(run, 0, 1), [0]);
         await untilWritten(run, [0]);
         const intake = await kube.runningPod(NAMESPACE, componentName("lake-intake"));
-        const script = readFileSync(join(import.meta.dirname, "lake-rewind.ts"), "utf8").replaceAll('from "../../neon/lake/src/', 'from "/opt/lake/src/');
-        await kube.execOk(NAMESPACE, intake, ["sh", "-c", 'cd /opt/lake && node --input-type=module-typescript - "$@"', "node", run], { container: "intake", stdin: script });
+        await rewindLake(run);
         assert.equal(Number((await lakeQuery(`select count(*) as n from otel.traces where SpanAttributes['e2e.run'] = '${run}'`))[0]?.["n"]), 0);
         // Its successor, joining, has the group told the lake's offsets, and reads again from the log's start.
         await kube.kill(NAMESPACE, intake);
@@ -5089,16 +5085,30 @@ if (inShard("neon")) {
 
 /** The configuration of the log's first node and of its telemetry topics, as it answers for them (./log-configs.ts). */
 async function logConfigs(): Promise<{ node: Record<string, string | null>; topics: Record<string, Record<string, string | null>> }> {
-  const script = readFileSync(join(import.meta.dirname, "log-configs.ts"), "utf8");
-  const said = await kube.execOk(NAMESPACE, `${componentName("log")}-0`, ["sh", "-c", 'cd /opt/alasio && node --input-type=module-typescript - "$@"', "node", "0"], { container: "access", stdin: script });
-  return JSON.parse(said.trim().split("\n").at(-1) ?? "");
+  return await scriptIn(NAMESPACE, `${componentName("log")}-0`, "access", "./log-configs.ts", ["0"]);
+}
+
+/** Puts the lake back to before it held the spans of `run` (./lake-rewind.ts), as the intake, its variables its Deployment's. */
+async function rewindLake(run: string): Promise<void> {
+  const deployment = await kube.get<V1Deployment>(ref("Deployment", componentName("lake-intake"), NAMESPACE));
+  const given = await Promise.all((deployment?.spec?.template.spec?.containers[0]?.env ?? []).map(async ({ name, value, valueFrom }) => {
+    const { name: secret, key } = valueFrom?.secretKeyRef ?? {};
+    return [name, secret && key ? await kube.secret(NAMESPACE, secret, key) : value ?? ""] as const;
+  }));
+  const [database, store] = await Promise.all([kube.forward(NAMESPACE, neonName("proxy"), 5432), kube.forward(NAMESPACE, componentName("seaweedfs"), 8333)]);
+  try {
+    await promisify(execFile)(process.execPath, [join(import.meta.dirname, "lake-rewind.ts"), run], {
+      env: { ...process.env, ...Object.fromEntries(given), HOME: process.env["HOME"], LAKE_DATABASE_HOST: "127.0.0.1", LAKE_DATABASE_PORT: String(database.port), LAKE_S3_ENDPOINT: store.base },
+    });
+  } finally {
+    database.close();
+    store.close();
+  }
 }
 
 /** How compactly the log keeps `topic` (./log-sizes.ts). */
 async function logSizes(topic: string): Promise<{ partitions: number; diskBytes: number; valueBytes: number; records: number; firstMs: number | null; lastMs: number | null }> {
-  const script = readFileSync(join(import.meta.dirname, "log-sizes.ts"), "utf8");
-  const said = await kube.execOk(NAMESPACE, `${componentName("log")}-0`, ["sh", "-c", 'cd /opt/alasio && node --input-type=module-typescript - "$@"', "node", topic], { container: "access", stdin: script });
-  return JSON.parse(said.trim().split("\n").at(-1) ?? "");
+  return await scriptIn(NAMESPACE, `${componentName("log")}-0`, "access", "./log-sizes.ts", [topic]);
 }
 
 /** The namespace of the scaling suite's own workloads. */

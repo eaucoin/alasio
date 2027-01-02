@@ -173,23 +173,10 @@
    "bounds": [0,5,10,25,50,75,100,250,500,750,1000,2500,5000,7500,10000],
    "attributes": {"rpc.method":"stringValue","rpc.service":"stringValue","rpc.system.name":"stringValue"}
   },
-  "v8js.gc.duration": {
-   "is": "histogram",
-   "unit": "s",
-   "description": "Garbage collection duration by kind, one of major, minor, incremental or weakcb.",
-   "bounds": [0.005,0.01,0.025,0.05,0.075,0.1,0.25,0.5,0.75,1,2.5,5,7.5,10],
-   "attributes": {"v8js.gc.type":"stringValue"}
-  },
   "v8js.memory.heap.space.available_size": {"is":"gauge","unit":"By","description":"Heap space available size.","attributes":{"v8js.heap.space.name":"stringValue"}},
   "v8js.memory.heap.space.physical_size": {"is":"gauge","unit":"By","description":"Committed size of a heap space.","attributes":{"v8js.heap.space.name":"stringValue"}},
   "v8js.memory.heap.space.size": {"is":"sum","unit":"By","description":"Total heap memory size pre-allocated for a heap space.","attributes":{"v8js.heap.space.name":"stringValue"}},
-  "v8js.memory.heap.used": {"is":"gauge","unit":"By","description":"Heap Memory size allocated.","attributes":{"v8js.heap.space.name":"stringValue"}},
-  "v8js.resource.active": {
-   "is": "gauge",
-   "unit": "{resource}",
-   "description": "Count of the active resources that are currently keeping the event loop alive.",
-   "attributes": {"v8js.resource.type":"stringValue"}
-  }
+  "v8js.memory.heap.used": {"is":"gauge","unit":"By","description":"Heap Memory size allocated.","attributes":{"v8js.heap.space.name":"stringValue"}}
  },
  "logs": {"INFO":{},"WARN":{}}
 }
