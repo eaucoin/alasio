@@ -60,7 +60,8 @@
     "static": "bun run generate && bun packages-build/static/src/main.ts",
     "static:quick": "bun run generate && bun packages-build/static/src/main.ts --quick",
     "fix": "bun lint --no-script --fix . && bun fmt --no-script",
-    "test": "node --test --test-timeout=300000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tooling/suite-failures.ts --test-reporter-destination=stderr test/*.test.ts cli/test/*.test.ts",
+    "test": "bun test --parallel=4 --timeout=300000 --path-ignore-patterns='test/{e2e/,node-agent,lake,runner,exits}**' ./test ./cli/test",
+    "test:node": "node --test --test-timeout=300000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tooling/suite-failures.ts --test-reporter-destination=stderr test/node-agent*.test.ts test/lake*.test.ts test/runner.test.ts test/exits.test.ts",
     "test:gateway-memory": "node --test --test-timeout=300000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tooling/suite-failures.ts --test-reporter-destination=stderr test/gateway-memory.test.ts",
     "test:e2e": "node --test --test-timeout=1800000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tooling/suite-failures.ts --test-reporter-destination=stderr test/e2e/alasio.test.ts"
   },

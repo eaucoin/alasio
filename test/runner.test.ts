@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 import { failedWith } from "../tooling/suite-failures.ts";
 
-// The test runner as package.json's scripts invoke it, as CI runs them: a suite that cannot be
+// Node's test runner as package.json's scripts invoke it, as CI runs them: a suite that cannot be
 // built fails the run, as Node's runner alone does not (../tooling/suite-failures.ts); and a
 // test or hook that never ends fails by its name, within the script's bound of each, the run
 // exiting though what it waited on holds the process open, never left to hang until CI's job
@@ -32,7 +32,7 @@ async function ran(name: string, file: string, flags: readonly string[] = []): P
   }
 }
 
-for (const name of ["test", "test:e2e", "test:gateway-memory"]) {
+for (const name of ["test:node", "test:e2e", "test:gateway-memory"]) {
   test(`${name}, given a file whose suite throws as it is built, or whose suite's body rejects, fails, saying which; given one whose suites build, passes`, async () => {
     for (const fixture of ["throws", "rejects"]) {
       const { code, said } = await ran(name, `test/fixtures/suites/${fixture}.fixture.ts`);
@@ -63,7 +63,7 @@ test("the suites' reporter says what a suite failed with however it is made: an 
 /** What the script `name` bounds each test and hook by, in milliseconds, its --test-timeout: none where it sets none. */
 const boundOf = (name: string): number | null => Number(/(?:^| )--test-timeout=(\d+)(?: |$)/u.exec(scripts[name] ?? "")?.[1] ?? Number.NaN) || null;
 
-for (const [name, bound] of [["test", 300_000], ["test:gateway-memory", 300_000], ["test:e2e", 1_800_000]] as const) {
+for (const [name, bound] of [["test:node", 300_000], ["test:gateway-memory", 300_000], ["test:e2e", 1_800_000]] as const) {
   test(`${name} bounds each test and hook by ${bound / 60_000} minutes, so one that never ends fails by its name, and the run exits though what it waited on holds the process open`, { timeout: 60_000 }, async () => {
     // Above the slowest test of its run, which sets a bound of its own where it needs longer: of the unit's, a minute and a
     // quarter on a runner; of the end-to-end's, the gate's two hours, its own.

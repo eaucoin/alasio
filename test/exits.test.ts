@@ -6,13 +6,13 @@ import { test } from "node:test";
 
 import { TESTS_ENDED } from "./support/tests-ended.ts";
 
-// The test files that held their process open past their tests, which ended only as the run's --test-force-exit ended it,
+// The test files Node runs that held their process open past their tests, which ended only as the run's --test-force-exit ended it,
 // each run as package.json's test script runs it, without that flag: its tests pass, and its process ends on its own soon
 // after them. The script keeps the flag (./runner.test.ts), which ends the run past a test that never ends, and so would
 // hide a file that never does.
 
 const root = join(import.meta.dirname, "..");
-const script = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { readonly scripts: Readonly<Record<string, string>> }).scripts["test"] ?? "";
+const script = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { readonly scripts: Readonly<Record<string, string>> }).scripts["test:node"] ?? "";
 
 /**
  * How long a file's process may take to end once its tests have: the stop of its API server, given ten seconds before it is
@@ -62,7 +62,7 @@ test("a file whose tests leave nothing running ends on its own once they have", 
   assert.ok(ended, said);
 });
 
-for (const file of ["test/agent-calls.test.ts", "test/gateway-freezes.test.ts", "test/gateway-promotes.test.ts", "test/gateway-sessions.test.ts", "test/gateway-tiers.test.ts", "test/http-serve.test.ts", "test/lake-drain.test.ts", "test/node-agent-freeze.test.ts", "test/node-agent.test.ts", "test/upgrades.test.ts"]) {
+for (const file of ["test/lake-drain.test.ts", "test/node-agent-freeze.test.ts", "test/node-agent.test.ts"]) {
   test(`${file} passes, and its process ends on its own within ${ENDS_WITHIN_MS / 1000} s of its tests' end`, { timeout: 1_200_000 }, async (t) => {
     const { code, said, ended } = await ran(file, ENDS_WITHIN_MS, t.signal);
     assert.ok(ended, `${file} was held open past ${ENDS_WITHIN_MS / 1000} s after its tests ended, having said:\n${said}`);

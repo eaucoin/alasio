@@ -33,7 +33,37 @@ permissions:
   contents: read
 
 jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.14.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run static
+
+  # The tests, a third of their files to a runner.
   unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.14.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run test --shard=${{ matrix.shard }}/3
+
+  # Those of what Node runs still: the node agent and the lake.
+  unit-node:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -43,8 +73,7 @@ jobs:
           node-version: 24.14.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
-      - run: bun run static
-      - run: bun run test
+      - run: bun run test:node
 
   # The models of what alasio, its gateways, its node agents and its runtime do between them (models/), each searched whole: right as the code is,
   # and wrong without each part that makes it so. Lean's release as models/lean-toolchain names it, checked by its digest.
@@ -289,7 +318,7 @@ jobs:
   # Whatever came of the rest, the run's images are deleted (delete-images.yml), but where it was
   # asked to keep them: the release that publishes them deletes them, or whoever asked does.
   delete-images:
-    needs: [unit, systemd, gateway-memory, package, images, e2e]
+    needs: [static, unit, unit-node, systemd, gateway-memory, package, images, e2e]
     if: always() && !inputs.keep-images
     uses: ./.github/workflows/delete-images.yml
     permissions:
