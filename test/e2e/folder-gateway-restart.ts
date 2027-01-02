@@ -73,7 +73,6 @@ export interface FolderRestartSeen {
 const [harness, mark] = process.argv.slice(2);
 if ((harness !== "claude" && harness !== "codex") || !mark) throw new Error("usage: folder-gateway-restart.ts <claude|codex> <mark>");
 const threadKey = "e2e:restart";
-// The image's own app-server, not the stand-in that the end-to-end installation gives alasio's pod.
 process.env["ALASIO_CODEX_BIN"] = IMAGE_CODEX;
 const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 
