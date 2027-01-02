@@ -513,6 +513,8 @@ const make = Effect.fnUntraced(function* (
 });
 
 const agentOf = ({ tls, proxy }: Cluster): HttpAgentOptions => ({
+  // A call takes the connection of one before it, rather than shake hands anew.
+  keepAlive: true,
   ...tls,
   ...(proxy !== undefined && {
     proxyEnv: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy },
