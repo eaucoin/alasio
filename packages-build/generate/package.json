@@ -1,0 +1,13 @@
+{
+  "name": "@alasio/generate",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@alasio/core": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alasio/testing": "workspace:*"
+  }
+}

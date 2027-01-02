@@ -13,3 +13,6 @@
 /upgrades/
 /webhook/
 bun.lock
+
+# Written by bun run generate.
+packages-generated/

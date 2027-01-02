@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./failure": "./src/failure.ts"
+  },
   "dependencies": {
     "@effect/platform-bun": "catalog:",
     "effect": "catalog:"

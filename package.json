@@ -56,7 +56,7 @@
   "main": "src/index.ts",
   "scripts": {
     "start": "node ./src/index.ts",
-    "generate": "node tooling/codex-protocol-types.ts",
+    "generate": "node tooling/codex-protocol-types.ts && bun packages-build/generate/src/main.ts",
     "static": "bun run generate && bun packages-build/static/src/main.ts",
     "static:quick": "bun run generate && bun packages-build/static/src/main.ts --quick",
     "fix": "bun lint --no-script --fix . && bun fmt --no-script",

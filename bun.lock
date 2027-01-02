@@ -72,6 +72,16 @@
         "protobufjs": "catalog:",
       },
     },
+    "packages-build/generate": {
+      "name": "@alasio/generate",
+      "dependencies": {
+        "@alasio/core": "workspace:*",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alasio/testing": "workspace:*",
+      },
+    },
     "packages-build/lint-rules": {
       "name": "@alasio/lint-rules",
       "devDependencies": {
@@ -84,11 +94,25 @@
       "name": "@alasio/static",
       "dependencies": {
         "@alasio/core": "workspace:*",
+        "@alasio/generate": "workspace:*",
         "@effect/platform-bun": "catalog:",
         "effect": "catalog:",
       },
       "devDependencies": {
         "@alasio/testing": "workspace:*",
+      },
+    },
+    "packages-clients/kubernetes": {
+      "name": "@alasio/kubernetes",
+      "dependencies": {
+        "@alasio/core": "workspace:*",
+        "@alasio/kubernetes-generated": "workspace:*",
+        "@effect/platform-node": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@alasio/testing": "workspace:*",
+        "@effect/platform-bun": "catalog:",
       },
     },
     "packages-core/core": {
@@ -105,6 +129,12 @@
       "name": "@alasio/testing",
       "dependencies": {
         "@effect/platform-bun": "catalog:",
+        "effect": "catalog:",
+      },
+    },
+    "packages-generated/kubernetes": {
+      "name": "@alasio/kubernetes-generated",
+      "dependencies": {
         "effect": "catalog:",
       },
     },
@@ -165,6 +195,12 @@
   },
   "packages": {
     "@alasio/core": ["@alasio/core@workspace:packages-core/core"],
+
+    "@alasio/generate": ["@alasio/generate@workspace:packages-build/generate"],
+
+    "@alasio/kubernetes": ["@alasio/kubernetes@workspace:packages-clients/kubernetes"],
+
+    "@alasio/kubernetes-generated": ["@alasio/kubernetes-generated@workspace:packages-generated/kubernetes"],
 
     "@alasio/lint-rules": ["@alasio/lint-rules@workspace:packages-build/lint-rules"],
 

@@ -5,6 +5,7 @@
   "exports": "./src/index.ts",
   "dependencies": {
     "@alasio/core": "workspace:*",
+    "@alasio/generate": "workspace:*",
     "@effect/platform-bun": "catalog:",
     "effect": "catalog:"
   },

@@ -2,6 +2,7 @@
  * The checks `bun run static` runs, and the run of them: side by side, each to its end, whatever
  * the others come to, so that one run says everything there is to fix.
  */
+import { generatedProblems } from "@alasio/generate";
 import {
   Clock,
   Effect,
@@ -229,6 +230,7 @@ export const checksOf = (
     ),
     after: true,
   },
+  reading("packages-generated", generatedProblems(root)),
   reading("layout", Effect.map(packagesIn(root), layoutProblems)),
   reading("catalog", catalogIn(root)),
   reading(

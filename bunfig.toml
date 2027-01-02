@@ -22,6 +22,7 @@ ignorePatterns = [
   "/tooling/",
   "/webhook/",
   "/.types/",
+  "/packages-generated/",
 ]
 categories = { correctness = "error", suspicious = "error", perf = "error" }
 

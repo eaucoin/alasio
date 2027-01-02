@@ -1,0 +1,9 @@
+{
+  "name": "@alasio/kubernetes-generated",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}

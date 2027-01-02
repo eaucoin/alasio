@@ -1,0 +1,16 @@
+{
+  "name": "@alasio/kubernetes",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@alasio/core": "workspace:*",
+    "@alasio/kubernetes-generated": "workspace:*",
+    "@effect/platform-node": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alasio/testing": "workspace:*",
+    "@effect/platform-bun": "catalog:"
+  }
+}
