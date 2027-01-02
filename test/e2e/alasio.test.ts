@@ -2722,8 +2722,6 @@ if (inShard("snapshots")) {
       const node = (await sessionPod(session)).spec?.nodeName;
       assert.ok(node, `the session ${session} runs on no node`);
       await untilReleased(session, since);
-      const manifest = await snapshotOf(session);
-      assert.ok(manifest, `the session ${session} was released with no snapshot`);
       // Its node takes no pod of the session's, and has no agent to prepare its snapshot,
       // which another node's agent then reads from the bucket.
       const taints = (await kube.get<V1Node>(ref("Node", node)))?.spec?.taints ?? [];
@@ -2733,6 +2731,8 @@ if (inShard("snapshots")) {
         assert.ok(agent, `no node agent runs on ${node}`);
         await kube.remove(ref("Pod", agent, NAMESPACE));
         await until(`the node agent ${agent} gone`, async () => ((await kube.get(ref("Pod", agent, NAMESPACE))) === null ? true : undefined), 300_000);
+        const manifest = await snapshotOf(session); // Named for good: the agent that compacts it is gone.
+        assert.ok(manifest, `the session ${session} was released with no snapshot`);
         // Bound as alasio binds it, whichever session the chat's conversation is in now.
         const binding = Date.now();
         const restoredOn = (await bindSession(session)).node;
