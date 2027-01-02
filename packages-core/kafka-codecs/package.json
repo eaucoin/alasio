@@ -1,0 +1,15 @@
+{
+  "name": "@platformatic/wasm-utils",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "wasm-utils-whole": "catalog:"
+  },
+  "devDependencies": {
+    "@alasio/testing": "workspace:*",
+    "@platformatic/kafka": "catalog:",
+    "effect": "catalog:"
+  }
+}

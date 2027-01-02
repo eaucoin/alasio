@@ -50,7 +50,8 @@
       "embedded-postgres": "17.10.0-beta.17",
       "pg": "8.23.0",
       "protobufjs": "7.6.6",
-      "typescript": "7.0.2"
+      "typescript": "7.0.2",
+      "wasm-utils-whole": "npm:@platformatic/wasm-utils@0.3.0"
     }
   },
   "main": "src/program.ts",
@@ -90,6 +91,7 @@
   },
   "overrides": {
     "@hono/node-server": "2.1.3",
+    "@platformatic/wasm-utils": "workspace:*",
     "fast-uri": "3.1.8"
   },
   "devDependencies": {

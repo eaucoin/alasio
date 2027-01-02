@@ -13,7 +13,7 @@ RUN bun neon/lake/src/install-extensions.ts /extensions && chmod -R a+rX /extens
 # The program, compiled with the Bun that bun.lock pins, which asks no more of a processor than x86-64 does.
 FROM packages AS program
 COPY tsconfig.json ./
-COPY --parents neon/lake/src ./
+COPY --parents neon/lake/src packages-core/kafka-codecs/src ./
 RUN bun compile --no-script neon/lake/src/program.ts --target bun-linux-x64-baseline \
       --compile-executable-path node_modules/@oven/bun-linux-x64-baseline/bin/bun \
       --external '@duckdb/node-bindings-*' --outfile /lake

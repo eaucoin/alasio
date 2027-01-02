@@ -9,7 +9,7 @@ export interface Asking {
   readonly dependencies: Readonly<Record<string, string>>;
 }
 
-const EXACT = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u;
+const EXACT = /^(?:npm:@?[\w./-]+@)?\d+\.\d+\.\d+(?:-[\w.-]+)?$/u;
 /** Bun's own types, whose version the root manifest names beside Bun's. */
 const BESIDE_BUN = "bun-types";
 

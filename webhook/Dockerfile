@@ -6,7 +6,7 @@ WORKDIR /packages
 COPY --parents package.json bun.lock bunfig.toml cli/package.json neon/lake/package.json webhook/package.json packages-*/*/package.json ./
 RUN bun install --frozen-lockfile --ignore-scripts --linker hoisted --filter alasio-webhook
 COPY tsconfig.json ./
-COPY --parents webhook/src ./
+COPY --parents packages-core/kafka-codecs/src webhook/src ./
 # With the Bun that bun.lock pins, which asks no more of a processor than x86-64 does.
 RUN bun compile --no-script webhook/src/server.ts --target bun-linux-x64-baseline \
       --compile-executable-path node_modules/@oven/bun-linux-x64-baseline/bin/bun --outfile /webhook
