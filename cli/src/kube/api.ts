@@ -247,6 +247,15 @@ const Stats = Schema.Struct({
 const Thresholds = Schema.Record(Schema.String, Schema.String);
 const Configz = Schema.Struct({ kubeletconfig: Schema.optionalKey(Schema.Struct({ evictionSoft: Schema.optionalKey(Thresholds), evictionHard: Schema.optionalKey(Thresholds) })) });
 
+const UTF8 = new TextEncoder();
+
+/** What `readable` gives until it ends or can be read no more, as bytes: a stream of Node's may give text, whose UTF-8 is what is meant. */
+export const bytesFrom = (readable: Readable): Stream.Stream<Uint8Array> =>
+  NodeStream.fromReadable<Uint8Array | string>({ evaluate: () => readable, closeOnDone: false }).pipe(
+    Stream.catch(() => Stream.empty),
+    Stream.map((chunk) => (typeof chunk === "string" ? UTF8.encode(chunk) : chunk)),
+  );
+
 /** `kube`, called as the command line calls it. */
 function overClient(kube: Kubernetes["Service"]): KubeApi["Service"] {
   const ofNode = (node: string, path: string) => `/api/v1/nodes/${encodeURIComponent(node)}/proxy/${path}`;
@@ -266,8 +275,7 @@ function overClient(kube: Kubernetes["Service"]): KubeApi["Service"] {
     logs: (namespace, pod, options) => Stream.mapError(kube.logs({ namespace, pod }, options), failed),
     exec: (target, command, { stdin, stdout, stderr, tty }) =>
       kube.exec(target, command, {
-        // What it reads ends as its stdin does, or can be read no more.
-        ...(stdin === null ? {} : { stdin: Stream.catch(NodeStream.fromReadable<Uint8Array>({ evaluate: () => stdin, closeOnDone: false }), () => Stream.empty) }),
+        ...(stdin === null ? {} : { stdin: bytesFrom(stdin) }),
         ...(tty ? { terminal: sizesOf(stdout) } : {}),
       }).pipe(
         Stream.runFoldEffect(() => 0, (last, output) => ("exitCode" in output ? Effect.succeed(output.exitCode) : Effect.as(written(output.from === "stdout" ? stdout : stderr, output.data), last))),
@@ -276,7 +284,7 @@ function overClient(kube: Kubernetes["Service"]): KubeApi["Service"] {
     portForward: (target, port, connection) =>
       Effect.scoped(Effect.gen(function*() {
         const forwarded = yield* kube.portForward(target, port);
-        const sent = NodeStream.fromReadable<Uint8Array>({ evaluate: () => connection, closeOnDone: false }).pipe(Stream.catch(() => Stream.empty), Stream.runForEach(forwarded.send));
+        const sent = Stream.runForEach(bytesFrom(connection), forwarded.send);
         const closed = Effect.callback<void>((resume) => void connection.once("close", () => resume(Effect.void)));
         // Until either end closes it: one that has said all it will still hears.
         yield* Effect.raceFirst(closed, Effect.raceFirst(Stream.runForEach(forwarded.received, (data) => written(connection, data)), Effect.andThen(sent, Effect.never)));
