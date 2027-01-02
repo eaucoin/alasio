@@ -185,6 +185,8 @@ test("the relay stopped takes no more requests and lets an answer streaming thro
     // An answer that streams on past its drain: cut, and the relay stopped.
     const cutting = await relayOf(200);
     const cut = await answer(cutting.origin);
+    // Cut before it is waited for.
+    void cut.ended.catch(() => undefined);
     const startedAt = Date.now();
     await cutting.stop();
     assert.ok(Date.now() - startedAt < 5_000);

@@ -2,6 +2,7 @@
  * What a failure reads as, in a sentence, a diagnostic or a reason kept with a session. What is
  * caught may be anything, so each takes anything.
  */
+import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
 
@@ -70,12 +71,17 @@ export const failureDetail = (failure: unknown): string => {
     : [`${first}: ${message}`, ...frames].join("\n");
 };
 
-const isOfSystem = (failure: unknown): failure is PlatformError.PlatformError =>
-  Predicate.isTagged(failure, "PlatformError") && Predicate.isError(failure);
+/** One of the system's, or of a request over HTTP, which has what it came of. */
+const isOfSystem = (
+  failure: unknown,
+): failure is PlatformError.PlatformError | HttpClientError.HttpClientError =>
+  (Predicate.isTagged(failure, "PlatformError") ||
+    Predicate.isTagged(failure, "HttpClientError")) &&
+  Predicate.isError(failure);
 
 /**
- * A failure's message alone, for a sentence that names it: for one of the system's, what the system
- * said, without what was asked of it beside that.
+ * A failure's message alone, for a sentence that names it: for one of the system's or of a request's,
+ * what the system said, without what was asked of it beside that.
  */
 export const failureMessage = (failure: unknown): string => {
   const told = isOfSystem(failure)

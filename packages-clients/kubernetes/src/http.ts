@@ -206,7 +206,11 @@ export const callsOf = (
               call.body.contentType,
             ),
       )
-      .pipe(Effect.mapError(unreachable(call)));
+      .pipe(
+        Effect.mapError(unreachable(call)),
+        // What a program records of its HTTP has each request already.
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+      );
     return response.status < 400 ? response : yield* refusalOf(call, response);
   });
   return {

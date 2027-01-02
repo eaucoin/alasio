@@ -7,7 +7,7 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
-import { CoreV1Api, KubeConfig, type V1Pod, type V1PodSpec } from "@kubernetes/client-node";
+import { type V1Pod, type V1PodSpec } from "@kubernetes/client-node";
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 
 import { Binder } from "../src/binder/binder.ts";
@@ -24,6 +24,7 @@ import { KubeClient } from "../src/kube/client.ts";
 import type { Manifest } from "../src/node-agent/agent.ts";
 import { type NodeAgents, NodeAgentError } from "../src/sandbox/node-agents.ts";
 import { sessionKey } from "../src/sandbox/names.ts";
+import { coreApi } from "./support/core-api.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 import { eventually } from "./support/wait.ts";
 
@@ -44,9 +45,7 @@ const TEST_MS = 30_000;
 
 before(async () => {
   process.env["KUBECONFIG"] = (await startKubeApiServer()).kubeconfig;
-  const config = new KubeConfig();
-  config.loadFromDefault();
-  const core = config.makeApiClient(CoreV1Api);
+  const core = coreApi();
   await core.createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
   const node = await core.readNode({ name: "node-a" });
   await core.replaceNodeStatus({ name: "node-a", body: { ...node, status: { conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });

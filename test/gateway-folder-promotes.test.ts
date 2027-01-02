@@ -3,11 +3,12 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 
-import { CoreV1Api, KubeConfig, type V1Lease, type V1Pod } from "@kubernetes/client-node";
+import { type V1Lease, type V1Pod } from "@kubernetes/client-node";
 import { Array as Arr, Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
 
+import { coreApi } from "./support/core-api.ts";
 import { added } from "./support/metrics.ts";
 import { Binder } from "../src/binder/binder.ts";
 import { activeAt, PROMOTED_ANNOTATION, readLease, RELEASING_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
@@ -32,11 +33,6 @@ import { eventually } from "./support/wait.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
 const withKube = <A, E>(use: (kube: KubeClient["Service"]) => Effect.Effect<A, E>): Promise<A> => run(Effect.flatMap(KubeClient, use));
-const core = () => {
-  const config = new KubeConfig();
-  config.loadFromDefault();
-  return config.makeApiClient(CoreV1Api);
-};
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -60,11 +56,15 @@ const stand = { execsRunning: 0, port: 0 };
 /** The folder namespaces whose pods the test's kubelet runs. */
 const kubeletOf: string[] = [];
 
+/** What the tests' end stops. */
+const ends: (() => void)[] = [];
+after(() => ends.forEach((end) => end()));
+
 before(async () => {
   process.env["KUBECONFIG"] = (await startKubeApiServer()).kubeconfig;
-  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
-  const node = await core().readNode({ name: "node-a" });
-  await core().replaceNodeStatus({ name: "node-a", body: { ...node, status: { allocatable: { memory: "8Gi" }, capacity: { memory: "8Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  await coreApi().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
+  const node = await coreApi().readNode({ name: "node-a" });
+  await coreApi().replaceNodeStatus({ name: "node-a", body: { ...node, status: { allocatable: { memory: "8Gi" }, capacity: { memory: "8Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
   const server = createServer((_incoming, outgoing) => void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ execsRunning: stand.execsRunning, execsQueued: 0, idleSinceMs: stand.execsRunning > 0 ? null : Date.now() })));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -85,7 +85,8 @@ before(async () => {
       );
     }
   }, 50);
-  kubelet.unref();
+  // Stopped before the API server it asks is.
+  ends.push(() => clearInterval(kubelet));
 });
 
 /** The scopes the running test opened and what it forked, closed and interrupted as it ends. */

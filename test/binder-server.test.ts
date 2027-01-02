@@ -113,8 +113,7 @@ async function front(
   const layer = traced ? Layer.merge(binders, TracingLayer) : binders;
   // Its routes checked against the bindings' Leases as they are watched, where it is told to.
   const live = watched
-    ? await Effect.runPromise(Effect.map(Layer.build(LiveBindings.layer({ namespaces: { current: Effect.succeed([of.namespace]), known: (namespace) => Effect.succeed(namespace === of.namespace) } })), (built) => Context.get(built, LiveBindings)).pipe(
-      Effect.provide(Layer.fresh(KubeClient.layer)),
+    ? await Effect.runPromise(Effect.map(Layer.build(LiveBindings.layer({ namespaces: { current: Effect.succeed([of.namespace]), known: (namespace) => Effect.succeed(namespace === of.namespace) } }).pipe(Layer.provide(Layer.fresh(KubeClient.layer)))), (built) => Context.get(built, LiveBindings)).pipe(
       Scope.provide(scope),
     ))
     : null;
@@ -538,13 +537,13 @@ test("a branch's requests of a key stamp its own binding of it alone, never main
     const as = (environment: string) => ({ authorization: caller(key, Date.now() + 60_000, { environment }) });
     // Main's binding, known to the front, stamped as it was bound, which no request of main's has stamped since.
     assert.equal((await fetch(`http://127.0.0.1:${served.port}/bind`, { method: "POST", headers: as("main") })).status, 200);
-    const bound = await run(readLease(main, key));
-    const boundAt = bound ? activeAt(bound) : null;
-    assert.ok(boundAt !== null, "main's binding stamped as it was bound");
+    // Its bind's stamp, of a time before the bind was answered, may be written after.
+    const boundBy = Date.now();
     for (let n = 0; n < 3; n += 1) assert.equal((await fetch(`http://127.0.0.1:${served.port}/mcp`, { method: "POST", headers: as("branch"), body: "{}" })).status, 200);
     assert.equal(reachedNamespace(stand.sent), branch.namespace);
     const [mains, branchs] = [await run(readLease(main, key)), await run(readLease(branch, key))];
-    assert.deepEqual([mains?.spec?.holderIdentity !== undefined, mains ? activeAt(mains) : "gone"], [true, boundAt]);
+    const mainsAt = mains?.spec?.holderIdentity === undefined ? null : activeAt(mains);
+    assert.ok(mainsAt !== null && mainsAt <= boundBy, `main's binding stamped as it was bound, and not since: ${mainsAt} by ${boundBy}`);
     assert.ok(branchs && activeAt(branchs) !== null, "the branch's own binding stamped");
   } finally {
     await served.close();

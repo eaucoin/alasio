@@ -6,10 +6,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, before, test } from "node:test";
 
-import { CoreV1Api, KubeConfig, type V1Deployment, type V1Node, type V1Pod, type V1PodSpec, type V1PodTemplateSpec } from "@kubernetes/client-node";
+import { type V1Deployment, type V1Node, type V1Pod, type V1PodSpec, type V1PodTemplateSpec } from "@kubernetes/client-node";
 import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
+import { coreApi } from "./support/core-api.ts";
 import { added, collected } from "./support/metrics.ts";
 import { childrenOf, ended, endedLater, endedSpan } from "./support/spans.ts";
 import { Binder } from "../src/binder/binder.ts";
@@ -39,12 +40,6 @@ import { eventually } from "./support/wait.ts";
 const bindingKey = randomBytes(32);
 
 const withKube = <A, E>(use: (kube: KubeClient["Service"]) => Effect.Effect<A, E>): Effect.Effect<A, E, KubeClient> => Effect.flatMap(KubeClient, use);
-/** The core API of the test's API server, as its kubeconfig reaches it, for what KubeClient does not ask: a pod deleted with no grace. */
-const core = () => {
-  const config = new KubeConfig();
-  config.loadFromDefault();
-  return config.makeApiClient(CoreV1Api);
-};
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
 
@@ -53,9 +48,9 @@ const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effec
  * and the node lifecycle controller takes off once it is Ready.
  */
 async function readyNode(name: string): Promise<void> {
-  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name } } });
-  const node = await core().replaceNode({ name, body: { ...(await core().readNode({ name })), spec: { taints: [] } } });
-  await core().replaceNodeStatus({ name, body: { ...node, status: { conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  await coreApi().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name } } });
+  const node = await coreApi().replaceNode({ name, body: { ...(await coreApi().readNode({ name })), spec: { taints: [] } } });
+  await coreApi().replaceNodeStatus({ name, body: { ...node, status: { conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
 }
 
 before(async () => {
@@ -756,8 +751,8 @@ test("a session frozen on a node being drained, cordoned first, is thawed, saved
     const cordonedEnv = await environment(1, { gvisor: true, node: "node-d" });
     const onCordoned = await frozenIn(cordonedEnv, "node-d");
     assert.deepEqual(await drain(onCordoned.sessions), []);
-    const node = await core().readNode({ name: "node-d" });
-    await core().replaceNode({ name: "node-d", body: { ...node, spec: { ...node.spec, unschedulable: true } } });
+    const node = await coreApi().readNode({ name: "node-d" });
+    await coreApi().replaceNode({ name: "node-d", body: { ...node, spec: { ...node.spec, unschedulable: true } } });
     const drainedBefore = await releasedFor(cordonedEnv.namespace, "drained");
     assert.deepEqual(await drain(onCordoned.sessions), [onCordoned.key]);
     await letGo(cordonedEnv.none, onCordoned.key);
@@ -1009,9 +1004,9 @@ test("a frozen session is priced by its pod's memory request where that is more 
 
 /** A node `name`, Ready, with `memory` for pods and `labels`; its memory for pods set anew where it is there already. */
 async function sizedNode(name: string, memory: string, labels: Readonly<Record<string, string>> = {}): Promise<void> {
-  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name, labels: { ...labels } } } }).catch(() => undefined);
-  const node = await core().readNode({ name });
-  await core().replaceNodeStatus({ name, body: { ...node, status: { allocatable: { memory }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  await coreApi().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name, labels: { ...labels } } } }).catch(() => undefined);
+  const node = await coreApi().readNode({ name });
+  await coreApi().replaceNodeStatus({ name, body: { ...node, status: { allocatable: { memory }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
 }
 
 test("where a pod of alasio's namespaces is Pending for want of memory, a harness's as a pool's, the oldest frozen session on a node it may run on, whose room and frozen sessions' requests cover its own, is released for it, counted as room, one at a time on a node while the one released holds its pod and a while after; none for a pod it would not help, nor for a promote's", async () => {
@@ -1040,7 +1035,7 @@ test("where a pod of alasio's namespaces is Pending for want of memory, a harnes
       })
     ));
   /** Deletes the pod `name` of `namespace` at once, as kubelet would once it ended. */
-  const gone = (namespace: string, name: string) => core().deleteNamespacedPod({ name, namespace, gracePeriodSeconds: 0 });
+  const gone = (namespace: string, name: string) => coreApi().deleteNamespacedPod({ name, namespace, gracePeriodSeconds: 0 });
   try {
     const freeze = { freezes: makeFreezes(), settleMs: 50, idleSaveAfterMs: 0, roomGoneSettleMs: 2_000 };
     const of = await sessionsOf({ ...options(env, stand.port), releaseAfterMs: 0, idlePollMs: 100, freeze, roomNamespaces: Effect.succeed([env.namespace, harnesses]) }, recorded.agents);
@@ -1371,7 +1366,7 @@ test("a binding whose pod a release saved went before the release was done, as o
     await keptAfter(env.none, key);
     assert.deepEqual(records.get(`${env.namespace}/fs-gone-saved`), { snapshot: "s-1", release: undefined, manifest: { snapshot: "s-1" }, pod: bound.pod });
     // Its pod gone for good, as kubelet ends it, before the release was asked again: its binding let go, told of as lost no more.
-    await core().deleteNamespacedPod({ name: bound.pod, namespace: env.namespace, gracePeriodSeconds: 0 });
+    await coreApi().deleteNamespacedPod({ name: bound.pod, namespace: env.namespace, gracePeriodSeconds: 0 });
     let set: { readonly leases: readonly string[] } = { leases: [] };
     assert.deepEqual(await added(RELEASES, async () => (set = await run(reconcile(env.none, (lease) => sessions.lost(env.none, lease), (lease) => sessions.recordLost(env.none, lease))))), {});
     assert.equal(set.leases.length, 1);
@@ -1392,7 +1387,7 @@ test("a binding whose pod is gone, saved by a release whose gateway ended before
     const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
     const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
     current = { snapshot: "s-9", release: "r1", pod: another ? "none-before" : bound.pod } as unknown as Manifest;
-    await core().deleteNamespacedPod({ name: bound.pod, namespace: env.namespace, gracePeriodSeconds: 0 });
+    await coreApi().deleteNamespacedPod({ name: bound.pod, namespace: env.namespace, gracePeriodSeconds: 0 });
     const lease = await run(readLease(env.none, key));
     assert.ok(lease);
     await Effect.runPromise(sessions.recordLost(env.none, lease));
@@ -1503,11 +1498,13 @@ test("a pod whose bayma ended with a save another gateway asked, whose image upl
 
 test("a record of a workspace's release that cannot be read is written over by a save alone: its pod's end recorded where it saved; where it saved nothing, and where its binding is lost, or its pod broken, its binding kept, nothing forgotten, until the record can be read", async () => {
   // Unreadable once each workspace is bound, as a bind reads it first.
-  const unread = { now: false };
+  const unread = { now: false, asked: 0 };
   const unreadable = (agentsOf: NodeAgents): NodeAgents => ({
     ...agentsOf,
     released: (ref) =>
-      unread.now ? Effect.fail(new NodeAgentError({ node: "node-a", call: "read the release", status: 503, reason: "workspace storage is not mounted on this node now" })) : agentsOf.released(ref),
+      unread.now
+        ? Effect.andThen(Effect.sync(() => void (unread.asked += 1)), Effect.fail(new NodeAgentError({ node: "node-a", call: "read the release", status: 503, reason: "workspace storage is not mounted on this node now" })))
+        : agentsOf.released(ref),
   });
   // Its pod's end, deleted as a drain deletes it: recorded where its save took a snapshot, and not where it took none.
   for (const [checkpoint, asked] of [["saves", "record"], ["fails, ending it", null]] as const) {
@@ -1518,16 +1515,18 @@ test("a record of a workspace's release that cannot be read is written over by a
     const placement = await Effect.runPromise(sessions.place(key, { environment: env.name, mode: "none" }));
     unread.now = false;
     const bound = await Effect.runPromise(binder.bind(placement.pool, key, placement));
-    unread.now = true;
+    Object.assign(unread, { now: true, asked: 0 });
     await run(withKube((kube) => kube.remove("v1", "Pod", env.namespace, bound.pod)));
     assert.deepEqual(await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer))), [key]);
     const said = () => recorded.asked.filter((each) => each.startsWith("record") || each.startsWith("forget"));
     if (asked === null) {
+      for (const deadline = Date.now() + 10_000; unread.asked === 0; await new Promise((resolve) => setTimeout(resolve, 10))) assert.ok(Date.now() < deadline, "its record was not asked for");
       await keptAfter(env.none, key);
       assert.deepEqual([(await run(readLease(env.none, key)))?.spec?.holderIdentity, said()], [bound.pod, []]);
       // Read again, its end is tried again as it is next looked at, and what it was released into recorded.
       unread.now = false;
-      await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer)));
+      // Begun once the end that failed, still ending as its binding says it is kept, has ended.
+      while ((await Effect.runPromise(Effect.provide(sessions.drain, Layer.fresh(KubeClient.layer)))).length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await letGo(env.none, key);
     assert.deepEqual(said(), [`record ${env.namespace}/fs-unread released into ${asked === null ? "none" : "s-1"}`], checkpoint);
@@ -2791,7 +2790,7 @@ test("a restored pod whose snapshot is not spent, as a gateway that stopped befo
   const binding = Effect.runPromise(binder.bind(placement.pool, key, placement));
   const name = (await restorePodOf(env)).metadata?.name ?? "";
   // Scheduled onto its node, as the scheduler binds it.
-  await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Binding", metadata: { name, namespace: env.namespace }, target: { apiVersion: "v1", kind: "Node", name: "node-a" } } as never)));
+  await coreApi().bindNamespacedPod({ name, namespace: env.namespace, node: "node-a" });
   await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", podIP: "127.0.0.1", podIPs: [{ ip: "127.0.0.1" }], containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-unspent", state: { running: {} } }], conditions: [{ type: "ContainersReady", status: "True" }] } })));
   assert.equal((await binding).pod, name);
   assert.equal(recorded.state.current?.snapshot, snapshot);
@@ -2828,7 +2827,7 @@ test("a restored pod whose spend keeps failing is spent again only once a minute
   const placement = await Effect.runPromise(stopping.place(key, { environment: env.name, mode: "none" }));
   const binding = Effect.runPromise(binder.bind(placement.pool, key, placement));
   const name = (await restorePodOf(env)).metadata?.name ?? "";
-  await run(withKube((kube) => kube.create({ apiVersion: "v1", kind: "Binding", metadata: { name, namespace: env.namespace }, target: { apiVersion: "v1", kind: "Node", name: "node-a" } } as never)));
+  await coreApi().bindNamespacedPod({ name, namespace: env.namespace, node: "node-a" });
   await run(withKube((kube) => kube.patchPodStatus(env.namespace, name, { status: { phase: "Running", podIP: "127.0.0.1", podIPs: [{ ip: "127.0.0.1" }], containerStatuses: [{ name: "bayma", image: "agent", imageID: "", ready: false, restartCount: 0, containerID: "containerd://c-unspendable", state: { running: {} } }], conditions: [{ type: "ContainersReady", status: "True" }] } })));
   assert.equal((await binding).pod, name);
   // The gateway after it, whose node agent fails every spend.

@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 
-import { CoreV1Api, KubeConfig, type KubernetesObject, type V1Deployment, type V1Pod, type V1PodSpec } from "@kubernetes/client-node";
+import { type KubernetesObject, type V1Deployment, type V1Pod, type V1PodSpec } from "@kubernetes/client-node";
 import { Effect, Layer, Result } from "effect";
 
 import { request } from "node:https";
@@ -24,6 +24,7 @@ import { ownDirectory } from "../src/gateway/names.ts";
 import { gvisorRuntimeClass, SNAPSHOT_CACHE_DIR } from "../src/node-agent/names.ts";
 import { refusedByPolicy } from "../src/gateway/refusals.ts";
 import { KubeClient } from "../src/kube/client.ts";
+import { coreApi } from "./support/core-api.ts";
 import { startKubeApiServer } from "./support/kube-apiserver.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
@@ -222,10 +223,8 @@ test("a pool's pod bound changes its binding's labels and annotations alone, kee
     assert.match(outcome, /sandbox-pods/u, what);
   }
   // An ephemeral container, by the subresource that adds one.
-  const config = new KubeConfig();
-  config.loadFromFile(process.env["KUBECONFIG"] ?? "");
   const pod = await read();
-  const added = await config.makeApiClient(CoreV1Api).replaceNamespacedPodEphemeralcontainers({
+  const added = await coreApi().replaceNamespacedPodEphemeralcontainers({
     name: made_.name,
     namespace: SESSIONS,
     body: { ...pod, spec: { ...pod.spec!, ephemeralContainers: [{ name: "debug", image: "busybox" }] } },

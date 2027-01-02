@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { afterEach, before, test } from "node:test";
 
-import { CoreV1Api, KubeConfig, type V1Pod } from "@kubernetes/client-node";
+import { type V1Pod } from "@kubernetes/client-node";
 import { Array as Arr, Deferred, Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
 
+import { coreApi } from "./support/core-api.ts";
 import { added } from "./support/metrics.ts";
 import { Binder, type MakePod } from "../src/binder/binder.ts";
 import { activeAt, markTier, PROMOTED_ANNOTATION, readLease, TIER_ANNOTATION, touchLease } from "../src/binder/bindings.ts";
@@ -29,11 +30,6 @@ import { startKubeApiServer } from "./support/kube-apiserver.ts";
 // makes its pod serving at once, counting each, as the binder makes a restore's pod (../src/gateway/snapshots.ts restoring).
 
 const run = <A, E>(effect: Effect.Effect<A, E, KubeClient>): Promise<A> => Effect.runPromise(Effect.provide(effect, Layer.fresh(KubeClient.layer)));
-const core = () => {
-  const config = new KubeConfig();
-  config.loadFromDefault();
-  return config.makeApiClient(CoreV1Api);
-};
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -46,9 +42,9 @@ const TEST_MS = 60_000;
 before(async () => {
   process.env["KUBECONFIG"] = (await startKubeApiServer()).kubeconfig;
   // The node sessions are restored on, Ready, with 4 GiB for its pods.
-  await core().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
-  const node = await core().readNode({ name: "node-a" });
-  await core().replaceNodeStatus({ name: "node-a", body: { ...node, status: { allocatable: { memory: "4Gi" }, capacity: { memory: "4Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
+  await coreApi().createNode({ body: { apiVersion: "v1", kind: "Node", metadata: { name: "node-a" } } });
+  const node = await coreApi().readNode({ name: "node-a" });
+  await coreApi().replaceNodeStatus({ name: "node-a", body: { ...node, status: { allocatable: { memory: "4Gi" }, capacity: { memory: "4Gi" }, conditions: [{ type: "Ready", status: "True", reason: "KubeletReady", message: "" }] } } });
 });
 
 let namespaces = 0;
@@ -338,8 +334,8 @@ test("a promote is refused on a node within its margin of kubelet's threshold, w
   // Plenty available, as its agent reads it, but its kubelet saying MemoryPressure: refused all the same.
   memory.available = 8 * GIB;
   const said = (pressure: "True" | "False") =>
-    core().readNode({ name: "node-a" }).then((node) =>
-      core().replaceNodeStatus({ name: "node-a", body: { ...node, status: { ...node.status, conditions: [...(node.status?.conditions ?? []).filter(({ type }) => type !== "MemoryPressure"), { type: "MemoryPressure", status: pressure, reason: "KubeletHasInsufficientMemory", message: "" }] } } })
+    coreApi().readNode({ name: "node-a" }).then((node) =>
+      coreApi().replaceNodeStatus({ name: "node-a", body: { ...node, status: { ...node.status, conditions: [...(node.status?.conditions ?? []).filter(({ type }) => type !== "MemoryPressure"), { type: "MemoryPressure", status: pressure, reason: "KubeletHasInsufficientMemory", message: "" }] } } })
     );
   await said("True");
   try {

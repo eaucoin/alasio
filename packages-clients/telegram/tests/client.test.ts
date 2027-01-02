@@ -12,7 +12,9 @@ interface Asked {
 }
 
 /** What a request says: a form's parts, a file's with its name, or its text. */
-const saidIn = async (sent: Request): Promise<Record<string, string> | string> => {
+const saidIn = async (
+  sent: Request,
+): Promise<Record<string, string> | string> => {
   if (sent.headers.get("content-type")?.startsWith("multipart/") !== true) {
     return sent.text();
   }
@@ -20,9 +22,7 @@ const saidIn = async (sent: Request): Promise<Record<string, string> | string> =
     async ([name, part]) =>
       [
         name,
-        typeof part === "string"
-          ? part
-          : `${part.name}: ${await part.text()}`,
+        typeof part === "string" ? part : `${part.name}: ${await part.text()}`,
       ] as const,
   );
   return Object.fromEntries(await Promise.all(parts));
