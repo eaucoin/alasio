@@ -1,16 +1,18 @@
 /** What a test is held to, each shown by a test that is not. */
-import { Console, Effect, Exit, Scope } from "effect";
+import { Console, Effect, Exit, Scope, Schema } from "effect";
 import { HttpServer, HttpServerResponse } from "effect/http";
 import { BunHttpServer } from "@effect/platform-bun";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestClock, TestConsole } from "effect/testing";
 
 import {
+  always,
   expect,
   leavingNothing,
   listeningIn,
-  live,
+  promised,
   quick,
+  slow,
   test,
 } from "../src/index.ts";
 
@@ -68,6 +70,25 @@ test(
   }),
 );
 
+test(
+  "a body that is a promise's, or plain code's, fails with what it throws",
+  Effect.gen(function* () {
+    const why = new Error("not so");
+    const bodies = [
+      () => Promise.reject(why),
+      () => {
+        // eslint-disable-next-line no-restricted-syntax -- what is thrown is what is tested
+        throw why;
+      },
+    ];
+    const ended = yield* Effect.forEach(bodies, (body) =>
+      Effect.exit(promised(body)),
+    );
+    expect(ended).toEqual([Exit.die(why), Exit.die(why)]);
+    expect(yield* Effect.exit(promised(() => undefined))).toEqual(Exit.void);
+  }),
+);
+
 // @ts-expect-error -- it asks for a machine, which a test of this kind is not given
 const wantsMachine: Parameters<typeof test>[1] =
   ChildProcessSpawner.ChildProcessSpawner;
@@ -95,8 +116,9 @@ const leftBy = <E, R>(start: Effect.Effect<void, E, R | Scope.Scope>) =>
     return ended.replaceAll(/\d{2,}/gu, "<number>");
   });
 
-live(
+slow(
   "a process that outlives its test is one left running",
+  "the machine is looked at twice",
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const sleeping = spawner.spawn(ChildProcess.make("sleep", ["60"]));
@@ -109,8 +131,9 @@ live(
   }),
 );
 
-live(
+slow(
   "and so is a server",
+  "the machine is looked at twice",
   Effect.gen(function* () {
     const serving = HttpServer.serveEffect(
       Effect.succeed(HttpServerResponse.empty()),
@@ -137,5 +160,20 @@ ffff: 00000003 00000000 00000000 0001 03 22`,
         ["21", "a server on /run/a.sock"],
       ]),
     );
+  }),
+);
+
+test(
+  "what is not always so fails with the smallest value found of which it is not",
+  Effect.gen(function* () {
+    const found = yield* Effect.flip(
+      always(Schema.Int, (value) =>
+        Effect.sync(() => {
+          expect(value).toBeLessThan(3);
+        }),
+      ),
+    );
+    expect(found.message).toMatch(/\b3\b/u);
+    yield* always(Schema.Int, () => Effect.void);
   }),
 );

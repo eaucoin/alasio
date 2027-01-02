@@ -4,14 +4,68 @@ import { Cause, Data, Effect, Fiber, Path, Runtime, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 
-import { failureMessage, reported } from "../src/index.ts";
+import {
+  aggregateFailure,
+  describeFailure,
+  failureDetail,
+  failureMessage,
+  reported,
+} from "../src/index.ts";
+
+const plain = new Error("no room");
+const stackless = Object.assign(new Error("no room"), { stack: "" });
+const circular = new AggregateError([plain], "both");
+circular.errors.push(circular);
+
+for (const [name, failure, expected] of [
+  ["an error, by its name", new TypeError("no"), "TypeError: no"],
+  ["what is no error, as text", 7, "7"],
+  ["nothing", undefined, "undefined"],
+  [
+    "one that gathers others, with them",
+    new AggregateError([plain, "why"], "both"),
+    "both: Error: no room; why",
+  ],
+  [
+    "one whose message says them, once",
+    aggregateFailure("both", [plain, "why"]),
+    "both: Error: no room; why",
+  ],
+  ["one that gathers none", new AggregateError([], "none"), "none"],
+  [
+    "one within one",
+    new AggregateError([new AggregateError([plain], "inner")], "outer"),
+    "outer: inner: Error: no room",
+  ],
+  [
+    "one within itself, where it ends",
+    circular,
+    "both: Error: no room; AggregateError: circular aggregate cause",
+  ],
+] as const) {
+  test(
+    `described: ${name}`,
+    Effect.sync(() => {
+      expect(describeFailure(failure)).toBe(expected);
+    }),
+  );
+}
 
 test(
-  "a failure's message is its own, and what is no error's the thing as text",
+  "a failure's detail is its stack, or what it has instead, and its message that alone",
   Effect.sync(() => {
-    expect(failureMessage(new TypeError("no room"))).toBe("no room");
+    expect(failureDetail(plain)).toBe(plain.stack ?? "");
+    expect(failureDetail(stackless)).toBe("no room");
+    expect(failureDetail("why")).toBe("why");
+    expect(failureMessage(plain)).toBe("no room");
     expect(failureMessage("why")).toBe("why");
-    expect(failureMessage(undefined)).toBe("undefined");
+  }),
+);
+
+test(
+  "gathering nothing adds nothing to the message",
+  Effect.sync(() => {
+    expect(aggregateFailure("none", []).message).toBe("none");
   }),
 );
 
@@ -20,6 +74,16 @@ class NoRoom extends Data.TaggedError("NoRoom")<{ readonly needed: number }> {
     return `no room for ${this.needed}`;
   }
 }
+
+test(
+  "a failure whose stack does not say its message is told with both",
+  Effect.sync(() => {
+    const failure = new NoRoom({ needed: 7 });
+    const [first, ...frames] = failureDetail(failure).split("\n");
+    expect(first).toEndWith("no room for 7");
+    expect(frames).not.toBeEmpty();
+  }),
+);
 
 /** What is said on stderr of `program` as it ends. */
 const saidOf = <E>(program: Effect.Effect<void, E>) =>

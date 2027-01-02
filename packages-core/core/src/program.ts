@@ -5,7 +5,7 @@
  * was interrupted.
  */
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Cause, Console, Effect, Runtime } from "effect";
+import { Cause, Console, Effect, Queue, Runtime } from "effect";
 
 import { failureMessage } from "./failure.ts";
 
@@ -39,4 +39,52 @@ export const runMain = <A, E>(
     reported(program).pipe(Effect.provide(BunServices.layer)),
     { disableErrorReporting: true },
   );
+};
+
+/** The signals that ask a process to end. */
+export const ENDING = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+export type Ending = (typeof ENDING)[number];
+
+/**
+ * The signals that ask this process to end, each as it comes, from now until the scope ends: they
+ * are whoever asked for them's to heed, and do nothing of themselves.
+ */
+export const endings = Effect.gen(function* () {
+  const queue = yield* Queue.unbounded<Ending>();
+  for (const signal of ENDING) {
+    const heed = (): void => {
+      Queue.offerUnsafe(queue, signal);
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        // eslint-disable-next-line no-restricted-globals -- this is where the process's signals are met
+        process.on(signal, heed);
+      }),
+      () =>
+        Effect.sync(() => {
+          // eslint-disable-next-line no-restricted-globals -- this is where the process's signals are met
+          process.off(signal, heed);
+        }),
+    );
+  }
+  return queue satisfies Queue.Dequeue<Ending>;
+});
+
+/**
+ * Runs `program` as this process, which ends with it, whatever of it is still open. A signal does
+ * what it does to any process, unless the program heeds it (see `endings`).
+ */
+export const runUnheeding = <A, E>(
+  program: Effect.Effect<A, E, BunServices.BunServices>,
+): void => {
+  Runtime.makeRunMain(({ fiber, teardown }) => {
+    fiber.addObserver((exit) => {
+      teardown(exit, (code) => {
+        // eslint-disable-next-line no-restricted-globals -- this is where the process is ended
+        process.exit(code);
+      });
+    });
+  })(reported(program).pipe(Effect.provide(BunServices.layer)), {
+    disableErrorReporting: true,
+  });
 };

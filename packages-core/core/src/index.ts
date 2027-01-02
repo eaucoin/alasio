@@ -4,3 +4,4 @@
  */
 export * from "./failure.ts";
 export * from "./program.ts";
+export * from "./token-file.ts";
